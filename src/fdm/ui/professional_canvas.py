@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import partial
 import math
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
@@ -491,7 +492,8 @@ class ProfessionalCanvasController:
         identity = self._hit_label(pos) if editing else None
         if identity and not self.key:
             if event.button() == Qt.MouseButton.RightButton:
-                self.context_menu(identity, event.globalPosition().toPoint()); return True
+                self.canvas._defer_label_menu(pos, partial(self.context_menu, identity))
+                return True
             self.workspace.select(identity)
             definition = self.canvas._document.get_professional_measurement(identity)
             layout = definition.annotation_layout or MeasurementAnnotationLayout.legacy_professional()
@@ -622,7 +624,14 @@ class ProfessionalCanvasController:
         return False
 
     def context_menu(self, identity, position):
-        definition = self.canvas._document.get_professional_measurement(identity)
+        if not self._annotation_input_enabled():
+            return
+        document = self.canvas._document
+        definition = document.get_professional_measurement(identity)
+        if definition is None:
+            return
+        if identity not in self.workspace.selected_ids(document):
+            self.workspace.select(identity)
         layout = definition.annotation_layout or MeasurementAnnotationLayout.legacy_professional()
         menu = QMenu(self.canvas)
         automatic = menu.addAction("恢复自动位置")

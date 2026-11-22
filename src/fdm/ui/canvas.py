@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from copy import copy
 from dataclasses import dataclass, field, replace
+from functools import partial
 from itertools import product
 import math
 import os
@@ -12,7 +13,7 @@ from uuid import uuid4
 import cv2
 import numpy as np
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -28,7 +29,7 @@ from PySide6.QtGui import (
     QTransform,
     QWheelEvent,
 )
-from PySide6.QtWidgets import QMenu, QWidget
+from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 from fdm.area_display import (
     AREA_GEOMETRY_RAW,
@@ -293,6 +294,12 @@ class CanvasSelectionRef:
     @classmethod
     def construction(cls, construction_id: str) -> "CanvasSelectionRef":
         return cls(kind="construction", object_id=construction_id)
+
+
+@dataclass(frozen=True, slots=True)
+class _LabelMenuPress:
+    position: QPointF
+    open_menu: Callable[[QPoint], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1133,6 +1140,7 @@ class DocumentCanvas(QWidget):
         self._watermark_visual_state = None
         self._tool_mode = "select"
         self._annotation_drag = None
+        self._label_menu_press: _LabelMenuPress | None = None
         self._annotation_handoff_id: str | None = None
         self._annotation_preview_revision = 0
         self._hovered_measurement_annotation_id = None
@@ -1498,7 +1506,7 @@ class DocumentCanvas(QWidget):
             if professional.workspace.active is professional:
                 professional.workspace.cancel()
             professional.cancel()
-        self._cancel_measurement_annotation_drag()
+        self._cancel_measurement_label_gesture()
         self._annotation_handoff_id = None
         self._overlay_binding_serial += 1
         screen_layer_cache.discard(id(self))
@@ -1558,7 +1566,7 @@ class DocumentCanvas(QWidget):
             if professional.workspace.active is professional:
                 professional.workspace.cancel()
             professional.cancel()
-        self._cancel_measurement_annotation_drag()
+        self._cancel_measurement_label_gesture()
         self._annotation_handoff_id = None
         draft_preview_cache.discard(id(self))
         screen_layer_cache.discard(id(self))
@@ -1647,6 +1655,7 @@ class DocumentCanvas(QWidget):
     def set_read_only(self, read_only: bool) -> None:
         self._read_only = read_only
         if read_only:
+            self._label_menu_press = None
             self._clear_roi_capture(restore_tool=True)
             self._cancel_area_drawing()
             self._cancel_line_drawing()
@@ -1699,7 +1708,7 @@ class DocumentCanvas(QWidget):
     ) -> None:
         if mode != self._tool_mode:
             self._zoom_transition.cancel()
-            self._cancel_measurement_annotation_drag()
+            self._cancel_measurement_label_gesture()
         if self._roi_capture is not None:
             self._clear_roi_capture(restore_tool=False)
         next_overlay_kind = (
@@ -1775,6 +1784,7 @@ class DocumentCanvas(QWidget):
         """Change canvas labels only; application/export settings stay intact."""
         if mode not in {"all", "selected", "hidden"} or mode == self._screen_label_mode:
             return
+        self._label_menu_press = None
         self._zoom_transition.reset()
         self._screen_label_mode = mode
         self._refresh_screen_passive_settings()
@@ -4604,7 +4614,8 @@ class DocumentCanvas(QWidget):
             screen_layer_cache.discard_group((id(self), "precise-front"))
         self.update()
 
-    def _cancel_measurement_annotation_drag(self) -> None:
+    def _cancel_measurement_label_gesture(self) -> None:
+        self._label_menu_press = None
         drag = getattr(self, "_annotation_drag", None)
         if drag is None:
             return
@@ -4624,6 +4635,32 @@ class DocumentCanvas(QWidget):
         mapped = self._paint_context().widget_to_image_transform.map(position)
         return Point(mapped.x(), mapped.y())
 
+    def _defer_label_menu(self, position: QPointF, open_menu: Callable[[QPoint], None]) -> None:
+        self._label_menu_press = _LabelMenuPress(QPointF(position), open_menu)
+
+    def _handle_label_menu_press(self, event: QMouseEvent, *, released: bool = False) -> bool:
+        press = self._label_menu_press
+        if press is None or (released and event.button() != Qt.MouseButton.RightButton):
+            return False
+        if not released and not (event.buttons() & Qt.MouseButton.RightButton):
+            self._label_menu_press = None
+            return False
+
+        distance = (event.position() - press.position).manhattanLength()
+        if distance > 0 and distance >= QApplication.startDragDistance():
+            self._label_menu_press = None
+            self._last_mouse_pos = press.position
+            self._begin_canvas_pan(Qt.MouseButton.RightButton)
+            self._update_cursor()
+            # Let the existing pan path consume this move (or the final release).
+            return False
+
+        event.accept()
+        if released:
+            self._label_menu_press = None
+            press.open_menu(event.globalPosition().toPoint())
+        return True
+
     def _measurement_annotation_mouse_press(self, event) -> bool:
         if not self._measurement_annotation_input_enabled():
             return False
@@ -4633,10 +4670,12 @@ class DocumentCanvas(QWidget):
         if hit is None:
             return False
         measurement, rect = hit
-        self._set_object_selection(CanvasSelectionRef.measurement(measurement.id))
         if event.button() == Qt.MouseButton.RightButton:
-            self._measurement_annotation_context_menu(measurement, event.globalPosition().toPoint())
+            self._defer_label_menu(
+                event.position(), partial(self._measurement_annotation_context_menu, measurement)
+            )
             return True
+        self._set_object_selection(CanvasSelectionRef.measurement(measurement.id))
         self._annotation_drag = {
             "measurement": measurement, "original": getattr(measurement, "annotation_layout", None),
             "preview": copy(measurement),
@@ -4661,7 +4700,7 @@ class DocumentCanvas(QWidget):
             return False
         measurement = drag["measurement"]
         if document.get_measurement(measurement.id) is not measurement:
-            self._cancel_measurement_annotation_drag()
+            self._cancel_measurement_label_gesture()
             return False
         self._draw_positioned_measurement(painter, drag["preview"])
         return True
@@ -4766,10 +4805,17 @@ class DocumentCanvas(QWidget):
             self.measurementAnnotationEdited.emit(self._document.id, measurement_id, layout)
             if self._annotation_drag is drag and drag["measurement"].annotation_layout == layout:
                 self._annotation_handoff_id = measurement_id
-        self._cancel_measurement_annotation_drag()
+        self._cancel_measurement_label_gesture()
         return True
 
     def _measurement_annotation_context_menu(self, measurement, position) -> None:
+        if (
+            self._document is None
+            or self._document.get_measurement(measurement.id) is not measurement
+            or not self._measurement_annotation_input_enabled()
+        ):
+            return
+        self._set_object_selection(CanvasSelectionRef.measurement(measurement.id))
         menu = QMenu(self)
         automatic = menu.addAction("恢复贴近位置")
         properties = menu.addAction("标注属性…")
@@ -4786,7 +4832,7 @@ class DocumentCanvas(QWidget):
         """Upgrade/arrange labels in a single presentation-only history command."""
         if self._document is None or self._read_only:
             return 0
-        self._cancel_measurement_annotation_drag()
+        self._cancel_measurement_label_gesture()
         layouts = {
             measurement.id: (measurement.annotation_layout or MeasurementAnnotationLayout.ordinary_near()).with_automatic_position()
             for measurement in self._document.measurements if measurement.measurement_kind != "count"
@@ -4855,8 +4901,10 @@ class DocumentCanvas(QWidget):
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key.Key_Alt:
             self._refresh_extension_hover(extend=True)
-        if self._annotation_drag is not None and event.key() == Qt.Key.Key_Escape:
-            self._cancel_measurement_annotation_drag()
+        if event.key() == Qt.Key.Key_Escape and (
+            self._label_menu_press is not None or self._annotation_drag is not None
+        ):
+            self._cancel_measurement_label_gesture()
             event.accept()
             return
         if self._professional_canvas_event("key_press", event):
@@ -5046,7 +5094,7 @@ class DocumentCanvas(QWidget):
     def hideEvent(self, event) -> None:
         """Stop producers owned by a canvas that is no longer visible."""
         self._zoom_transition.reset()
-        self._cancel_measurement_annotation_drag()
+        self._cancel_measurement_label_gesture()
         self._annotation_handoff_id = None
         screen_layer_cache.discard_group((id(self), "annotation-drag-static"))
         self._hovered_measurement_annotation_id = None
@@ -5193,6 +5241,7 @@ class DocumentCanvas(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         self._zoom_transition.cancel()
+        self._label_menu_press = None
         if self._image is None or self._document is None:
             return
         self.setFocus(Qt.FocusReason.MouseFocusReason)
@@ -5582,6 +5631,8 @@ class DocumentCanvas(QWidget):
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._image is None or self._document is None:
             return
+        if self._handle_label_menu_press(event):
+            return
         if self._measurement_annotation_mouse_move(event) or self._professional_canvas_event("mouse_move", event):
             event.accept()
             return
@@ -5937,6 +5988,8 @@ class DocumentCanvas(QWidget):
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if self._document is None:
+            return
+        if self._handle_label_menu_press(event, released=True):
             return
         if self._measurement_annotation_mouse_release(event) or self._professional_canvas_event("mouse_release", event):
             event.accept()

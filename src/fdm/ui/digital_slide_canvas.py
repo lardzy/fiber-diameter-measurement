@@ -332,6 +332,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         if defer_rendering:
             # Preserve focus/origin for save and export, but a never-viewed
             # acquisition tab needs neither a raster nor a renderer thread.
+            self._cancel_measurement_label_gesture()
             self._document = document
             self._image = None
             return
@@ -2429,7 +2430,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         focus_index = self._normalized_focus_index(focus_index)
         if focus_index == self._focus_index:
             return
-        self._cancel_measurement_annotation_drag()
+        self._cancel_measurement_label_gesture()
         professional = getattr(self, "_professional_controller", None)
         if professional is not None:
             professional.workspace.cancel()
@@ -3127,39 +3128,20 @@ class DigitalSlideCanvas(DocumentCanvas):
         return candidate
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        professional = getattr(self, "_professional_controller", None)
-        if (professional is not None and professional._annotation_input_enabled()
-                and professional._hit_label(event.position())):
-            previous = self._clamp_pointer_to_mounted_viewport
-            self._clamp_pointer_to_mounted_viewport = False
-            try:
-                super().mousePressEvent(event)
-            finally:
-                self._clamp_pointer_to_mounted_viewport = previous
-            return
-        if (
-            self._measurement_annotation_input_enabled()
-            and event.button() in {Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton}
-            and self._measurement_annotation_hit(event.position()) is not None
-        ):
-            # A label owns image coordinates but does not consume source
-            # pixels. Its independently placed text may lie outside the
-            # mounted native work field or in FIT padding.
-            previous = self._clamp_pointer_to_mounted_viewport
-            self._clamp_pointer_to_mounted_viewport = False
-            try:
-                super().mousePressEvent(event)
-            finally:
-                self._clamp_pointer_to_mounted_viewport = previous
-            return
-        # A press in FIT padding must remain outside the image so it cannot
-        # start a measurement or construction command.
-        if (
-            event.button() == Qt.MouseButton.LeftButton
-            and not self._pixel_pointer_event_allowed(event.position())
-        ):
-            self._notify_vector_input_waiting()
-            return
+        position = event.position()
+        if event.button() == Qt.MouseButton.LeftButton and not self._pixel_pointer_event_allowed(position):
+            # Labels can sit in FIT padding or outside the mounted pixels.
+            professional = getattr(self, "_professional_controller", None)
+            if not (
+                (self._measurement_annotation_input_enabled() and self._measurement_annotation_hit(position))
+                or (
+                    professional is not None
+                    and professional._annotation_input_enabled()
+                    and professional._hit_label(position)
+                )
+            ):
+                self._notify_vector_input_waiting()
+                return
         previous = self._clamp_pointer_to_mounted_viewport
         self._clamp_pointer_to_mounted_viewport = False
         try:
@@ -3186,6 +3168,8 @@ class DigitalSlideCanvas(DocumentCanvas):
             )
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._handle_label_menu_press(event):
+            return
         professional = getattr(self, "_professional_controller", None)
         if self._annotation_drag is not None or (professional is not None and professional.drag is not None):
             previous = self._clamp_pointer_to_mounted_viewport
@@ -3217,6 +3201,9 @@ class DigitalSlideCanvas(DocumentCanvas):
             self._clamp_pointer_to_mounted_viewport = previous
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        # A release with no preceding move can itself start the final pan.
+        if self._handle_label_menu_press(event, released=True):
+            return
         professional = getattr(self, "_professional_controller", None)
         if self._annotation_drag is not None or (professional is not None and professional.drag is not None):
             previous = self._clamp_pointer_to_mounted_viewport
