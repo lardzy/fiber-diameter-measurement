@@ -10,12 +10,12 @@ BAT 使用仓库 `.venv`，从其他当前目录调用也会切到仓库；参�
 
 ## 产物和区别
 
-版本直接读取 `src/fdm/version.py`，脚本不增加版本。当前为 0.4.14。
+版本直接读取 `src/fdm/version.py`，脚本不增加版本。当前为 0.4.15。
 
 | 产物 | 面积识别 | 内部报表模板 |
 |---|---|---|
-| `dist/installer/fiber-diameter-measurement-setup-0.4.14.exe` | 包含模型并启用 | 保留 |
-| `dist/installer/fiber-diameter-measurement-setup-0.4.14-no-area-models.exe` | 不包含六个 `.pth` 模型，对应功能关闭 | 保留 |
+| `dist/installer/fiber-diameter-measurement-setup-0.4.15.exe` | 包含模型并启用 | 保留 |
+| `dist/installer/fiber-diameter-measurement-setup-0.4.15-no-area-models.exe` | 不包含六个 `.pth` 模型，对应功能关闭 | 保留 |
 
 现有两种 full profile 使用相同 Python／原生依赖。无面积模型版仍保留普通直径、图像测量、相机、数字切片和魔棒等功能所需代码与依赖。它不是 core profile，也不移除报表模板。
 
