@@ -34,6 +34,7 @@ from fdm.ui.overlay_geometry_snapshot import overlay_geometry_snapshots
 from fdm.construction_document import clip_line_to_rect
 from fdm.construction_geometry import LineExtent, ResolvedLine
 from fdm.geometry import Line, Point, direction, distance, normal, point_to_segment_distance, polyline_length
+from fdm.measurement_annotation import ANNOTATION_STYLE_FIELDS
 from fdm.models import (
     ImageDocument,
     Measurement,
@@ -134,14 +135,23 @@ def measurement_color(document: ImageDocument, measurement: Measurement, setting
     if measurement.appearance is not None and measurement.appearance.stroke_color:
         return QColor(measurement.appearance.stroke_color)
     group = document.get_group(measurement.fiber_group_id)
-    return QColor(group.color if group else settings.default_measurement_color)
+    if group is not None or measurement.measurement_kind == "count":
+        return QColor(group.color if group else settings.default_measurement_color)
+    return QColor(_measurement_label_style(settings, measurement).stroke_color)
 
 
-def measurement_line_width(measurement: Measurement, suggested_line_width: float) -> float:
-    """Scale a logical per-object width through the active screen/export metric."""
-    if measurement.appearance is None or measurement.appearance.stroke_width is None:
-        return suggested_line_width
-    return max(0.25, suggested_line_width * (measurement.appearance.stroke_width / 2.0))
+def measurement_line_width(measurement: Measurement, suggested_line_width: float, settings=None) -> float:
+    width = measurement.appearance.stroke_width if measurement.appearance else None
+    if width is None and settings is not None and measurement.measurement_kind != "count":
+        width = _measurement_label_style(settings, measurement).stroke_width
+    return max(0.25, suggested_line_width * width / 2) if width is not None else suggested_line_width
+
+
+def area_outline_width(settings, measurement, line_width, *, selected=False):
+    base = measurement_line_width(measurement, line_width, settings)
+    explicit = measurement.appearance is not None and measurement.appearance.stroke_width is not None
+    minimum = .5 if explicit or _measurement_label_style(settings, measurement).stroke_width != 2. else 1.8
+    return max(base * (1.65 if selected else 1.), minimum)
 
 
 def measurement_marker_scale(measurement: Measurement) -> float:
@@ -175,8 +185,10 @@ def measurement_display_text_with_settings(
             getattr(settings, "measurement_label_decimals", 4) if settings is not None else 4,
         )
     )
+    if style is not None:
+        value, unit = style.display_value(value, unit)
     text = format_measurement_label_value(value, unit, decimals)
-    annotation = getattr(measurement, "annotation_layout", None)
+    annotation = effective_measurement_layout(settings, measurement)
     if annotation is not None and measurement.measurement_kind != "count":
         metric = {"area": "面积", "polyline": "长度"}.get(measurement.measurement_kind, "直径")
         parts = []
@@ -217,11 +229,28 @@ def measurement_annotation_anchor(measurement: Measurement) -> Point:
     return measurement.geometry_center()
 
 
+def effective_measurement_layout(settings, measurement):
+    layout = getattr(measurement, "annotation_layout", None)
+    if settings is None:
+        return layout
+    if layout is None:
+        family = measurement.measurement_kind
+        defaults = settings.annotation_style_defaults
+        if family != "count" and defaults and any(key in ANNOTATION_STYLE_FIELDS
+                for scope in ("ordinary", family) for key in defaults.get(scope, ())):
+            return settings.default_annotation_layout(family, dual_supported=family == "line")
+        return None
+    if not layout.inherited:
+        return layout
+    return settings.resolved_annotation_layout(measurement.measurement_kind, layout,
+                                               dual_supported=measurement.measurement_kind == "line")
+
+
 def resolve_measurement_annotation(
     measurement: Measurement, document: ImageDocument, settings: AppSettings,
     image_to_output, *, placement_bounds: QRectF | None = None,
 ) -> LinkedLabelLayout | None:
-    annotation = getattr(measurement, "annotation_layout", None)
+    annotation = effective_measurement_layout(settings, measurement)
     if annotation is None or measurement.measurement_kind == "count" or not _measurement_label_enabled(settings, measurement):
         return None
     transform = _image_to_output_transform(image_to_output)
@@ -235,9 +264,9 @@ def resolve_measurement_annotation(
     if measurement.measurement_kind == "line":
         axis_line = measurement.effective_line()
     anchor = measurement_annotation_anchor(measurement)
-    if measurement.measurement_kind == "polyline" and measurement.polyline_px and annotation.label_position == "near":
+    if measurement.measurement_kind == "polyline" and measurement.polyline_px:
         path_midpoint, axis_line = _polyline_halfway(measurement.polyline_px)
-        if annotation.placement_mode == "automatic":
+        if annotation.label_position == "near" and annotation.placement_mode == "automatic":
             anchor = path_midpoint
     angle = 0.
     if axis_line is not None and _measurement_label_parallel_to_line(settings, measurement):
@@ -346,23 +375,26 @@ def _draw_dashed_leader(painter, points, pen):
         traveled += length
 
 
-def draw_measurement_annotation_lines(painter, resolved, color, *, width=1.0, screen_dashes=False):
+def draw_measurement_annotation_lines(painter, resolved, color, *, width=1.0, screen_dashes=False, pattern="auto", mark_sources=True):
     """Draw the common witness geometry used by canvas and image export."""
-    if resolved.leader:
-        style = Qt.PenStyle.SolidLine if resolved.witness_lines else Qt.PenStyle.DashLine
-        pen = QPen(color, width, style)
-        if screen_dashes and style == Qt.PenStyle.DashLine:
-            _draw_dashed_leader(painter, resolved.leader, pen)
+    default = Qt.PenStyle.SolidLine if resolved.witness_lines else Qt.PenStyle.DashLine
+    style = {"solid": Qt.PenStyle.SolidLine, "dash": Qt.PenStyle.DashLine,
+             "dot": Qt.PenStyle.DotLine}.get(pattern, default)
+    pen = QPen(color, width, style)
+    paths = (resolved.leader, *resolved.witness_lines) if resolved.leader else resolved.witness_lines
+    for path in paths:
+        if screen_dashes and style in (Qt.PenStyle.DashLine, Qt.PenStyle.DotLine):
+            _draw_dashed_leader(painter, path, pen)
         else:
             painter.setPen(pen)
-            painter.drawPolyline(QPolygonF(resolved.leader))
+            painter.drawPolyline(QPolygonF(path))
     painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine))
-    for segment in (*resolved.witness_lines, *resolved.dimension_lines, *resolved.ticks):
+    for segment in (*resolved.dimension_lines, *resolved.ticks):
         painter.drawLine(*segment)
     painter.setBrush(color)
     for arrow in resolved.arrowheads:
         painter.drawPolygon(QPolygonF(arrow))
-    for point in resolved.source_points:
+    for point in resolved.source_points if mark_sources else ():
         painter.drawEllipse(point, max(1.5, width * 1.5), max(1.5, width * 1.5))
 
 
@@ -378,8 +410,10 @@ def draw_linked_measurement_label(
     color = measurement_text_color(measurement, _measurement_label_color(settings, measurement))
     painter.save()
     try:
+        style = _measurement_label_style(settings, measurement)
         draw_measurement_annotation_lines(
-            painter, resolved, color, width=max(1.0, scale),
+            painter, resolved, color, width=max(1.0, scale), pattern=style.leader_pattern,
+            mark_sources=style.endpoint_style != MeasurementEndpointStyle.NONE,
             screen_dashes=use_sprite_cache if use_sprite_cache is not None else _painter_targets_screen_widget(painter),
         )
         resolved.rotate_painter(painter)
@@ -398,6 +432,7 @@ def draw_linked_measurement_label(
             else:
                 if background is not None:
                     painter.fillRect(rect, background)
+                painter.setFont(font)
                 _draw_cached_text(painter, _cached_text_layout(font, text, render_mode="measurement-linked"),
                                   QPointF(rect.left() + 6, rect.top() + 3), color=color, outline=None,
                                   horizontal_center=rect.center().x())
@@ -472,15 +507,14 @@ def _measurement_text_coordinates(painter, scale: float, sprite_device_pixel_rat
 def _measurement_label_style(settings: AppSettings | None, measurement: Measurement | None):
     if settings is None:
         return None
-    attribute = (
-        "area_measurement_label_style"
-        if measurement is not None and measurement.measurement_kind == "area"
-        else "length_measurement_label_style"
-    )
-    return getattr(settings, attribute, None)
+    if measurement is None:
+        return settings.result_style("line")
+    return settings.result_style(measurement.measurement_kind, measurement.annotation_layout, measurement.appearance)
 
 
 def _measurement_label_enabled(settings: AppSettings, measurement: Measurement) -> bool:
+    if settings.suppress_result_labels:
+        return False
     style = _measurement_label_style(settings, measurement)
     return bool(
         getattr(
@@ -1290,12 +1324,7 @@ def draw_measurements(
     excluded = excluded_measurement_ids or frozenset()
     suppressed_labels = suppressed_label_measurement_ids or frozenset()
     ordinary_settings = settings
-    geometry_only_settings = (
-        replace(settings,
-                length_measurement_label_style=replace(settings.length_measurement_label_style, enabled=False),
-                area_measurement_label_style=replace(settings.area_measurement_label_style, enabled=False))
-        if suppressed_labels else settings
-    )
+    geometry_only_settings = replace(settings, suppress_result_labels=True) if suppressed_labels else settings
     raw_area_ids = raw_area_measurement_ids or frozenset()
     for measurement in measurements:
         settings = geometry_only_settings if measurement.id in suppressed_labels else ordinary_settings
@@ -1371,7 +1400,7 @@ def draw_measurements(
         start_point = image_to_output(line.start)
         end_point = image_to_output(line.end)
         color = measurement_color(document, measurement, settings)
-        base_line_width = measurement_line_width(measurement, line_width)
+        base_line_width = measurement_line_width(measurement, line_width, settings)
         actual_width = base_line_width * (1.7 if selected else 1.0)
         outline_width = max(actual_width * 1.7, actual_width + 1.0)
         painter.setPen(
@@ -1399,7 +1428,7 @@ def draw_measurements(
             QPointF(start_point),
             QPointF(end_point),
             color,
-            settings.measurement_endpoint_style,
+            _measurement_label_style(settings, measurement).endpoint_style,
             line_width=actual_width,
             endpoint_radius=(
                 endpoint_radius
@@ -1732,7 +1761,7 @@ def _measurement_decoration_screen_padding(
     """Return a radial screen-space envelope for every rendered decoration."""
 
     marker_scale = measurement_marker_scale(measurement)
-    base_width = measurement_line_width(measurement, suggested_line_width)
+    base_width = measurement_line_width(measurement, suggested_line_width, settings)
     selected_multiplier = (
         1.7
         if measurement.measurement_kind == "line"
@@ -1758,7 +1787,7 @@ def _measurement_decoration_screen_padding(
             padding,
             marker_radius * (1.7 if selected else 1.35),
         )
-    if measurement.measurement_kind != "line":
+    if measurement.measurement_kind not in ("line", "polyline"):
         if selected:
             padding = max(padding, endpoint_radius * marker_scale * 1.2)
         return padding
@@ -1768,27 +1797,19 @@ def _measurement_decoration_screen_padding(
         * marker_scale
         * (1.15 if selected else 1.0)
     )
-    endpoint_style = settings.measurement_endpoint_style
-    if endpoint_style == MeasurementEndpointStyle.CIRCLE:
-        endpoint_extent = resolved_endpoint_radius * 1.15
-    elif endpoint_style == MeasurementEndpointStyle.BAR:
-        endpoint_extent = (
-            max(6.0, actual_width * 3.4)
-            + (actual_width * 1.8 / 2.0)
-        )
-    elif endpoint_style in {
-        MeasurementEndpointStyle.ARROW_INSIDE,
-        MeasurementEndpointStyle.ARROW_OUTSIDE,
-    }:
-        arrow_length = max(8.0, actual_width * 4.0)
-        arrow_half_width = max(4.0, actual_width * 2.4)
-        endpoint_extent = (
-            math.hypot(arrow_length, arrow_half_width)
-            + (actual_width * 1.8 / 2.0)
-        )
-    else:
-        endpoint_extent = 0.0
-    return max(padding, endpoint_extent)
+    endpoint_style = _measurement_label_style(settings, measurement).endpoint_style
+    return max(padding, endpoint_extent(endpoint_style, actual_width, resolved_endpoint_radius))
+
+
+def endpoint_extent(style, width, radius):
+    """Maximum distance from an endpoint to any of its painted strokes."""
+    if style == MeasurementEndpointStyle.CIRCLE:
+        return radius * 1.15
+    if style == MeasurementEndpointStyle.BAR:
+        return max(6., width * 3.4) + width * .9
+    if style in (MeasurementEndpointStyle.ARROW_INSIDE, MeasurementEndpointStyle.ARROW_OUTSIDE):
+        return math.hypot(max(8., width * 4.), max(4., width * 2.4)) + width * .9
+    return 0.
 
 
 def measurement_display_reach(measurement, document, settings, count_number):
@@ -1899,7 +1920,7 @@ def draw_polyline_measurement(
         return
     path_points = [image_to_output(point) for point in measurement.polyline_px]
     color = measurement_color(document, measurement, settings)
-    base_line_width = measurement_line_width(measurement, line_width)
+    base_line_width = measurement_line_width(measurement, line_width, settings)
     actual_width = base_line_width * (1.55 if selected else 1.0)
     outline_width = max(actual_width * 1.75, actual_width + 1.0)
     painter.setPen(
@@ -1922,6 +1943,8 @@ def draw_polyline_measurement(
         )
     )
     painter.drawPolyline(QPolygonF(path_points))
+    endpoint = _measurement_label_style(settings, measurement).endpoint_style
+    draw_path_endpoints(painter, path_points, color, endpoint, actual_width, endpoint_radius)
     if selected:
         painter.setBrush(QColor("#FFFFFF"))
         painter.setPen(QPen(QColor("#0B0B0B"), 1.2))
@@ -2230,13 +2253,7 @@ def draw_area_measurement(
     if len(outline_points) < 3:
         return
     color = measurement_color(document, measurement, settings)
-    base_line_width = measurement_line_width(measurement, line_width)
-    minimum_width = (
-        0.5
-        if measurement.appearance is not None and measurement.appearance.stroke_width is not None
-        else 1.8
-    )
-    outline_width = max(base_line_width * (1.65 if selected else 1.0), minimum_width)
+    outline_width = area_outline_width(settings, measurement, line_width, selected=selected)
     transform_capable = all(
         hasattr(painter, attribute)
         for attribute in ("save", "restore", "setWorldTransform")
@@ -2391,14 +2408,7 @@ def build_passive_area_overlay_command(
         return None
 
     color = measurement_color(document, measurement, settings)
-    base_line_width = measurement_line_width(measurement, line_width)
-    minimum_width = (
-        0.5
-        if measurement.appearance is not None
-        and measurement.appearance.stroke_width is not None
-        else 1.8
-    )
-    stroke_width = max(base_line_width, minimum_width)
+    stroke_width = area_outline_width(settings, measurement, line_width)
     fill_rgba: int | None = None
     if show_fill:
         fill = QColor(color)
@@ -2485,7 +2495,7 @@ def draw_area_measurement_label(
     use_sprite_cache: bool | None = None,
     sprite_device_pixel_ratio: float | None = None,
 ) -> None:
-    if getattr(measurement, "annotation_layout", None) is not None:
+    if effective_measurement_layout(settings, measurement) is not None:
         anchor = measurement_annotation_anchor(measurement)
         draw_linked_measurement_label(
             painter, measurement, document, settings,
@@ -2571,7 +2581,7 @@ def draw_measurement_label(
     line = measurement.effective_line()
     image_length = math.hypot(line.end.x - line.start.x, line.end.y - line.start.y)
     output_length = math.hypot(end_point.x() - start_point.x(), end_point.y() - start_point.y())
-    if getattr(measurement, "annotation_layout", None) is not None:
+    if effective_measurement_layout(settings, measurement) is not None:
         # Reconstruct the uniform view/export transform from the dimension line
         # so direct callers retain their historical function signature.
         source = complex(line.end.x - line.start.x, line.end.y - line.start.y)
@@ -2705,7 +2715,7 @@ def draw_polyline_measurement_label(
     use_sprite_cache: bool | None = None,
     sprite_device_pixel_ratio: float | None = None,
 ) -> None:
-    if getattr(measurement, "annotation_layout", None) is not None:
+    if effective_measurement_layout(settings, measurement) is not None:
         draw_linked_measurement_label(painter, measurement, document, settings, image_to_output,
                                       use_sprite_cache=use_sprite_cache, sprite_device_pixel_ratio=sprite_device_pixel_ratio)
         return
@@ -2799,21 +2809,28 @@ def draw_endpoint_style(
     if endpoint_style == MeasurementEndpointStyle.NONE:
         return
     axis = _normalize(end_point.x() - start_point.x(), end_point.y() - start_point.y())
-    if endpoint_style == MeasurementEndpointStyle.CIRCLE:
-        _draw_circle_endpoint(painter, start_point, color, endpoint_radius)
-        _draw_circle_endpoint(painter, end_point, color, endpoint_radius)
+    _draw_measurement_endpoint(painter, start_point, axis, color, endpoint_style, line_width, endpoint_radius, True)
+    _draw_measurement_endpoint(painter, end_point, axis, color, endpoint_style, line_width, endpoint_radius, False)
+
+
+def draw_path_endpoints(painter, points, color, style, width, radius):
+    if style == MeasurementEndpointStyle.NONE or len(points) < 2:
         return
-    if endpoint_style == MeasurementEndpointStyle.BAR:
-        _draw_bar_endpoint(painter, start_point, axis, color, line_width)
-        _draw_bar_endpoint(painter, end_point, axis, color, line_width)
-        return
-    if endpoint_style == MeasurementEndpointStyle.ARROW_INSIDE:
-        _draw_arrow_endpoint(painter, start_point, axis, color, inward=True, is_start=True, line_width=line_width)
-        _draw_arrow_endpoint(painter, end_point, axis, color, inward=True, is_start=False, line_width=line_width)
-        return
-    if endpoint_style == MeasurementEndpointStyle.ARROW_OUTSIDE:
-        _draw_arrow_endpoint(painter, start_point, axis, color, inward=False, is_start=True, line_width=line_width)
-        _draw_arrow_endpoint(painter, end_point, axis, color, inward=False, is_start=False, line_width=line_width)
+    for index, neighbor in ((0, 1), (-1, -2)):
+        tip, other = points[index], points[neighbor]
+        delta = other - tip if index == 0 else tip - other
+        _draw_measurement_endpoint(painter, tip, _normalize(delta.x(), delta.y()), color, style,
+                                   width, radius, index == 0)
+
+
+def _draw_measurement_endpoint(painter, point, axis, color, style, width, radius, is_start):
+    if style == MeasurementEndpointStyle.CIRCLE:
+        _draw_circle_endpoint(painter, point, color, radius)
+    elif style == MeasurementEndpointStyle.BAR:
+        _draw_bar_endpoint(painter, point, axis, color, width)
+    elif style in (MeasurementEndpointStyle.ARROW_INSIDE, MeasurementEndpointStyle.ARROW_OUTSIDE):
+        _draw_arrow_endpoint(painter, point, axis, color, inward=style == MeasurementEndpointStyle.ARROW_INSIDE,
+                             is_start=is_start, line_width=width)
 
 
 def draw_preview_scale_anchor(

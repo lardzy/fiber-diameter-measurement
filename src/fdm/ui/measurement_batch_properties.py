@@ -35,11 +35,10 @@ def common_style_fields(records):
 
 def inherited_measurement_style(measurement, settings, group_color):
     count = measurement.measurement_kind == "count"
-    label_style = (settings.area_measurement_label_style if measurement.measurement_kind == "area"
-                   else settings.length_measurement_label_style)
+    label_style = settings.result_style(measurement.measurement_kind)
     return {
-        "stroke_color": group_color or settings.default_measurement_color,
-        "stroke_width": 2.0, "marker_scale": 1.0,
+        "stroke_color": group_color or (settings.default_measurement_color if count else label_style.stroke_color),
+        "stroke_width": 2.0 if count else label_style.stroke_width, "marker_scale": 1.0,
         "text_color": settings.count_number_color if count else label_style.color,
         "font_family": settings.count_number_font_family if count else label_style.font_family,
         "font_size": settings.count_number_font_size if count else label_style.font_size,
@@ -107,9 +106,9 @@ class MeasurementBatchProperties(QWidget):
                   for key in fields}
         values["fiber_group_id"] = common_value(record.fiber_group_id for record in records)
         self._group_colors = {group.id: group.color for group in document.fiber_groups}
-        self._group_colors[None] = settings.default_measurement_color
         styles = [inherited_measurement_style(m, settings, self._group_colors.get(m.fiber_group_id)) for m in records]
         self._inherited = {field: common_value(s[field] for s in styles) for field in fields}
+        self._group_colors[None] = common_value(inherited_measurement_style(m, settings, None)["stroke_color"] for m in records)
         # Refreshes with the same selection must not discard an uncommitted edit.
         # A changed selection, undo or concurrent edit abandons the old draft.
         if self.target != target:

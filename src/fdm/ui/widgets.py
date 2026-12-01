@@ -706,7 +706,7 @@ class OverlayToolSplitButton(QToolButton):
         self.setProperty("compactTool", False)
         self.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         self.setCheckable(True)
-        self.setText("叠加标注")
+        self.setText("图文叠加")
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.setIconSize(QSize(self.ICON_SIZE, self.ICON_SIZE))
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)

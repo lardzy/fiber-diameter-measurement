@@ -11,7 +11,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from PySide6.QtWidgets import QApplication, QGroupBox
+from PySide6.QtWidgets import QApplication
 
 from fdm.settings import AppSettings, AppSettingsIO, MeasurementLabelStyleSettings
 from fdm.ui.dialogs import SettingsDialog
@@ -61,7 +61,8 @@ def test_precision_page_draft_cancel_restore_and_real_preview(application):
     )
     dialog = SettingsDialog(settings, document=None)
     try:
-        assert dialog.select_page("professional") == 2
+        assert dialog.select_page("professional") == dialog.page_index("measurement")
+        assert dialog._result_preferences.tabs.currentIndex() == 1
         editor = dialog._professional_measurement_label_decimals
         preview = dialog._professional_measurement_style_preview
         assert editor.minimum() == 0 and editor.maximum() == 8
@@ -79,7 +80,7 @@ def test_precision_page_draft_cancel_restore_and_real_preview(application):
         assert settings.professional_measurement_label_decimals == 7
         dialog._restore_page_defaults_button.click()
         restored = dialog.app_settings()
-        assert restored.professional_measurement_label_decimals == preview._decimals == 2
+        assert restored.professional_measurement_label_decimals == preview.label_style.decimals == 2
         assert restored.length_measurement_label_style.decimals == 6
         assert restored.area_measurement_label_style.decimals == 4
         dialog.reject()
@@ -93,7 +94,8 @@ def test_page_keys_find_screenshot_and_restore_only_the_selected_category(applic
     try:
         dialog._settings_search.setText("专业 精度")
         application.processEvents()
-        assert dialog._settings_page_title.text() == "专业测量"
+        assert dialog._settings_page_title.text() == "测量结果显示"
+        assert dialog._result_preferences.tabs.currentIndex() == 1
         dialog.select_page("screenshot")
         assert dialog._settings_search.text() == ""
         assert dialog._settings_page_title.text() == "截图工具"
@@ -113,9 +115,9 @@ def test_legacy_line_controls_share_the_result_preview_group(application):
     dialog = SettingsDialog(AppSettings(), document=None)
     try:
         preview = dialog._length_measurement_style_preview
-        group = preview.parentWidget()
-        assert isinstance(group, QGroupBox) and group.title() == "直径/长度结果"
-        assert dialog._endpoint_style_combo.parentWidget() is group
-        assert dialog._default_measurement_color.parentWidget() is group
+        panel = dialog._result_preferences.ordinary["line"]
+        assert panel.isAncestorOf(preview)
+        assert panel.isAncestorOf(dialog._endpoint_style_combo)
+        assert panel.isAncestorOf(dialog._default_measurement_color)
     finally:
         dialog.close()

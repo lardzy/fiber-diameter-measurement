@@ -200,13 +200,14 @@ from fdm.ui.rendering import (
     measurement_display_image_bounds,
     measurement_label_image_bounds,
     measurement_annotation_anchor,
+    effective_measurement_layout,
+    area_outline_width,
     resolve_measurement_annotation,
     draw_measurement_annotation_lines,
     measurement_geometry_cull_padding,
     overlay_annotation_bounds,
     overlay_annotation_handle_points,
 )
-from fdm.measurement_annotation import MeasurementAnnotationLayout
 from fdm.ui.construction_rendering import (
     draw_construction_entities,
     draw_snap_candidate,
@@ -479,6 +480,8 @@ def _measurement_overlay_settings_signature(
 
     return (
         OverlayTextSizeSpace.normalize(settings.measurement_text_size_space),
+        tuple((key, tuple(sorted(values.items()))) for key, values in sorted(settings.annotation_style_defaults.items())
+              if not key.startswith("professional")),
         _measurement_label_style_signature(
             settings,
             "length_measurement_label_style",
@@ -503,7 +506,9 @@ def _canvas_visual_settings_signature(
 
     return (
         _measurement_overlay_settings_signature(settings),
-        settings.professional_measurement_label_decimals,
+        settings.result_style("professional"),
+        tuple((key, tuple(sorted(values.items()))) for key, values in sorted(settings.annotation_style_defaults.items())
+              if key.startswith("professional")),
         str(settings.text_font_family),
         max(8, int(settings.text_font_size)),
         _visual_color_signature(settings.text_color),
@@ -875,7 +880,7 @@ class MeasurementDisplayIndex:
             entry = previous.get(measurement.id)
             if entry is None or entry[0] != fingerprint:
                 stroke, label = measurement_display_reach(measurement, document, settings, number)
-                annotation = measurement.annotation_layout
+                annotation = effective_measurement_layout(settings, measurement)
                 remote = None
                 if annotation and (annotation.offset_px is not None or annotation.label_position == "external"):
                     remote = measurement_label_image_bounds(
@@ -1109,6 +1114,7 @@ class DocumentCanvas(QWidget):
     measurementAnnotationEdited = Signal(str, str, object)
     measurementAnnotationsEdited = Signal(str, object)
     measurementAnnotationPropertiesRequested = Signal(str, str)
+    resultLabelDefaultsRequested = Signal(str)
     measurementAnnotationHoverChanged = Signal(str, object)
     pathSessionChanged = Signal(str)
     overlayCreateRequested = Signal(str, object)
@@ -1798,6 +1804,7 @@ class DocumentCanvas(QWidget):
         else:
             self._screen_passive_settings = replace(
                 self._settings,
+                suppress_result_labels=True,
                 length_measurement_label_style=replace(self._settings.length_measurement_label_style, enabled=False),
                 area_measurement_label_style=replace(self._settings.area_measurement_label_style, enabled=False),
             )
@@ -4768,7 +4775,7 @@ class DocumentCanvas(QWidget):
             if identity is None and self._measurement_annotation_input_enabled() and not self._panning:
                 geometry_hit = self._hit_test_measurement(self.widget_to_image(event.position()))
                 measurement = self._document.get_measurement(geometry_hit) if self._document is not None and geometry_hit else None
-                if measurement is not None and measurement.annotation_layout is not None:
+                if measurement is not None and effective_measurement_layout(self._settings, measurement) is not None:
                     identity = measurement.id
             if identity != self._hovered_measurement_annotation_id:
                 self._hovered_measurement_annotation_id = identity
@@ -4783,7 +4790,7 @@ class DocumentCanvas(QWidget):
         measurement = drag["measurement"]
         origin = self._annotation_widget_to_image(drag["press"])
         current = self._annotation_widget_to_image(event.position())
-        layout = drag["original"] or MeasurementAnnotationLayout.ordinary_near()
+        layout = drag["original"] or self._default_layout_for_measurement(measurement)
         anchor = measurement_annotation_anchor(measurement)
         offset = Point(drag["center"].x + current.x - origin.x - anchor.x,
                        drag["center"].y + current.y - origin.y - anchor.y)
@@ -4815,16 +4822,21 @@ class DocumentCanvas(QWidget):
             or not self._measurement_annotation_input_enabled()
         ):
             return
-        self._set_object_selection(CanvasSelectionRef.measurement(measurement.id))
+        controller = getattr(self, "_professional_controller", None)
+        if controller is None or not controller.ordinary_multiselection_contains(measurement.id):
+            self._set_object_selection(CanvasSelectionRef.measurement(measurement.id))
         menu = QMenu(self)
         automatic = menu.addAction("恢复贴近位置")
-        properties = menu.addAction("标注属性…")
+        properties = menu.addAction("结果标签属性…")
+        defaults = menu.addAction("编辑同类默认样式…")
         chosen = menu.exec(position)
         if self._document is None:
             return
         if chosen == automatic:
-            layout = measurement.annotation_layout or MeasurementAnnotationLayout.ordinary_near()
+            layout = measurement.annotation_layout or self._default_layout_for_measurement(measurement)
             self.measurementAnnotationEdited.emit(self._document.id, measurement.id, layout.with_near_position())
+        elif chosen == defaults:
+            self.resultLabelDefaultsRequested.emit(measurement.measurement_kind)
         elif chosen == properties:
             self.measurementAnnotationPropertiesRequested.emit(self._document.id, measurement.id)
 
@@ -4834,7 +4846,7 @@ class DocumentCanvas(QWidget):
             return 0
         self._cancel_measurement_label_gesture()
         layouts = {
-            measurement.id: (measurement.annotation_layout or MeasurementAnnotationLayout.ordinary_near()).with_automatic_position()
+            measurement.id: (measurement.annotation_layout or self._default_layout_for_measurement(measurement)).with_automatic_position()
             for measurement in self._document.measurements if measurement.measurement_kind != "count"
             and (measurement.annotation_layout is None or measurement.annotation_layout.placement_mode != "manual")
         }
@@ -4842,14 +4854,20 @@ class DocumentCanvas(QWidget):
             self.measurementAnnotationsEdited.emit(self._document.id, layouts)
         return len(layouts)
 
+    def _default_layout_for_measurement(self, measurement):
+        return self._settings.new_annotation_layout(measurement.measurement_kind,
+                                                    dual_supported=measurement.measurement_kind == "line")
+
     def resolved_measurement_annotation_layout(self, measurement, layout=None):
         """Materialize an automatic image-space offset for a history command.
 
         Call after inserting the new measurement in the document, or before
         applying a restore/arrange command. No persistent object is modified.
         """
-        layout = layout or measurement.annotation_layout or MeasurementAnnotationLayout.ordinary_near()
-        if self._document is None or layout.offset_px is not None or layout.label_position == "near":
+        layout = layout or measurement.annotation_layout or self._default_layout_for_measurement(measurement)
+        effective = self._settings.resolved_annotation_layout(measurement.measurement_kind, layout,
+            dual_supported=measurement.measurement_kind == "line")
+        if self._document is None or layout.offset_px is not None or effective.label_position == "near":
             return layout
         original = getattr(measurement, "annotation_layout", None)
         try:
@@ -6708,32 +6726,8 @@ class DocumentCanvas(QWidget):
         return maximum
 
     def _measurement_label_padding_screen(self, *, zoom: float | None = None) -> float:
-        label_font_sizes = [
-            float(
-                getattr(
-                    getattr(
-                        self._settings,
-                        "length_measurement_label_style",
-                        None,
-                    ),
-                    "font_size",
-                    14,
-                )
-            ),
-            float(
-                getattr(
-                    getattr(
-                        self._settings,
-                        "area_measurement_label_style",
-                        None,
-                    ),
-                    "font_size",
-                    14,
-                )
-            ),
-            float(getattr(self._settings, "count_number_font_size", 14)),
-            float(self._overlay_max_object_font_size),
-        ]
+        label_font_sizes = [self._settings.result_style(family).font_size for family in ("line", "polyline", "area")]
+        label_font_sizes.extend((self._settings.count_number_font_size, self._overlay_max_object_font_size))
         maximum = max(
             (
                 size
@@ -7910,7 +7904,7 @@ class DocumentCanvas(QWidget):
         for measurement in measurements:
             if measurement.measurement_kind == "count":
                 counts.append(measurement)
-            elif measurement.measurement_kind == "area" and getattr(measurement, "annotation_layout", None) is None:
+            elif measurement.measurement_kind == "area" and effective_measurement_layout(settings, measurement) is None:
                 record(primitives)
                 primitives.clear()
                 command = build_passive_area_overlay_command(
@@ -8107,7 +8101,7 @@ class DocumentCanvas(QWidget):
     def _draw_prepared_area_layer(self, painter, measurement, *, selected=False):
         from dataclasses import replace
 
-        if getattr(measurement, "annotation_layout", None) is not None:
+        if effective_measurement_layout(self._settings, measurement) is not None:
             draw_area_measurement(
                 painter, self._document, measurement, self.image_to_widget, self._screen_passive_settings,
                 line_width=2.0, endpoint_radius=4.0, selected=selected,
@@ -8135,15 +8129,7 @@ class DocumentCanvas(QWidget):
                 )
             return True
         if selected:
-            from fdm.ui.rendering import measurement_line_width
-
-            minimum = (
-                0.5
-                if measurement.appearance is not None
-                and measurement.appearance.stroke_width is not None
-                else 1.8
-            )
-            width = max(measurement_line_width(measurement, 2.0) * 1.65, minimum)
+            width = area_outline_width(self._settings, measurement, 2.0, selected=True)
             command = replace(
                 command, label=None, stroke_width=width, outline_width=max(width * 1.9, width + 1)
             )
@@ -8531,7 +8517,7 @@ class DocumentCanvas(QWidget):
                     if previous is not None and previous[0] == fingerprint
                     else MeasurementSceneIndex._measurement_bounds(measurement)
                 )
-                if getattr(measurement, "annotation_layout", None) is not None and (previous is None or previous[0] != fingerprint):
+                if effective_measurement_layout(self._settings, measurement) is not None and (previous is None or previous[0] != fingerprint):
                     display_bounds = measurement_display_image_bounds(measurement, self._document, self._settings, self.image_to_widget)
                     if display_bounds is not None:
                         bounds = (display_bounds.left(), display_bounds.top(), display_bounds.right(), display_bounds.bottom())
@@ -8697,7 +8683,7 @@ class DocumentCanvas(QWidget):
         count_number: int | None = None,
     ) -> tuple[object, ...]:
         appearance = measurement.appearance
-        annotation = getattr(measurement, "annotation_layout", None)
+        annotation = effective_measurement_layout(self._settings, measurement)
         annotation_number = None
         if annotation is not None and annotation.show_identifier and self._document is not None:
             annotation_number = self._document.measurement_display_number(measurement.id)

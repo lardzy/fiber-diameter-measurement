@@ -432,7 +432,7 @@ class ProfessionalCanvasController:
             result = self.results().get(definition.id)
             if result is None:
                 continue
-            result = presentation_result(self.canvas._document, definition, result)
+            result = presentation_result(self.canvas._document, definition, result, self.canvas._settings)
             for primitive in result.geometry:
                 points = [self.canvas.image_to_widget(p) for p in primitive.points_px]
                 for first, second in zip(points, points[1:]):
@@ -497,7 +497,7 @@ class ProfessionalCanvasController:
             self.workspace.select(identity)
             definition = self.canvas._document.get_professional_measurement(identity)
             layout = definition.annotation_layout or MeasurementAnnotationLayout.legacy_professional()
-            result = presentation_result(self.canvas._document, definition, self.results()[identity])
+            result = presentation_result(self.canvas._document, definition, self.results()[identity], self.canvas._settings)
             center = self.canvas.widget_to_image(self.label_hits[identity].text_rect.center())
             initial = Point(center.x-result.anchor_px.x, center.y-result.anchor_px.y)
             self.drag = (identity, self.canvas.widget_to_image(pos), layout, initial)
@@ -623,6 +623,13 @@ class ProfessionalCanvasController:
             self.workspace.delete_selected(); return True
         return False
 
+    def ordinary_multiselection_contains(self, identity):
+        window = self.workspace.window
+        document = self.canvas._document
+        selected = window._records_controller.selected_measurement_ids()
+        return (window.current_document() is document and len(selected) > 1
+                and document.view_state.selected_measurement_id in selected and identity in selected)
+
     def context_menu(self, identity, position):
         if not self._annotation_input_enabled():
             return
@@ -633,38 +640,56 @@ class ProfessionalCanvasController:
         if identity not in self.workspace.selected_ids(document):
             self.workspace.select(identity)
         layout = definition.annotation_layout or MeasurementAnnotationLayout.legacy_professional()
+        effective = self.canvas._settings.resolved_annotation_layout("professional:" + definition.kind, layout)
         menu = QMenu(self.canvas)
         automatic = menu.addAction("恢复自动位置")
-        leader = menu.addAction("显示 / 隐藏引出线")
-        styles = menu.addMenu("标注样式")
-        single = styles.addAction("单引出")
-        dual = styles.addAction("双端引出（CAD 对齐尺寸）")
-        single.setCheckable(True); dual.setCheckable(True)
-        single.setChecked(layout.leader_style == "single"); dual.setChecked(layout.leader_style == "dual")
-        dual.setEnabled(dimension_endpoints(presentation_result(self.canvas._document, definition, self.results()[identity])) is not None)
-        properties = menu.addAction("标注属性…")
-        number = menu.addAction("显示 / 隐藏编号")
-        supplement = menu.addAction("切换补角") if definition.kind in {"angle", "line_angle"} else None
-        metric_menu = menu.addMenu("标注属性：显示指标")
-        metric_actions = {}
+        leader = menu.addAction("显示引出线")
+        leader.setCheckable(True)
+        leader.setChecked(effective.show_leader)
         result = self.results().get(identity)
+        ends = dimension_endpoints(presentation_result(document, definition, result, self.canvas._settings)) if result else None
+        supports_dual = ends is not None and ends[0] != ends[1]
+        styles = menu.addMenu("标签布局")
+        no_leader = styles.addAction("外置文字（无引线）")
+        single = styles.addAction("单引出")
+        dual = styles.addAction("双端尺寸线")
+        dual.setEnabled(supports_dual)
+        current_style = dual if supports_dual and effective.leader_style == "dual" else single
+        for action in (no_leader, single, dual):
+            action.setCheckable(True)
+            action.setChecked(action is (current_style if effective.show_leader else no_leader))
+        properties = menu.addAction("结果标签属性…")
+        defaults = menu.addAction("编辑同类默认样式…")
+        number = menu.addAction("显示测量编号")
+        number.setCheckable(True)
+        number.setChecked(effective.show_identifier)
+        supplement = menu.addAction("切换补角") if definition.kind in {"angle", "line_angle"} else None
+        metric_menu = menu.addMenu("显示指标")
+        metric_actions = {metric_menu.addAction("主指标"): None}
         if result is not None:
             for metric in result.metrics:
-                action = metric_menu.addAction(f"{metric.label} ({metric.unit})")
-                metric_actions[action] = metric.key
+                title = f"{metric.label} ({metric.unit})" if metric.unit else metric.label
+                metric_actions[metric_menu.addAction(title)] = metric.key
+        for action, key in metric_actions.items():
+            action.setCheckable(True)
+            action.setChecked(key == effective.metric_key)
         chosen = menu.exec(position)
         if chosen is automatic:
             self.workspace.edit_layout(self, identity, layout.with_automatic_position())
         elif chosen is leader:
-            self.workspace.edit_layout(self, identity, replace(layout, show_leader=not layout.show_leader))
+            self.workspace.edit_layout(self, identity, layout.with_explicit_fields(show_leader=not effective.show_leader))
+        elif chosen is no_leader:
+            self.workspace.edit_layout(self, identity, layout.with_explicit_fields(show_leader=False))
         elif chosen is single or chosen is dual:
-            self.workspace.edit_layout(self, identity, replace(layout, leader_style="dual" if chosen is dual else "single"))
+            self.workspace.edit_layout(self, identity, layout.with_explicit_fields(show_leader=True, leader_style="dual" if chosen is dual else "single"))
+        elif chosen is defaults:
+            self.canvas.resultLabelDefaultsRequested.emit("professional:" + definition.kind)
         elif chosen is properties:
             self.workspace.professional_properties(self, definition)
         elif chosen is number:
-            self.workspace.edit_layout(self, identity, replace(layout, show_identifier=not layout.show_identifier))
+            self.workspace.edit_layout(self, identity, layout.with_explicit_fields(show_identifier=not effective.show_identifier))
         elif chosen in metric_actions:
-            self.workspace.edit_layout(self, identity, replace(layout, metric_key=metric_actions[chosen]))
+            self.workspace.edit_layout(self, identity, layout.with_explicit_fields(metric_key=metric_actions[chosen]))
         elif supplement is not None and chosen is supplement:
             self.workspace.edit_parameters(self, identity, {**definition.parameters, "supplement": not definition.parameters.get("supplement", False)})
 

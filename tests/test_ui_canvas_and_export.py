@@ -238,6 +238,10 @@ class FakeCloseEvent:
 class FakeIgnoredWheelEvent:
     def __init__(self) -> None:
         self.ignored = False
+        self.accepted = False
+
+    def accept(self) -> None:
+        self.accepted = True
 
     def ignore(self) -> None:
         self.ignored = True
@@ -6924,6 +6928,12 @@ class CanvasAndExportTests(unittest.TestCase):
                 def screenshot_settings(self):
                     return window._screenshot_settings
 
+                def trial_template_changes(self):
+                    return {}
+
+                def mark_trial_templates_saved(self):
+                    pass
+
                 def trial_total_target_changed(self) -> bool:
                     return False
 
@@ -9470,7 +9480,7 @@ class CanvasAndExportTests(unittest.TestCase):
             combo.wheelEvent(event)
 
             self.assertEqual(combo.currentIndex(), current_index)
-            self.assertTrue(event.ignored)
+            self.assertTrue(event.accepted)  # The enclosing preferences page receives scrolling.
         finally:
             dialog.close()
 
@@ -9809,32 +9819,32 @@ class CanvasAndExportTests(unittest.TestCase):
                 navigation_labels,
                 [
                     "常规",
-                    "测量与显示",
-                    "专业测量",
-                    "标注与比例尺",
+                    "测量结果显示",
+                    "图文叠加与比例尺",
                     "图像与智能分析",
                     "面积识别",
                     "采集与数字切片",
+                    "采集与试验",
                     "截图工具",
                     "导出与模板",
                 ],
             )
             self.assertEqual(dialog._settings_pages.count(), 9)
             self.assertLessEqual(dialog.width(), 900)
-            self.assertIsInstance(dialog._tabs.widget(0), QScrollArea)
+            self.assertIs(dialog._tabs.widget(0), dialog._result_preferences)
             self.assertIsInstance(dialog._tabs.widget(1), QScrollArea)
-            self.assertEqual(dialog._area_weights_dir_edit.text(), "runtime/area-models")
+            self.assertEqual(dialog._area_weights_dir_edit.text(), settings.area_weights_dir)
             self.assertEqual(dialog._area_vendor_root_edit.text(), "runtime/area-infer/vendor/yolact")
             self.assertEqual(dialog._area_worker_python_edit.text(), "")
             self.assertEqual(dialog._area_infer_device_combo.currentData(), "cpu")
             self.assertEqual(
-                self._group_titles_in_tab(dialog, 0),
-                ["标注与文字显示", "直径/长度结果", "面积结果", "计数点编号"],
+                [dialog._result_preferences.tabs.tabText(i) for i in range(3)],
+                ["普通测量", "专业测量", "计数点编号"],
             )
             self.assertEqual(self._group_titles_in_tab(dialog, 1), ["默认视图", "位置与长度", "样式"])
             self.assertEqual(
                 self._group_titles_in_tab(dialog, 2),
-                ["景深合成默认参数", "魔棒分割", "离线分割引擎（高级）"],
+                ["景深合成默认参数", "魔棒分割", "快速测径", "离线分割引擎（高级）"],
             )
             self.assertEqual(
                 self._group_titles_in_tab(dialog, 4),

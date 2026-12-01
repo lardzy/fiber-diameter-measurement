@@ -5,8 +5,8 @@ from pathlib import Path
 from threading import Thread
 from uuid import uuid4
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontInfo, QFontMetrics, QPainter, QPalette, QPen
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontInfo, QFontMetrics
 from PySide6.QtWidgets import (
     QApplication,
     QColorDialog,
@@ -63,8 +63,6 @@ from fdm.settings import (
     DigitalSlideAcquisitionProfileIO,
     FocusStackProfile,
     MagicSegmentModelVariant,
-    MeasurementEndpointStyle,
-    MeasurementLabelStyleSettings,
     OpenImageViewMode,
     RawRecordDataSource,
     RawRecordExportDirection,
@@ -134,143 +132,6 @@ OVERLAY_TEXT_ANCHOR_ITEMS = [
     ("下中", OverlayTextAnchorAlignment.BOTTOM_CENTER),
     ("右下", OverlayTextAnchorAlignment.BOTTOM_RIGHT),
 ]
-
-
-class _MeasurementStylePreview(QWidget):
-    """Small live preview for clean-profile measurement appearance settings."""
-
-    def __init__(self, parent: QWidget, *, settings: AppSettings, metric: str = "length") -> None:
-        super().__init__(parent)
-        self._metric = "area" if metric == "area" else "length"
-        self.setObjectName("areaMeasurementStylePreview" if metric == "area" else "lengthMeasurementStylePreview")
-        self._show_label = True
-        self._font = QFont()
-        self._label_color = QColor(DEFAULT_MEASUREMENT_LABEL_COLOR)
-        self._line_color = QColor("#2A9D8F")
-        self._background_enabled = True
-        self._decimals = 2
-        self._settings = settings
-        self._endpoint_style = MeasurementEndpointStyle.BAR
-        self.setMinimumHeight(86)
-        from fdm.geometry import Line, Point
-        from fdm.models import Calibration, Measurement
-        # Fixed source coordinates keep the example value stable when the
-        # settings window is resized. Only its viewing transform changes.
-        kind = "area" if self._metric == "area" else "line"
-        self._sample = ImageDocument("style-preview", "", (240, 90),
-            calibration=Calibration("manual", 10, "µm", "预览"))
-        measurement = Measurement("sample", self._sample.id, None, "manual", measurement_kind=kind,
-            line_px=Line(Point(25, 68), Point(200, 40)),
-            polygon_px=[Point(45, 70), Point(84, 46), Point(160, 59)],
-            annotation_layout=settings.new_annotation_layout(kind, dual_supported=kind == "line"))
-        measurement.recalculate(self._sample.calibration)
-        self._sample.measurements.append(measurement)
-
-    def set_preview_style(
-        self,
-        *,
-        show_label: bool,
-        font: QFont,
-        label_color: str,
-        line_color: str,
-        background_enabled: bool,
-        decimals: int,
-        endpoint_style: str,
-        parallel: bool = False,
-        size_space: str = OverlayTextSizeSpace.IMAGE_PX,
-    ) -> None:
-        self._show_label = bool(show_label)
-        self._font = QFont(font)
-        self._label_color = QColor(label_color)
-        self._line_color = QColor(line_color)
-        self._background_enabled = bool(background_enabled)
-        self._decimals = max(0, min(8, int(decimals)))
-        self._endpoint_style = str(endpoint_style)
-        style = MeasurementLabelStyleSettings(enabled=self._show_label, font_family=font.family(),
-            font_size=font.pixelSize(), color=label_color, decimals=decimals,
-            parallel_to_line=parallel, background_enabled=background_enabled)
-        self._settings = replace(self._settings, length_measurement_label_style=style,
-            area_measurement_label_style=style, measurement_text_size_space=size_space,
-            default_measurement_color=line_color, measurement_endpoint_style=endpoint_style)
-        measurement = self._sample.measurements[0]
-        layout = self._settings.new_annotation_layout(measurement.measurement_kind,
-                                                       dual_supported=measurement.measurement_kind == "line")
-        measurement.annotation_layout = replace(layout, revision=measurement.annotation_layout.revision + 1)
-        self.update()
-
-    def paintEvent(self, event) -> None:
-        del event
-        with QPainter(self) as painter:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-            painter.fillRect(rect, self.palette().color(QPalette.ColorRole.AlternateBase))
-            painter.setPen(QPen(self.palette().color(QPalette.ColorRole.Mid), 1))
-            painter.drawRoundedRect(rect, 6, 6)
-
-            from fdm.ui.rendering import draw_measurements
-            width, height = self._sample.image_size
-            scale = max(.01, min((rect.width() - 16) / width, rect.height() / height))
-            def transform(point):
-                return QPointF(rect.center().x() + (point.x - width/2) * scale,
-                               rect.center().y() + (point.y - height/2) * scale)
-            draw_measurements(painter, self._sample, transform, self._settings, line_width=2., endpoint_radius=3.)
-
-
-class _ProfessionalMeasurementStylePreview(QWidget):
-    """Display a newly measured, calibrated example with the draft preferences."""
-
-    def __init__(self, parent: QWidget, *, settings: AppSettings) -> None:
-        super().__init__(parent)
-        from fdm.geometry import Point
-        from fdm.metrology import MeasurementDefinition, MeasurementFeature
-        from fdm.models import Calibration
-        from fdm.services.metrology_service import evaluate_document
-
-        self._decimals = 2
-        self.setObjectName("professionalMeasurementStylePreview")
-        self.setAccessibleName("专业测量标注预览")
-        self.setMinimumHeight(140)
-        self._settings = settings
-        self._document = ImageDocument("professional-settings-preview", "", (400, 150),
-                                      calibration=Calibration("manual", 1, "µm", "预览"))
-        self._document.initialize_runtime_state()
-        start = Point(68, 115)
-        end = Point(start.x + 266.55098 * .96, start.y - 266.55098 * .28)
-        feature = MeasurementFeature("preview-feature", self._document.id, "line", (start, end))
-        self._definition = MeasurementDefinition("preview-measurement", self._document.id, "distance", (feature.id,))
-        self._document.apply_professional_state([feature], [self._definition], mark_dirty=False)
-        self._results = evaluate_document(self._document)
-
-    def set_display_settings(self, settings):
-        self._settings = settings
-        self.update()
-
-    def set_decimals(self, decimals: int) -> None:
-        self._decimals = AppSettings._normalize_professional_measurement_label_decimals(decimals)
-        self.update()
-
-    def paintEvent(self, event) -> None:
-        del event
-        from fdm.ui.professional_rendering import draw_professional_measurements, place_new_professional_annotation
-
-        with QPainter(self) as painter:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-            painter.fillRect(rect, self.palette().color(QPalette.ColorRole.AlternateBase))
-            painter.setPen(QPen(self.palette().color(QPalette.ColorRole.Mid), 1))
-            painter.drawRoundedRect(rect, 6, 6)
-            width, height = self._document.image_size
-            scale = max(.01, min((rect.width() - 16) / width, (rect.height() - 12) / height))
-            def transform(point):
-                return QPointF(rect.center().x() + (point.x - width / 2) * scale,
-                               rect.center().y() + (point.y - height / 2) * scale)
-            settings = replace(self._settings, professional_measurement_label_decimals=self._decimals)
-            self._document.professional_measurements[0] = place_new_professional_annotation(
-                self._document, self._definition, self._results[self._definition.id], settings, 1, transform)
-            draw_professional_measurements(
-                painter, self._document, transform,
-                results=self._results, label_decimals=self._decimals, settings=settings,
-            )
 
 
 def _redirect_editor_wheel_to_parent_scroll(widget: QWidget, event) -> None:
@@ -1878,14 +1739,13 @@ class SettingsDialog(QDialog):
     trialEvidenceCleanupRequested = Signal()
 
     _PAGE_KEYS = (
-        "general", "measurement", "professional", "annotation", "image_processing",
+        "general", "measurement", "annotation", "image_processing",
         "area_models", "digital_slide", "trial", "screenshot", "export",
     )
     _NAVIGATION_DEFINITIONS = (
         ("常规", "主题与默认视图", "主题 深色 浅色 系统 打开 图片 默认 视图"),
-        ("测量与显示", "测量结果、计数和线条外观", "测量 结果 文字 标签 计数 编号 端点 颜色"),
-        ("专业测量", "专业测量图中标注的显示精度", "专业 标注 小数位 精度 结果 文字"),
-        ("标注与比例尺", "比例尺和图形标注默认样式", "比例尺 叠加 文字 图形 矩形 圆形 箭头 线条"),
+        ("测量结果显示", "普通测量、专业测量与计数点编号", "测量与显示 专业测量 精度 结果标注 测量标注 结果标签 引出线 计数 编号 端点 单位"),
+        ("图文叠加与比例尺", "手动添加的文字、手绘图形和比例尺", "标注与比例尺 文字标注 图形标注 叠加标注 矩形 圆形 箭头"),
         ("图像与智能分析", "景深合成、魔棒和快速测径", "图像 景深 合成 锐化 魔棒 EdgeSAM ROI 快速测径"),
         ("面积识别", "面积模型、权重和推理设备", "面积 模型 权重 Python CPU CUDA 推理"),
         ("采集与数字切片", "预览、运动控制和切片参数", "采集 预览 数字化切片 电机 运动 焦层"),
@@ -1939,7 +1799,6 @@ class SettingsDialog(QDialog):
 
         general_page = self._build_general_tab(settings)
         measurement_page = self._build_measurement_tab(settings)
-        professional_page = self._build_professional_measurement_tab(settings)
         annotation_scale_page = self._build_scale_overlay_tab(settings)
         image_processing_page = self._build_image_processing_tab(settings)
         area_models_page = self._build_area_models_tab(settings)
@@ -1966,7 +1825,6 @@ class SettingsDialog(QDialog):
         navigation_pages = [
             general_page,
             measurement_page,
-            professional_page,
             annotation_scale_page,
             image_processing_page,
             area_models_page,
@@ -2241,16 +2099,33 @@ class SettingsDialog(QDialog):
             self._settings_navigation.setCurrentItem(first_visible)
         elif not has_results:
             self._settings_navigation.clearSelection()
+        if tokens and self._settings_navigation.currentRow() == self.page_index("measurement") and has_results:
+            if "专业" in query or "精度" in query:
+                self._result_preferences.select_family("professional")
+            elif "计数" in query:
+                self._result_preferences.select_family("count")
+            elif "折线" in query:
+                self._result_preferences.select_family("polyline")
+            elif "面积" in query:
+                self._result_preferences.select_family("area")
+            elif "引出" in query or "普通" in query:
+                self._result_preferences.select_family("line")
 
     @classmethod
     def page_index(cls, key: str) -> int:
         """Resolve a stable category key without coupling callers to its order."""
-        return cls._PAGE_KEYS.index(key)
+        return cls._PAGE_KEYS.index("measurement" if key == "professional" or key.startswith("labels/") else key)
 
     def select_page(self, page: str | int) -> int:
-        index = self.page_index(page) if isinstance(page, str) else max(
-            0, min(self._settings_pages.count() - 1, int(page))
-        )
+        if isinstance(page, int):
+            # Numeric shortcuts used the original ten-category order.
+            old_keys = (*self._PAGE_KEYS[:2], "professional", *self._PAGE_KEYS[2:])
+            page = old_keys[max(0, min(len(old_keys)-1, page))]
+        index = self.page_index(page)
+        if page == "professional" or page.startswith("labels/"):
+            self._result_preferences.select_family(page.removeprefix("labels/"))
+        elif page == "measurement":
+            self._result_preferences.select_family("line")
         if self._settings_navigation.item(index).isHidden():
             self._settings_search.clear()
         self._settings_navigation.setCurrentRow(index)
@@ -2287,6 +2162,17 @@ class SettingsDialog(QDialog):
         if page is None:
             return
         page_key = str(page.property("settingsPageKey"))
+        if page_key == "measurement":
+            if self._result_preferences.tabs.currentIndex() == 2:
+                defaults = AppSettings()
+                self._show_count_numbers.setChecked(defaults.show_count_numbers)
+                self._configure_font_combo(self._count_number_font, defaults.count_number_font_family)
+                self._count_number_size.setValue(defaults.count_number_font_size)
+                self._apply_button_color(self._count_number_color, defaults.count_number_color)
+            else:
+                self._result_preferences.reset_current()
+            self._settings_page_description.setText("已恢复当前类型或子页的默认值，尚未应用")
+            return
         defaults_dialog = SettingsDialog(
             AppSettings(),
             document=self._document,
@@ -2370,44 +2256,14 @@ class SettingsDialog(QDialog):
 
     def app_settings(self) -> AppSettings:
         self._store_current_digital_slide_profile()
-        length_label_style = MeasurementLabelStyleSettings(
-            enabled=self._show_length_measurement_labels.isChecked(),
-            font_family=self._font_combo_family_value(self._length_measurement_label_font),
-            font_size=self._length_measurement_label_size.value(),
-            color=str(
-                self._length_measurement_label_color.property("color_value")
-                or self._initial_settings.length_measurement_label_style.color
-            ),
-            decimals=self._length_measurement_label_decimals.value(),
-            background_enabled=self._length_measurement_label_background.isChecked(),
-            parallel_to_line=self._length_measurement_label_parallel.isChecked(),
-        )
-        area_label_style = MeasurementLabelStyleSettings(
-            enabled=self._show_area_measurement_labels.isChecked(),
-            font_family=self._font_combo_family_value(self._area_measurement_label_font),
-            font_size=self._area_measurement_label_size.value(),
-            color=str(
-                self._area_measurement_label_color.property("color_value")
-                or self._initial_settings.area_measurement_label_style.color
-            ),
-            decimals=self._area_measurement_label_decimals.value(),
-            background_enabled=self._area_measurement_label_background.isChecked(),
-            parallel_to_line=False,
-        )
         return AppSettings(
             theme_mode=self._theme_mode_combo.currentData(),
             trial_preferences=self._trial_settings_widget.preferences(),
-            measurement_text_size_space=self._measurement_text_size_space_combo.currentData(),
-            length_measurement_label_style=length_label_style,
-            area_measurement_label_style=area_label_style,
-            professional_measurement_label_decimals=self._professional_measurement_label_decimals.value(),
-            annotation_style_defaults=self._initial_settings.annotation_style_defaults,
+            **self._result_preferences.settings_fields(),
             show_count_numbers=self._show_count_numbers.isChecked(),
             count_number_font_family=self._font_combo_family_value(self._count_number_font),
             count_number_font_size=self._count_number_size.value(),
             count_number_color=self._count_number_color.property("color_value") or self._initial_settings.count_number_color,
-            measurement_endpoint_style=self._endpoint_style_combo.currentData(),
-            default_measurement_color=self._default_measurement_color.property("color_value") or self._initial_settings.default_measurement_color,
             open_image_view_mode=self._open_view_mode_combo.currentData(),
             scale_overlay_placement_mode=self._initial_settings.scale_overlay_placement_mode,
             scale_overlay_style=self._initial_settings.scale_overlay_style,
@@ -2586,7 +2442,7 @@ class SettingsDialog(QDialog):
 
         hint = QLabel(
             "这些选项是长期偏好；当前图片标定由工作台的标定区管理，类别颜色由左侧项目导航管理；"
-            "比例尺锚点仅在“标注与比例尺”页显式触发选点。"
+            "比例尺锚点仅在“图文叠加与比例尺”页显式触发选点。"
         )
         hint.setWordWrap(True)
         layout.addWidget(display_group)
@@ -2647,168 +2503,8 @@ class SettingsDialog(QDialog):
             return requested
         return combo.currentFont().family()
 
-    def _update_length_measurement_style_preview(self, *_args) -> None:
-        preview = getattr(self, "_length_measurement_style_preview", None)
-        if preview is None:
-            return
-        font = QFont(self._length_measurement_label_font.currentFont())
-        font.setPixelSize(self._length_measurement_label_size.value())
-        preview.set_preview_style(
-            show_label=self._show_length_measurement_labels.isChecked(),
-            font=font,
-            label_color=str(
-                self._length_measurement_label_color.property("color_value")
-                or DEFAULT_MEASUREMENT_LABEL_COLOR
-            ),
-            line_color=str(self._default_measurement_color.property("color_value") or "#2A9D8F"),
-            background_enabled=self._length_measurement_label_background.isChecked(),
-            decimals=self._length_measurement_label_decimals.value(),
-            endpoint_style=str(self._endpoint_style_combo.currentData() or MeasurementEndpointStyle.BAR),
-            parallel=self._length_measurement_label_parallel.isChecked(),
-            size_space=self._measurement_text_size_space_combo.currentData(),
-        )
-
-        professional = getattr(self, "_professional_measurement_style_preview", None)
-        if professional is not None:
-            professional.set_display_settings(preview._settings)
-
-    def _update_area_measurement_style_preview(self, *_args) -> None:
-        preview = getattr(self, "_area_measurement_style_preview", None)
-        if preview is None:
-            return
-        font = QFont(self._area_measurement_label_font.currentFont())
-        font.setPixelSize(self._area_measurement_label_size.value())
-        preview.set_preview_style(
-            show_label=self._show_area_measurement_labels.isChecked(),
-            font=font,
-            label_color=str(
-                self._area_measurement_label_color.property("color_value")
-                or DEFAULT_MEASUREMENT_LABEL_COLOR
-            ),
-            line_color=str(self._default_measurement_color.property("color_value") or "#2A9D8F"),
-            background_enabled=self._area_measurement_label_background.isChecked(),
-            decimals=self._area_measurement_label_decimals.value(),
-            endpoint_style=str(self._endpoint_style_combo.currentData() or MeasurementEndpointStyle.BAR),
-            size_space=self._measurement_text_size_space_combo.currentData(),
-        )
-
-    def _update_measurement_style_preview(self, *_args) -> None:
-        """Refresh both metric previews; retained for compatibility callers."""
-        self._update_length_measurement_style_preview()
-        self._update_area_measurement_style_preview()
-
-    def _build_measurement_tab(self, settings: AppSettings) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-
-        display_group = QGroupBox("标注与文字显示")
-        display_form = QFormLayout(display_group)
-        self._measurement_text_size_space_combo = NoWheelComboBox()
-        self._measurement_text_size_space_combo.setObjectName("measurementTextSizeSpace")
-        self._measurement_text_size_space_combo.setAccessibleName("标注文字显示模式")
-        for label, value in OverlayTextSizeSpace.DISPLAY_ITEMS:
-            self._measurement_text_size_space_combo.addItem(label, value)
-        self._measurement_text_size_space_combo.setCurrentIndex(max(
-            0, self._measurement_text_size_space_combo.findData(settings.measurement_text_size_space)
-        ))
-        display_form.addRow("显示模式", self._measurement_text_size_space_combo)
-        display_hint = QLabel(
-            OverlayTextSizeSpace.DISPLAY_HINT + "\n应用于直径、长度、面积、专业测量结果文字及计数点编号。"
-        )
-        display_hint.setWordWrap(True)
-        display_form.addRow("", display_hint)
-        layout.addWidget(display_group)
-
-        length_style = settings.length_measurement_label_style
-        area_style = settings.area_measurement_label_style
-
-        length_group = QGroupBox("直径/长度结果")
-        length_form = QFormLayout(length_group)
-        self._show_length_measurement_labels = QCheckBox("在线段和折线旁显示结果文字")
-        self._show_length_measurement_labels.setChecked(length_style.enabled)
-        self._length_measurement_label_font = NoWheelFontComboBox()
-        self._configure_font_combo(
-            self._length_measurement_label_font,
-            length_style.font_family,
-        )
-        self._length_measurement_label_size = NoWheelSpinBox()
-        self._length_measurement_label_size.setRange(8, 96)
-        self._length_measurement_label_size.setSuffix(" px")
-        self._length_measurement_label_size.setValue(length_style.font_size)
-        self._length_measurement_label_color = self._create_color_button(length_style.color)
-        self._length_measurement_label_decimals = NoWheelSpinBox()
-        self._length_measurement_label_decimals.setRange(0, 8)
-        self._length_measurement_label_decimals.setValue(length_style.decimals)
-        self._length_measurement_label_parallel = QCheckBox("结果文字与测量线平行")
-        self._length_measurement_label_parallel.setObjectName("measurementLabelParallelToLine")
-        self._length_measurement_label_parallel.setChecked(length_style.parallel_to_line)
-        self._length_measurement_label_background = QCheckBox("显示结果文字浅黑底")
-        self._length_measurement_label_background.setChecked(length_style.background_enabled)
-        self._endpoint_style_combo = NoWheelComboBox()
-        self._endpoint_style_combo.addItem("圆点", MeasurementEndpointStyle.CIRCLE)
-        self._endpoint_style_combo.addItem("内侧箭头", MeasurementEndpointStyle.ARROW_INSIDE)
-        self._endpoint_style_combo.addItem("外侧箭头", MeasurementEndpointStyle.ARROW_OUTSIDE)
-        self._endpoint_style_combo.addItem("竖线", MeasurementEndpointStyle.BAR)
-        self._endpoint_style_combo.addItem("无端点", MeasurementEndpointStyle.NONE)
-        self._endpoint_style_combo.setCurrentIndex(max(0, self._endpoint_style_combo.findData(settings.measurement_endpoint_style)))
-        self._default_measurement_color = self._create_color_button(settings.default_measurement_color)
-        self._length_measurement_style_preview = _MeasurementStylePreview(
-            length_group,
-            metric="length", settings=settings,
-        )
-        length_form.addRow("", self._show_length_measurement_labels)
-        length_form.addRow("结果文字字体", self._length_measurement_label_font)
-        length_form.addRow("结果文字字号", self._length_measurement_label_size)
-        length_form.addRow("结果文字颜色", self._length_measurement_label_color)
-        length_form.addRow("结果文字小数位", self._length_measurement_label_decimals)
-        length_form.addRow("", self._length_measurement_label_parallel)
-        length_form.addRow("", self._length_measurement_label_background)
-        length_form.addRow("端点样式", self._endpoint_style_combo)
-        length_form.addRow("未分类测量线颜色", self._default_measurement_color)
-        length_form.addRow("预览", self._length_measurement_style_preview)
-
-        area_group = QGroupBox("面积结果")
-        area_form = QFormLayout(area_group)
-        self._show_area_measurement_labels = QCheckBox("在面积对象旁显示结果文字")
-        self._show_area_measurement_labels.setChecked(area_style.enabled)
-        self._area_measurement_label_font = NoWheelFontComboBox()
-        self._configure_font_combo(
-            self._area_measurement_label_font,
-            area_style.font_family,
-        )
-        self._area_measurement_label_size = NoWheelSpinBox()
-        self._area_measurement_label_size.setRange(8, 96)
-        self._area_measurement_label_size.setSuffix(" px")
-        self._area_measurement_label_size.setValue(area_style.font_size)
-        self._area_measurement_label_color = self._create_color_button(area_style.color)
-        self._area_measurement_label_decimals = NoWheelSpinBox()
-        self._area_measurement_label_decimals.setRange(0, 8)
-        self._area_measurement_label_decimals.setValue(area_style.decimals)
-        self._area_measurement_label_background = QCheckBox("显示结果文字浅黑底")
-        self._area_measurement_label_background.setChecked(area_style.background_enabled)
-        self._area_measurement_style_preview = _MeasurementStylePreview(
-            area_group,
-            metric="area", settings=settings,
-        )
-        area_form.addRow("", self._show_area_measurement_labels)
-        area_form.addRow("结果文字字体", self._area_measurement_label_font)
-        area_form.addRow("结果文字字号", self._area_measurement_label_size)
-        area_form.addRow("结果文字颜色", self._area_measurement_label_color)
-        area_form.addRow("结果文字小数位", self._area_measurement_label_decimals)
-        area_form.addRow("", self._area_measurement_label_background)
-        area_form.addRow("预览", self._area_measurement_style_preview)
-
-        # Private aliases preserve existing integrations while directing them
-        # to the length-specific controls.
-        self._show_measurement_labels = self._show_length_measurement_labels
-        self._measurement_label_font = self._length_measurement_label_font
-        self._measurement_label_size = self._length_measurement_label_size
-        self._measurement_label_color = self._length_measurement_label_color
-        self._measurement_label_decimals = self._length_measurement_label_decimals
-        self._measurement_label_parallel = self._length_measurement_label_parallel
-        self._measurement_label_background = self._length_measurement_label_background
-        self._measurement_style_preview = self._length_measurement_style_preview
-
+    def _build_measurement_tab(self, settings):
+        from fdm.ui.result_style_preferences import ResultStylePreferences
         self._show_count_numbers = QCheckBox("显示计数点编号")
         self._show_count_numbers.setChecked(settings.show_count_numbers)
         self._count_number_font = NoWheelFontComboBox()
@@ -2825,55 +2521,31 @@ class SettingsDialog(QDialog):
         count_form.addRow("编号字号", self._count_number_size)
         count_form.addRow("编号颜色", self._count_number_color)
 
-        self._measurement_text_size_space_combo.currentIndexChanged.connect(self._update_measurement_style_preview)
-        self._length_measurement_label_parallel.toggled.connect(self._update_length_measurement_style_preview)
-        self._show_length_measurement_labels.toggled.connect(self._update_length_measurement_style_preview)
-        self._length_measurement_label_font.currentFontChanged.connect(self._update_length_measurement_style_preview)
-        self._length_measurement_label_size.valueChanged.connect(self._update_length_measurement_style_preview)
-        self._length_measurement_label_color.clicked.connect(self._update_length_measurement_style_preview)
-        self._length_measurement_label_decimals.valueChanged.connect(self._update_length_measurement_style_preview)
-        self._length_measurement_label_background.toggled.connect(self._update_length_measurement_style_preview)
-        self._show_area_measurement_labels.toggled.connect(self._update_area_measurement_style_preview)
-        self._area_measurement_label_font.currentFontChanged.connect(self._update_area_measurement_style_preview)
-        self._area_measurement_label_size.valueChanged.connect(self._update_area_measurement_style_preview)
-        self._area_measurement_label_color.clicked.connect(self._update_area_measurement_style_preview)
-        self._area_measurement_label_decimals.valueChanged.connect(self._update_area_measurement_style_preview)
-        self._area_measurement_label_background.toggled.connect(self._update_area_measurement_style_preview)
-        self._endpoint_style_combo.currentIndexChanged.connect(self._update_measurement_style_preview)
-        self._default_measurement_color.clicked.connect(self._update_measurement_style_preview)
-        self._update_measurement_style_preview()
-
-        layout.addWidget(length_group)
-        layout.addWidget(area_group)
+        count_page = QWidget()
+        layout = QVBoxLayout(count_page)
         layout.addWidget(count_group)
-        layout.addStretch(1)
-        return self._wrap_settings_page(page)
-
-    def _build_professional_measurement_tab(self, settings: AppSettings) -> QWidget:
-        page = QWidget()
-        page.setObjectName("professionalMeasurementSettingsPage")
-        layout = QVBoxLayout(page)
-        group = QGroupBox("专业测量结果文字")
-        form = QFormLayout(group)
-        self._professional_measurement_label_decimals = NoWheelSpinBox()
+        layout.addStretch()
+        prefs = ResultStylePreferences(settings, self._wrap_settings_page(count_page), self)
+        self._result_preferences = prefs
+        self._measurement_text_size_space_combo = prefs.size_mode
+        # Existing automation can continue addressing the ordinary length and area controls.
+        for family, prefix in (("line", "length"), ("area", "area")):
+            panel = prefs.ordinary[family]
+            fields = panel.controls.fields
+            for name, key in (("font", "font_family"), ("size", "font_size"), ("color", "color"),
+                              ("decimals", "decimals"), ("background", "background_enabled"), ("parallel", "parallel_to_line")):
+                setattr(self, f"_{prefix}_measurement_label_{name}", fields[key])
+                if family == "line":
+                    setattr(self, f"_measurement_label_{name}", fields[key])
+            setattr(self, f"_show_{prefix}_measurement_labels", fields["enabled"])
+            setattr(self, f"_{prefix}_measurement_style_preview", panel.preview)
+        self._endpoint_style_combo = prefs.ordinary["line"].controls.fields["endpoint_style"]
+        self._default_measurement_color = prefs.ordinary["line"].controls.fields["stroke_color"]
+        self._show_measurement_labels = self._show_length_measurement_labels
+        self._professional_measurement_style_preview = prefs.professional.preview
+        self._professional_measurement_label_decimals = prefs.professional.controls.fields["decimals"]
         self._professional_measurement_label_decimals.setObjectName("professionalMeasurementLabelDecimals")
-        self._professional_measurement_label_decimals.setAccessibleName("结果文字小数位")
-        self._professional_measurement_label_decimals.setRange(0, 8)
-        self._professional_measurement_label_decimals.setValue(settings.professional_measurement_label_decimals)
-        self._professional_measurement_label_decimals.setToolTip("固定小数位，保留末尾零；0 表示不显示小数部分。")
-        form.addRow("结果文字小数位", self._professional_measurement_label_decimals)
-        hint = QLabel("仅调整图中标注显示，结果表与数值导出不受影响。\n普通图像、数字切片和导出图上的专业测量标注使用相同设置。")
-        hint.setWordWrap(True)
-        form.addRow(hint)
-        self._professional_measurement_style_preview = _ProfessionalMeasurementStylePreview(group, settings=settings)
-        self._professional_measurement_style_preview.set_decimals(settings.professional_measurement_label_decimals)
-        self._professional_measurement_label_decimals.valueChanged.connect(
-            self._professional_measurement_style_preview.set_decimals
-        )
-        form.addRow("预览", self._professional_measurement_style_preview)
-        layout.addWidget(group)
-        layout.addStretch(1)
-        return self._wrap_settings_page(page)
+        return prefs
 
     def _build_image_processing_tab(self, settings: AppSettings) -> QWidget:
         page = QWidget()
@@ -2961,6 +2633,8 @@ class SettingsDialog(QDialog):
         small_object_hint.setWordWrap(True)
         quick_hint = QLabel("快速测径确认后会在后台异步生成线段；边缘剔除只影响快速测径，不影响标准魔棒与同类扩选。")
         quick_hint.setWordWrap(True)
+        quick_group = QGroupBox("快速测径")
+        quick_form = QFormLayout(quick_group)
         magic_segment_form.addRow("标准模型", self._magic_segment_model_variant_combo)
         magic_segment_form.addRow("", self._magic_segment_fill_draft_holes_checkbox)
         magic_segment_form.addRow("", self._magic_segment_standard_add_roi_checkbox)
@@ -2968,14 +2642,14 @@ class SettingsDialog(QDialog):
         magic_segment_form.addRow("", self._magic_segment_restrict_subtract_roi_checkbox)
         magic_segment_form.addRow("", self._magic_segment_small_object_enhancement_checkbox)
         magic_segment_form.addRow("小目标 ROI 阈值", self._magic_segment_small_object_threshold_spin)
-        magic_segment_form.addRow("", self._fiber_quick_roi_checkbox)
-        magic_segment_form.addRow("", self._fiber_quick_edge_trim_checkbox)
-        magic_segment_form.addRow("快速测径扩展像素", self._fiber_quick_line_extension_spin)
-        magic_segment_form.addRow("", extension_hint)
+        quick_form.addRow("", self._fiber_quick_roi_checkbox)
+        quick_form.addRow("", self._fiber_quick_edge_trim_checkbox)
+        quick_form.addRow("快速测径扩展像素", self._fiber_quick_line_extension_spin)
+        quick_form.addRow("", extension_hint)
         magic_segment_form.addRow("", fill_holes_hint)
         magic_segment_form.addRow("", roi_hint)
         magic_segment_form.addRow("", small_object_hint)
-        magic_segment_form.addRow("", quick_hint)
+        quick_form.addRow("", quick_hint)
         magic_segment_form.addRow("", magic_hint)
 
         offline_engine_group = QGroupBox("离线分割引擎（高级）")
@@ -2998,6 +2672,7 @@ class SettingsDialog(QDialog):
 
         layout.addWidget(focus_stack_group)
         layout.addWidget(magic_segment_group)
+        layout.addWidget(quick_group)
         layout.addWidget(offline_engine_group)
         layout.addStretch(1)
         return self._wrap_settings_page(page)
@@ -3037,7 +2712,7 @@ class SettingsDialog(QDialog):
         page = QWidget()
         layout = QVBoxLayout(page)
 
-        text_group = QGroupBox("文字标注默认样式")
+        text_group = QGroupBox("手动添加的文字")
         text_form = QFormLayout(text_group)
         self._text_font = NoWheelFontComboBox()
         self._configure_font_combo(self._text_font, settings.text_font_family)
@@ -3071,11 +2746,11 @@ class SettingsDialog(QDialog):
         text_form.addRow("文字颜色", self._text_color)
         text_form.addRow("显示模式", self._text_size_space_combo)
         text_form.addRow("默认锚点", self._text_anchor_combo)
-        text_hint = QLabel(OverlayTextSizeSpace.DISPLAY_HINT + "\n此处设置用于新建文字标注。")
+        text_hint = QLabel(OverlayTextSizeSpace.DISPLAY_HINT + "\n用于通过图文叠加工具添加的独立文字。")
         text_hint.setWordWrap(True)
         text_form.addRow("", text_hint)
 
-        shape_group = QGroupBox("图形标注默认样式")
+        shape_group = QGroupBox("手绘图形")
         shape_form = QFormLayout(shape_group)
         self._overlay_line_color = self._create_color_button(settings.overlay_line_color)
         self._overlay_line_width = NoWheelDoubleSpinBox()

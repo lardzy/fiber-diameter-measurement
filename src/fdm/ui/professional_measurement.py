@@ -25,6 +25,7 @@ from fdm.models import new_id
 from fdm.services.raster_io import raster_plane_to_numpy, qimage_to_raster_plane
 from fdm.ui.measurement_annotation_layout import choose_automatic_offset
 from fdm.ui.result_annotation_properties import AnnotationTarget
+from fdm.ui.result_style_controls import INHERIT
 from fdm.ui.professional_rendering import (presentation_result,
     place_new_professional_annotation, professional_label_image_size)
 
@@ -222,10 +223,10 @@ class ProfessionalPanel(QWidget):
             self.single_result_buttons.append(button)
         layout.addLayout(row)
         row = QHBoxLayout()
-        self.properties_button = QPushButton("标注属性")
+        self.properties_button = QPushButton("结果标签属性")
         self.properties_button.clicked.connect(owner.window._show_result_annotation_properties)
         row.addWidget(self.properties_button)
-        for text, callback in (("整理专业标注", owner.arrange), ("导出明细", owner.export)):
+        for text, callback in (("整理专业结果标签", owner.arrange), ("导出明细", owner.export)):
             button = QPushButton(text); button.clicked.connect(callback); row.addWidget(button)
         layout.addLayout(row)
         self.tool.currentIndexChanged.connect(self.configure)
@@ -440,6 +441,7 @@ class ProfessionalWorkspace(QObject):
         canvas.measurementAnnotationEdited.connect(self.legacy_layout_changed)
         canvas.measurementAnnotationsEdited.connect(self.legacy_layouts_changed)
         canvas.measurementAnnotationPropertiesRequested.connect(self.legacy_properties)
+        canvas.resultLabelDefaultsRequested.connect(lambda family: self.window.open_settings_dialog(initial_page="labels/" + family))
         canvas.measurementAnnotationHoverChanged.connect(self.legacy_hover)
 
     def controller(self):
@@ -603,7 +605,7 @@ class ProfessionalWorkspace(QObject):
             definition = document.get_professional_measurement(identity)
             if definition is None or identity not in results:
                 return (), ""
-            targets.append(AnnotationTarget.professional(document, definition, results[identity]))
+            targets.append(AnnotationTarget.professional(document, definition, results[identity], self.window._app_settings))
         key = targets[0].family.removeprefix("professional:")
         label = TOOLS.get(key, (key,))[0].split(" / ")[0].split("：")[0]
         return targets, "专业" + label
@@ -738,7 +740,7 @@ class ProfessionalWorkspace(QObject):
         def mutate():
             rows = [replace(d, annotation_layout=layout) if d.id == identity else d for d in document.professional_measurements]
             document.apply_professional_state(document.professional_features, rows, selected_id=identity, mark_dirty=False)
-        self.change(document, "移动专业测量标注", mutate)
+        self.change(document, "移动专业结果标签", mutate)
 
     def edit_parameters(self, controller, identity, parameters):
         document = controller.canvas._document
@@ -756,7 +758,7 @@ class ProfessionalWorkspace(QObject):
             canvas = self.window._canvases.get(document_id)
             if canvas is not None:
                 layout = canvas.resolved_measurement_annotation_layout(measurement, layout)
-            self.change(document, "调整测量标注", lambda: setattr(measurement, "annotation_layout", layout))
+            self.change(document, "调整测量结果标签", lambda: setattr(measurement, "annotation_layout", layout))
 
     def legacy_layouts_changed(self, document_id, layouts):
         document = self.window.project.get_document(document_id)
@@ -766,7 +768,7 @@ class ProfessionalWorkspace(QObject):
                     measurement = document.get_measurement(identity)
                     if measurement:
                         measurement.annotation_layout = layout
-            self.change(document, "整理测量标注", mutate)
+            self.change(document, "整理测量结果标签", mutate)
 
     def legacy_properties(self, document_id, identity):
         if not self.workspace_active:
@@ -796,7 +798,7 @@ class ProfessionalWorkspace(QObject):
         for i, original in enumerate(document.professional_measurements, 1):
             layout = layouts.get(original.id, original.annotation_layout or MeasurementAnnotationLayout.legacy_professional())
             definition = replace(original, annotation_layout=layout)
-            result = presentation_result(document, definition, results[definition.id])
+            result = presentation_result(document, definition, results[definition.id], controller.canvas._settings)
             width, height = self._auto_label_size(controller.canvas, definition, result, i)
             boxes = occupied.setdefault(definition.focus_index, [])
             if definition.id in layouts:
@@ -832,22 +834,36 @@ class ProfessionalWorkspace(QObject):
             return
         objects = editor.targets
         layouts = {}
+        appearance_edits = {}
         styles = []
+        settings = self.window._app_settings
         for obj in objects:
             current = obj.layout
-            layout = replace(current, **patch)
+            record = None if professional else document.get_measurement(obj.identity)
+            layout, appearance = obj.edited(settings, patch, record)
+            if record is not None and appearance != record.appearance:
+                appearance_edits[obj.identity] = appearance
             if operation == "restore":
                 layout = layout.with_automatic_position() if professional else layout.with_near_position()
             elif not professional and current.label_position != layout.label_position and current.placement_mode == "automatic":
                 layout = replace(layout, offset_px=None)
             if not professional and layout != current:
                 layout = controller.canvas.resolved_measurement_annotation_layout(document.get_measurement(obj.identity), layout)
-            styles.append(layout.style_fields())
+            effective = settings.resolved_annotation_layout(obj.family, layout, dual_supported=obj.family not in ("area", "polyline"))
+            style = effective.style_fields()
+            style.update(layout.visual_overrides)
+            if appearance:
+                from fdm.measurement_annotation import OBJECT_APPEARANCE_FIELDS
+                style.update({key: value for key, attr in OBJECT_APPEARANCE_FIELDS.items()
+                              if (value := getattr(appearance, attr)) is not None})
+            if str(style.get("metric_key") or "").startswith("section_"):
+                style.pop("metric_key")
+            styles.append(style)
             if replace(layout, revision=current.revision) != current:
                 layouts[obj.identity] = replace(layout, revision=current.revision + 1)
         if layouts and professional and operation == "restore":
             self._auto_professional_positions(controller, layouts)
-        if layouts:
+        if layouts or appearance_edits:
             def mutate():
                 if professional:
                     definitions = [replace(d, annotation_layout=layouts[d.id]) if d.id in layouts else d
@@ -857,21 +873,26 @@ class ProfessionalWorkspace(QObject):
                 else:
                     for identity, layout in layouts.items():
                         document.get_measurement(identity).annotation_layout = layout
-            self.change(document, "调整所选结果标注", mutate)
+                    for identity, appearance in appearance_edits.items():
+                        document.get_measurement(identity).appearance = appearance
+            self.change(document, "调整所选结果标签", mutate)
         if operation == "default" and len({obj.family for obj in objects}) == 1:
             family = objects[0].family
             settings = self.window._app_settings
             style = dict(settings.annotation_style_defaults.get(family, {}))
-            style.update({k: v for k, v in styles[0].items() if all(other[k] == v for other in styles)})
+            style.update({k: v for k, v in styles[0].items() if all(k in other and other[k] == v for other in styles)})
+            for key, value in patch.items():
+                if value is INHERIT:
+                    style.pop(key, None)
             defaults = {**settings.annotation_style_defaults, family: style}
             from fdm.settings import AppSettingsIO
             try:
                 AppSettingsIO.save(replace(settings, annotation_style_defaults=defaults))
             except OSError as exc:
-                QMessageBox.warning(self.window, "保存标注默认值", f"已应用当前标注，无法保存默认值。\n{exc}")
+                QMessageBox.warning(self.window, "保存结果标签默认值", f"已应用当前标签，无法保存默认值。\n{exc}")
             else:
-                settings.annotation_style_defaults = defaults
-                self.window.statusBar().showMessage("已保存，将用于之后新建的同类标注。", 4000)
+                self.window._activate_app_settings(replace(settings, annotation_style_defaults=defaults))
+                self.window.statusBar().showMessage("已保存同类测量的默认样式。", 4000)
         self.window._refresh_object_inspector()
 
     def selected(self):
@@ -933,7 +954,7 @@ class ProfessionalWorkspace(QObject):
                 definition = replace(definition, annotation_layout=replace(layout, revision=layout.revision + 1))
             rows.append(definition)
         if rows != document.professional_measurements:
-            self.change(document, "整理专业标注", lambda: document.apply_professional_state(
+            self.change(document, "整理专业结果标签", lambda: document.apply_professional_state(
                 document.professional_features, rows, selected_id=document.selected_professional_id, mark_dirty=False))
 
     def export(self):

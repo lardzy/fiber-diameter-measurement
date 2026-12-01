@@ -63,6 +63,7 @@ SUPPORTED_PROJECT_REQUIRED_FEATURES = frozenset(
         "professional-source-bindings/v1",
         "measurement-annotations/v1",
         "measurement-caption-fields/v1",
+        "measurement-result-styles/v1",
         "measurement-dual-dimensions/v1",
         "project-rois/v1",
         "image-watermark/v1",
@@ -2556,7 +2557,8 @@ class ProjectState:
     def effective_required_features(self) -> tuple[str, ...]:
         """Return declared features plus those required by persisted content."""
 
-        features = list(self.required_features)
+        # This appearance feature is fully determined by the layouts that will be saved.
+        features = [feature for feature in self.required_features if feature != "measurement-result-styles/v1"]
         if self.project_rois:
             features.append("project-rois/v1")
         if self.analysis_artifacts:
@@ -2586,6 +2588,10 @@ class ProjectState:
             for layout in (item.annotation_layout for item in collection)
         ):
             features.append("measurement-caption-fields/v1")
+        if any(layout and (layout.visual_overrides or layout.inherited_names())
+               for doc in self.documents for items in (doc.measurements, doc.professional_measurements)
+               for item in items for layout in (item.annotation_layout,)):
+            features.append("measurement-result-styles/v1")
         if any(document.watermark is not None for document in self.documents):
             features.append("image-watermark/v1")
         if any(

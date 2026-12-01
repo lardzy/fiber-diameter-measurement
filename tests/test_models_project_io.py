@@ -1803,6 +1803,7 @@ class ModelsProjectIOTests(unittest.TestCase):
                 patch.object(sys, "platform", "win32"),
                 patch.object(sys, "_MEIPASS", str(internal_root), create=True),
                 patch.object(sys, "executable", str(exe_path), create=True),
+                patch("fdm.settings.settings_directory", return_value=legacy_settings_root),
                 patch.dict("os.environ", {"LOCALAPPDATA": str(Path(tmp_dir) / "localappdata")}, clear=False),
             ):
                 settings = AppSettings.from_dict({"area_weights_dir": str(legacy_weights_root.resolve())})

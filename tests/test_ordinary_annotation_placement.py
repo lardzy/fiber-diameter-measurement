@@ -85,16 +85,17 @@ def test_label_covering_shared_endpoint_leaves_point_input_to_active_tool(tool):
 
 
 @pytest.mark.parametrize("old_mode", ["manual", "automatic"])
-def test_opening_old_line_discards_offsets_but_preserves_data_and_new_drag(old_mode):
+def test_opening_old_line_preserves_saved_offsets_leaders_and_new_drag(old_mode):
     _, original = make_document()
     old = original.to_dict()
     old["annotation_layout"].update(placement_mode=old_mode, offset_px={"x": 1250, "y": 450},
-                                    leader_style="dual", show_identifier=True, show_metric_name=True)
+                                    leader_style="dual", show_leader=True, show_identifier=True, show_metric_name=True)
     old["annotation_layout"].pop("label_position")
     loaded = Measurement.from_dict(old)
     persisted = loaded.to_dict()
     style = loaded.annotation_layout
-    assert style.label_position == "near" and style.offset_px is None and not style.show_leader
+    assert style.label_position == "external" and style.offset_px == Point(1250, 450)
+    assert style.placement_mode == old_mode and style.show_leader and style.leader_style == "dual"
     assert style.show_identifier and style.show_metric_name
     assert {k: v for k, v in persisted.items() if k != "annotation_layout"} == {
         k: v for k, v in old.items() if k != "annotation_layout"}
@@ -135,16 +136,17 @@ def test_settings_previews_show_separate_ordinary_and_professional_defaults():
     dialog = SettingsDialog(settings, document=None)
     try:
         preview = dialog._length_measurement_style_preview
-        line = preview._sample.measurements[0]
+        line = preview.document.measurements[0]
         assert line.annotation_layout.style_fields() == ordinary.style_fields()
         assert line.annotation_layout.offset_px is None
 
+        dialog.select_page("labels/professional:distance")
         preview = dialog._professional_measurement_style_preview
         preview.resize(420, 140)
         assert not preview.grab().isNull()
-        example = preview._document.professional_measurements[0]
+        example = preview.document.professional_measurements[0]
         assert example.annotation_layout.style_fields() == professional.style_fields()
         assert example.annotation_layout.offset_px is not None
-        assert result_caption(example, preview._results[example.id], 1, decimals=2).startswith("P1 · -74.63")
+        assert result_caption(example, preview.results[example.id], 1, decimals=2).startswith("P1 · -74.63")
     finally:
         dialog.close()

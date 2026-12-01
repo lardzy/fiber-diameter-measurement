@@ -77,7 +77,7 @@ def test_selection_leaves_inspector_visibility_and_scroll_to_user(mounted_window
 
     class ChooseProperties(QMenu):
         def exec(self, *_):
-            return next(action for action in self.actions() if action.text() == "标注属性…")
+            return next(action for action in self.actions() if action.text() == "结果标签属性…")
 
     monkeypatch.setattr("fdm.ui.canvas.QMenu", ChooseProperties)
     QTest.mouseClick(canvas, Qt.MouseButton.RightButton, pos=label.text_rect.center().toPoint())
@@ -88,6 +88,24 @@ def test_selection_leaves_inspector_visibility_and_scroll_to_user(mounted_window
     window._return_to_records_button.click()
     select_visible(window, ["line-b"])
     assert window._inspector_pages.currentWidget() is window._records_page
+
+
+def test_right_click_preserves_the_selected_records_for_batch_properties(mounted_window, monkeypatch):
+    window, doc, _, _ = mounted_window()
+    add_records(window, doc)
+    window.set_tool_mode("select")
+    select_visible(window, ["area-a", "line-b"])
+    selected = set(window._records_controller.selected_measurement_ids())
+    other = next(identity for identity in selected if identity != doc.view_state.selected_measurement_id)
+
+    class OpenProperties(QMenu):
+        def exec(self, *_):
+            return next(action for action in self.actions() if action.text() == "结果标签属性…")
+
+    monkeypatch.setattr("fdm.ui.canvas.QMenu", OpenProperties)
+    window.current_canvas()._measurement_annotation_context_menu(doc.get_measurement(other), QPoint())
+    assert set(window._object_inspector.annotation_editor.target[2]) == selected
+    assert window._inspector_pages.currentWidget() is window._properties_page
 
 
 def test_ordinary_named_default_reaches_actual_creation_and_restore_only_changes_position(mounted_window):

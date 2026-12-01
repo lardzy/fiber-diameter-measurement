@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF
-from PySide6.QtGui import QFontMetricsF
 
-from fdm.ui.rendering import measurement_label_font
-from fdm.ui.professional_rendering import presentation_result, professional_label_layout, professional_text_scale
+from fdm.ui.professional_rendering import effective_definition, presentation_result, styled_professional_label, professional_text_scale
 
 
 def clipped_manual_labels(canvas, frame: QRectF) -> tuple[str, ...]:
@@ -25,7 +23,6 @@ def clipped_manual_labels(canvas, frame: QRectF) -> tuple[str, ...]:
     if professional is not None:
         results = professional.results()
         focus = professional.focus()
-        metrics = QFontMetricsF(measurement_label_font(canvas._settings))
         scale = professional_text_scale(canvas._settings, canvas.image_to_widget)
         for index, definition in enumerate(document.professional_measurements, 1):
             layout = definition.annotation_layout
@@ -39,10 +36,12 @@ def clipped_manual_labels(canvas, frame: QRectF) -> tuple[str, ...]:
             # Export includes labels independently of the screen's hidden /
             # selected-only setting. Compute the current persisted layout so a
             # warning also works before the next screen paint or after edits.
+            definition = effective_definition(canvas._settings, definition)
+            style = canvas._settings.result_style("professional:" + definition.kind, definition.annotation_layout)
+            if not style.enabled:
+                continue
             result = presentation_result(document, definition, result)
-            _, resolved = professional_label_layout(definition, result, index, canvas.image_to_widget, layout,
-                decimals=canvas._settings.professional_measurement_label_decimals, metrics=metrics, scale=scale,
-                parallel=canvas._settings.length_measurement_label_style.parallel_to_line)
+            _, resolved = styled_professional_label(definition, result, index, canvas.image_to_widget, style, scale)
             if not frame.contains(resolved.text_rect):
                 clipped.append(f"P{index}")
     return tuple(clipped)

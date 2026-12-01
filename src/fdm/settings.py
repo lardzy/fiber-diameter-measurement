@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 import json
 import os
@@ -10,7 +11,10 @@ import sys
 from uuid import uuid4
 
 from fdm.atomic_io import atomic_write_json
-from fdm.measurement_annotation import ANNOTATION_STYLE_FIELDS, MeasurementAnnotationLayout
+from fdm.measurement_annotation import (
+    ANNOTATION_STYLE_FIELDS, OBJECT_APPEARANCE_FIELDS, MeasurementAnnotationLayout,
+    ResultLabelStyle, layered_result_style, valid_visual_fields,
+)
 from fdm.models import (
     CalibrationPreset,
     OverlayTextAnchorAlignment,
@@ -23,6 +27,7 @@ from fdm.trial_preferences import TrialPreferences
 
 DEFAULT_MEASUREMENT_LABEL_COLOR = "#FF0000"
 DEFAULT_MEASUREMENT_TOOL_SPLIT_RATIO = 0.62
+_base_result_style = lru_cache(maxsize=128)(ResultLabelStyle)
 
 
 class MeasurementEndpointStyle:
@@ -731,8 +736,11 @@ class AppSettings:
     area_measurement_label_style: MeasurementLabelStyleSettings = field(
         default=_MEASUREMENT_LABEL_STYLE_UNSET  # type: ignore[arg-type]
     )
+    suppress_result_labels: bool = field(default=False, repr=False, compare=False)  # transient screen-only filter
     professional_measurement_label_decimals: int = 2
+    professional_measurement_label_style: MeasurementLabelStyleSettings | None = None
     annotation_style_defaults: dict[str, dict] = field(default_factory=dict)
+    result_style_defaults_version: int = 0
     # Deprecated flat aliases are retained for callers constructing AppSettings
     # directly. The typed styles are canonical once construction completes;
     # persistence and rendering never read later mutations of these aliases.
@@ -895,6 +903,44 @@ class AppSettings:
         else:
             self.area_measurement_label_style = self.area_measurement_label_style.normalized_copy()
         self._sync_legacy_measurement_label_fields()
+        if self.professional_measurement_label_style is None:
+            self.professional_measurement_label_style = self._legacy_professional_style()
+
+    def _legacy_professional_style(self):
+        old = self.length_measurement_label_style
+        return MeasurementLabelStyleSettings(font_family=old.font_family, font_size=old.font_size,
+            color="#FFFFFF", parallel_to_line=old.parallel_to_line, decimals=self.professional_measurement_label_decimals)
+
+    def result_style(self, family, layout=None, appearance=None):
+        professional = family == "professional" or family.startswith("professional:")
+        unmarked_path = family in ("polyline", "professional:polyline", "professional:arc")
+        if self.result_style_defaults_version == 1:
+            if professional:
+                base = _base_result_style(color="#FFFFFF", stroke_color="#00b7c7", stroke_width=1.4,
+                                          endpoint_style="none" if unmarked_path else "bar")
+            else:
+                base = _base_result_style(enabled=family != "area", endpoint_style="none" if family == "polyline" else "bar")
+        else:
+            if professional:
+                style = self.professional_measurement_label_style
+            elif family == "area":
+                style = self.area_measurement_label_style
+            else:
+                style = self.length_measurement_label_style
+            endpoint_style = "bar" if professional else self.measurement_endpoint_style
+            base = _base_result_style(style.enabled, style.font_family, style.font_size, style.color,
+                self.professional_measurement_label_decimals if professional else style.decimals,
+                style.background_enabled, style.parallel_to_line,
+                "#00b7c7" if professional else self.default_measurement_color, 1.4 if professional else 2.,
+                "none" if unmarked_path else endpoint_style)
+        common = "professional" if professional else "ordinary"
+        defaults = self.annotation_style_defaults
+        layers = (tuple(defaults.get(common, {}).items()), tuple(defaults.get(family, {}).items()),
+                  layout.visual_overrides if layout else ())
+        if appearance is not None:
+            layers += (tuple((key, value) for key, attr in OBJECT_APPEARANCE_FIELDS.items()
+                             if (value := getattr(appearance, attr)) is not None),)
+        return layered_result_style(base, *layers)
 
     def _sync_legacy_measurement_label_fields(self) -> None:
         style = self.length_measurement_label_style.normalized_copy()
@@ -909,7 +955,7 @@ class AppSettings:
     @staticmethod
     def _normalized_annotation_styles(data) -> dict[str, dict]:
         from fdm.metrology import MEASUREMENT_KINDS
-        valid_keys = {"line", "polyline", "area"} | {"professional:" + kind for kind in MEASUREMENT_KINDS}
+        valid_keys = {"ordinary", "professional", "line", "polyline", "area"} | {"professional:" + kind for kind in MEASUREMENT_KINDS}
         styles = {}
         if isinstance(data, dict):
             for key, fields in data.items():
@@ -919,18 +965,30 @@ class AppSettings:
                 try:
                     MeasurementAnnotationLayout(**supplied)
                 except (ValueError, TypeError):
-                    continue
+                    supplied = {}
+                supplied.update(valid_visual_fields(fields))
                 if supplied:
                     styles[key] = supplied
         return styles
 
-    def new_annotation_layout(self, kind: str, *, dual_supported: bool = False) -> MeasurementAnnotationLayout:
-        fields = self.annotation_style_defaults.get(kind)
-        if fields is None and kind == "polyline":
-            fields = {key: value for key, value in self.annotation_style_defaults.get("line", {}).items()
+    def default_annotation_layout(self, kind: str, *, dual_supported: bool = False) -> MeasurementAnnotationLayout:
+        professional = kind == "professional" or kind.startswith("professional:")
+        if not self.annotation_style_defaults:
+            return self._make_default_layout(professional, dual_supported, ())
+        fields = dict(self.annotation_style_defaults.get("professional" if professional else "ordinary", {}))
+        specific = self.annotation_style_defaults.get(kind)
+        if self.result_style_defaults_version == 0 and specific is None and kind == "polyline":
+            specific = {key: value for key, value in self.annotation_style_defaults.get("line", {}).items()
                       if key not in {"show_symbol", "metric_key"}}
-        fields = fields or {}
-        if kind.startswith("professional:"):
+        fields.update(specific or {})
+        fields = {key: fields[key] for key in ANNOTATION_STYLE_FIELDS if key in fields}
+        return self._make_default_layout(professional, dual_supported, tuple(fields.items()))
+
+    @staticmethod
+    @lru_cache(maxsize=256)
+    def _make_default_layout(professional, dual_supported, entries):
+        fields = dict(entries)
+        if professional:
             base = MeasurementAnnotationLayout(leader_style="dual" if dual_supported else "single")
             layout = replace(base, **{**fields, "label_position": "external"})
         else:
@@ -943,6 +1001,15 @@ class AppSettings:
         if layout.leader_style == "dual" and not dual_supported:
             layout = replace(layout, leader_style="single")
         return layout
+
+    def new_annotation_layout(self, kind: str, *, dual_supported: bool = False) -> MeasurementAnnotationLayout:
+        return self.default_annotation_layout(kind, dual_supported=dual_supported).with_inheritance(ANNOTATION_STYLE_FIELDS)
+
+    def resolved_annotation_layout(self, family, layout, *, dual_supported=True):
+        if layout is None or not layout.inherited:
+            return layout
+        defaults = self.default_annotation_layout(family, dual_supported=dual_supported)
+        return layout.resolve_defaults(defaults)
 
     def normalized_copy(self) -> "AppSettings":
         normalized = replace(self)
@@ -959,6 +1026,7 @@ class AppSettings:
             self.area_measurement_label_style.normalized_copy()
         )
         normalized.annotation_style_defaults = self._normalized_annotation_styles(self.annotation_style_defaults)
+        normalized.professional_measurement_label_style = self.professional_measurement_label_style.normalized_copy()
         normalized.professional_measurement_label_decimals = (
             self._normalize_professional_measurement_label_decimals(
                 self.professional_measurement_label_decimals
@@ -1586,7 +1654,9 @@ class AppSettings:
             "length_measurement_label_style": normalized.length_measurement_label_style.to_dict(),
             "area_measurement_label_style": normalized.area_measurement_label_style.to_dict(),
             "professional_measurement_label_decimals": normalized.professional_measurement_label_decimals,
+            "professional_measurement_label_style": normalized.professional_measurement_label_style.to_dict(),
             "annotation_style_defaults": normalized.annotation_style_defaults,
+            **({"result_style_defaults_version": 1} if normalized.result_style_defaults_version == 1 else {}),
             # Keep flat aliases for older application builds. They mirror the
             # length style and are ignored when typed style payloads exist.
             "show_measurement_labels": normalized.show_measurement_labels,
@@ -1773,12 +1843,15 @@ class AppSettings:
             payload.get("area_measurement_label_style"),
             fallback=area_fallback,
         )
+        settings.result_style_defaults_version = int(payload.get("result_style_defaults_version") == 1)
         settings.annotation_style_defaults = cls._normalized_annotation_styles(payload.get("annotation_style_defaults"))
         settings.professional_measurement_label_decimals = (
             cls._normalize_professional_measurement_label_decimals(
                 payload.get("professional_measurement_label_decimals", 2)
             )
         )
+        settings.professional_measurement_label_style = MeasurementLabelStyleSettings.from_dict(
+            payload.get("professional_measurement_label_style"), fallback=settings._legacy_professional_style())
         settings._sync_legacy_measurement_label_fields()
         settings.measurement_text_size_space = OverlayTextSizeSpace.normalize(
             payload.get("measurement_text_size_space", settings.measurement_text_size_space)

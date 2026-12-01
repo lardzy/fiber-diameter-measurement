@@ -41,7 +41,7 @@ class SettingsDialogNavigationTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_uses_ten_professional_preference_categories(self) -> None:
+    def test_uses_nine_preference_categories(self) -> None:
         dialog = SettingsDialog(AppSettings(), document=None)
         try:
             labels = [
@@ -52,9 +52,8 @@ class SettingsDialogNavigationTests(unittest.TestCase):
                 labels,
                 [
                     "常规",
-                    "测量与显示",
-                    "专业测量",
-                    "标注与比例尺",
+                    "测量结果显示",
+                    "图文叠加与比例尺",
                     "图像与智能分析",
                     "面积识别",
                     "采集与数字切片",
@@ -64,7 +63,7 @@ class SettingsDialogNavigationTests(unittest.TestCase):
                 ],
             )
             self.assertNotIn("当前图片", labels)
-            self.assertEqual(dialog._settings_pages.count(), 10)  # noqa: SLF001
+            self.assertEqual(dialog._settings_pages.count(), 9)  # noqa: SLF001
             self.assertEqual(dialog._settings_page_title.text(), "常规")  # noqa: SLF001
         finally:
             dialog.close()
@@ -298,7 +297,7 @@ class SettingsDialogNavigationTests(unittest.TestCase):
         dialog = SettingsDialog(AppSettings(), document=None)
         try:
             dialog._settings_navigation.setCurrentRow(1)  # noqa: SLF001
-            dialog._apply_button_color(dialog._measurement_label_color, "#00FF00")  # noqa: SLF001
+            dialog._result_preferences.ordinary["line"].controls.fieldChanged.emit("color", "#00FF00")  # noqa: SLF001
             dialog._measurement_label_background.setChecked(False)  # noqa: SLF001
             dialog._restore_page_defaults_button.click()  # noqa: SLF001
 
@@ -326,17 +325,17 @@ class SettingsDialogNavigationTests(unittest.TestCase):
             dialog._settings_navigation.setCurrentRow(1)  # noqa: SLF001
             length_preview = dialog._length_measurement_style_preview  # noqa: SLF001
             area_preview = dialog._area_measurement_style_preview  # noqa: SLF001
-            self.assertTrue(length_preview._show_label)  # noqa: SLF001
-            self.assertEqual(length_preview._label_color.name().upper(), "#FF0000")  # noqa: SLF001
-            self.assertEqual(area_preview._label_color.name().upper(), "#88AA44")  # noqa: SLF001
-            self.assertEqual(area_preview._metric, "area")  # noqa: SLF001
+            self.assertTrue(length_preview.label_style.enabled)  # noqa: SLF001
+            self.assertEqual(length_preview.label_style.color.upper(), "#FF0000")  # noqa: SLF001
+            self.assertEqual(area_preview.label_style.color.upper(), "#88AA44")  # noqa: SLF001
+            self.assertEqual(area_preview.family, "area")  # noqa: SLF001
             dialog._length_measurement_label_decimals.setValue(4)  # noqa: SLF001
             dialog._length_measurement_label_background.setChecked(False)  # noqa: SLF001
             dialog._area_measurement_label_decimals.setValue(7)  # noqa: SLF001
-            self.assertEqual(length_preview._decimals, 4)  # noqa: SLF001
-            self.assertEqual(area_preview._decimals, 7)  # noqa: SLF001
-            self.assertFalse(length_preview._background_enabled)  # noqa: SLF001
-            self.assertTrue(area_preview._background_enabled)  # noqa: SLF001
+            self.assertEqual(length_preview.label_style.decimals, 4)  # noqa: SLF001
+            self.assertEqual(area_preview.label_style.decimals, 7)  # noqa: SLF001
+            self.assertFalse(length_preview.label_style.background_enabled)  # noqa: SLF001
+            self.assertTrue(area_preview.label_style.background_enabled)  # noqa: SLF001
             length_preview.resize(480, 100)
             area_preview.resize(480, 100)
             self.assertFalse(length_preview.grab().isNull())

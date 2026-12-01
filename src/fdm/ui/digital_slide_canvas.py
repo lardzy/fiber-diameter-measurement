@@ -3427,16 +3427,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         # glyphs when returning to a native field. Paint visible labels at
         # the current zoom until the exact overlay tiles arrive instead.
         settings = self._screen_passive_settings
-        return replace(
-            settings,
-            length_measurement_label_style=replace(
-                settings.length_measurement_label_style, enabled=False
-            ),
-            area_measurement_label_style=replace(
-                settings.area_measurement_label_style, enabled=False
-            ),
-            show_count_numbers=False,
-        )
+        return replace(settings, suppress_result_labels=True, show_count_numbers=False)
 
     def _draw_scene_preview(self, painter, context):
         from fdm.ui.rendering import draw_measurement_label_only, draw_measurements

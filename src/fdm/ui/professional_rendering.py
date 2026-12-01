@@ -11,16 +11,16 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen, QPolygonF
 
 from fdm.geometry import Point
-from fdm.measurement_annotation import MeasurementAnnotationLayout
+from fdm.measurement_annotation import MeasurementAnnotationLayout, ResultLabelStyle
 from fdm.metrology import MeasurementPrimitive
 from fdm.models import format_measurement_label_value
 from fdm.ui.measurement_annotation_layout import choose_automatic_offset, readable_angle, resolve_dual_dimension, resolve_linked_label
 from fdm.ui.spatial_buckets import SpatialBucketIndex
 from fdm.ui.rendering import (draw_measurement_annotation_lines, measurement_text_scale,
-    _image_to_output_scale, _image_to_output_transform, measurement_label_font)
+    _image_to_output_scale, _image_to_output_transform, _cached_measurement_label_font, draw_path_endpoints)
 
 
-def result_caption(definition, result, index: int, *, decimals: int) -> str:
+def result_caption(definition, result, index: int, *, decimals: int, style=None) -> str:
     prefix = f"P{index} · " if definition.annotation_layout is None or definition.annotation_layout.show_identifier else ""
     if not result.valid:
         return prefix + "无效：" + result.reason
@@ -29,7 +29,8 @@ def result_caption(definition, result, index: int, *, decimals: int) -> str:
     if metric is None:
         return prefix + "无有效指标"
     symbol = "⌀ " if metric.key == "diameter" else "R " if metric.key == "radius" else ""
-    value = format_measurement_label_value(metric.value, metric.unit, decimals)
+    number, unit = style.display_value(metric.value, metric.unit) if style else (metric.value, metric.unit)
+    value = format_measurement_label_value(number, unit, decimals)
     layout = definition.annotation_layout
     name = metric.label + " " if layout is None or layout.show_metric_name else ""
     if layout is not None and layout.show_symbol is False:
@@ -37,11 +38,28 @@ def result_caption(definition, result, index: int, *, decimals: int) -> str:
     return f"{prefix}{name}{symbol}{value}"
 
 
-def presentation_result(document, definition, result):
+def effective_definition(settings, definition, layout=None):
+    layout = layout or definition.annotation_layout or MeasurementAnnotationLayout.legacy_professional()
+    if settings is not None:
+        layout = settings.resolved_annotation_layout("professional:" + definition.kind, layout)
+    return definition if layout is definition.annotation_layout else replace(definition, annotation_layout=layout)
+
+
+def presentation_result(document, definition, result, settings=None):
     """Select a dimension's visual witness without recomputing any metrics."""
+    if settings is not None:
+        definition = effective_definition(settings, definition)
     key = definition.annotation_layout.metric_key if definition.annotation_layout else None
     if not result.valid or key is None:
         return result
+    if definition.kind == "width" and key.startswith("section_"):
+        sections = [p for p in result.geometry if p.kind == "line" and p.role == "measurement"]
+        selected = next((p for i, p in enumerate(sections, 1) if key == f"section_{i}"), None)
+        if selected is not None:
+            a, b = selected.points_px
+            geometry = tuple(replace(p, role="source") if p.kind == "line" and p.role == "measurement" and p is not selected else p
+                             for p in result.geometry)
+            return replace(result, geometry=geometry, anchor_px=Point((a.x+b.x)/2, (a.y+b.y)/2))
     if key in {"dx", "dy"} and definition.kind == "distance":
         line = next((p for p in result.geometry if p.role == "measurement" and len(p.points_px) == 2), None)
         if line is not None:
@@ -68,6 +86,11 @@ def presentation_result(document, definition, result):
     return result
 
 
+def has_endpoint_markers(definition, primitive):
+    return primitive.role == "measurement" and (primitive.kind == "line" or
+        (primitive.kind == "polyline" and definition.kind in ("arc", "polyline")))
+
+
 def dimension_endpoints(result):
     lines = [p.points_px for p in result.geometry if p.role == "measurement" and p.kind == "line" and len(p.points_px) == 2]
     return lines[0] if len(lines) == 1 else None
@@ -77,8 +100,8 @@ def professional_text_scale(settings, transform):
     return measurement_text_scale(settings, _image_to_output_scale(_image_to_output_transform(transform)))
 
 
-def professional_label_layout(definition, result, index, transform, layout, *, decimals, metrics, scale, parallel):
-    text = result_caption(definition, result, index, decimals=decimals)
+def professional_label_layout(definition, result, index, transform, layout, *, decimals, metrics, scale, parallel, style=None):
+    text = result_caption(definition, result, index, decimals=decimals, style=style)
     anchor = result.anchor_px
     offset = layout.offset_px or Point(65, -38)
     center = transform(Point(anchor.x + offset.x, anchor.y + offset.y))
@@ -95,26 +118,31 @@ def professional_label_layout(definition, result, index, transform, layout, *, d
     return text, label
 
 
+def styled_professional_label(definition, presented, index, transform, style, scale):
+    font = _cached_measurement_label_font(style.font_family, style.font_size)
+    return professional_label_layout(definition, presented, index, transform, definition.annotation_layout,
+        decimals=style.decimals, metrics=QFontMetricsF(font), scale=scale,
+        parallel=style.parallel_to_line, style=style)
+
+
 def professional_label_image_size(settings, definition, result, index, transform):
     zoom = _image_to_output_scale(_image_to_output_transform(transform))
-    _, label = professional_label_layout(
-        definition, result, index, transform,
-        definition.annotation_layout or MeasurementAnnotationLayout.legacy_professional(),
-        decimals=settings.professional_measurement_label_decimals, metrics=QFontMetricsF(measurement_label_font(settings)),
-        scale=measurement_text_scale(settings, zoom), parallel=settings.length_measurement_label_style.parallel_to_line,
-    )
+    definition = effective_definition(settings, definition)
+    style = settings.result_style("professional:" + definition.kind, definition.annotation_layout)
+    _, label = styled_professional_label(definition, result, index, transform, style, measurement_text_scale(settings, zoom))
     return label.text_rect.width() / zoom, label.text_rect.height() / zoom
 
 
 def place_new_professional_annotation(document, definition, result, settings, index, transform, occupied=()):
     """Initialize the same supported caption, witness and auto position in the canvas and settings preview."""
     layout = settings.new_annotation_layout("professional:" + definition.kind, dual_supported=True)
+    inherited = layout.inherited_names()
     if layout.metric_key is not None and layout.metric_key not in {metric.key for metric in result.metrics}:
-        layout = replace(layout, metric_key=None)
+        layout = replace(layout, metric_key=None).with_inheritance(inherited)
     definition = replace(definition, annotation_layout=layout)
     presented = presentation_result(document, definition, result)
     if dimension_endpoints(presented) is None:
-        layout = replace(layout, leader_style="single")
+        layout = replace(layout, leader_style="single").with_inheritance(inherited)
         definition = replace(definition, annotation_layout=layout)
     if presented.valid:
         zoom = _image_to_output_scale(_image_to_output_transform(transform))
@@ -133,21 +161,15 @@ class ProfessionalDisplayIndex:
         self.buckets = SpatialBucketIndex(256)
         self.bounds = {}
         self.decoration_reach = 0.0
-        metrics = QFontMetricsF(measurement_label_font(settings))
         transform = lambda point: QPointF(point.x, point.y)
         for order, definition in enumerate(self.definitions):
             result = results.get(definition.id)
             if result is None:
                 continue
+            definition = effective_definition(settings, definition)
             result = presentation_result(document, definition, result)
-            # Keep geometry and caption/leader as separate entries so a detached
-            # caption remains visible even when the measured shape is outside.
-            layout = definition.annotation_layout or MeasurementAnnotationLayout.legacy_professional()
-            _, label = professional_label_layout(
-                definition, result, order + 1, transform, layout,
-                decimals=settings.professional_measurement_label_decimals, metrics=metrics,
-                scale=1.0, parallel=settings.length_measurement_label_style.parallel_to_line,
-            )
+            style = settings.result_style("professional:" + definition.kind, definition.annotation_layout)
+            _, label = styled_professional_label(definition, result, order + 1, transform, style, 1.)
             rects = [label.bounds]
             for primitive in result.geometry:
                 if primitive.points_px:
@@ -181,10 +203,6 @@ def draw_professional_measurements(painter: QPainter, document, transform,
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     scale = professional_text_scale(settings, transform) if settings is not None else 1.
-    parallel = settings is not None and settings.length_measurement_label_style.parallel_to_line
-    if settings is not None:
-        painter.setFont(measurement_label_font(settings))
-    metrics = QFontMetricsF(painter.font())
     ordered = (list(enumerate(document.professional_measurements, 1))
                if visible_definitions is None else visible_definitions)
     # Keep an actively edited dimension above the other overlays in both the
@@ -199,37 +217,31 @@ def draw_professional_measurements(painter: QPainter, document, transform,
         result = results.get(definition.id)
         if result is None:
             continue
+        definition = effective_definition(settings, definition, layouts.get(definition.id))
+        style = (settings.result_style("professional:" + definition.kind, definition.annotation_layout)
+                 if settings is not None else ResultLabelStyle(color="#FFFFFF", stroke_color="#00b7c7",
+                                                               stroke_width=1.4, decimals=label_decimals))
         result = presentation_result(document, definition, result)
         active = definition.id in {selected_id, hovered_id}
-        color = QColor("#ffbf47" if active else "#00b7c7") if result.valid else QColor("#ef805e")
+        color = QColor("#ffbf47" if active else style.stroke_color) if result.valid else QColor("#ef805e")
         for primitive in result.geometry if draw_geometry else ():
             points = [transform(p) for p in primitive.points_px]
-            pen = QPen(color, 2.2 if active else 1.4)
-            pen.setCosmetic(True)
+            pen = QPen(color, style.stroke_width * (1.57 if active else 1.))
             if primitive.role == "source":
                 pen.setStyle(Qt.PenStyle.DotLine)
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             if len(points) >= 2:
                 painter.drawPolyline(QPolygonF(points))
-                if primitive.role == "measurement" and primitive.kind == "line":
-                    # Endpoint ticks identify the actual measured span separately
-                    # from the dashed label association.
-                    import math
-                    dx, dy = points[-1].x() - points[0].x(), points[-1].y() - points[0].y()
-                    length = math.hypot(dx, dy)
-                    if length > 1e-8:
-                        for p in (points[0], points[-1]):
-                            n = QPointF(-dy / length * 4, dx / length * 4)
-                            painter.drawLine(p - n, p + n)
+                if has_endpoint_markers(definition, primitive):
+                    draw_path_endpoints(painter, points, color, style.endpoint_style, pen.widthF(), 3.)
             elif points:
                 painter.drawEllipse(points[0], 3, 3)
-        if not show_labels or definition.id in exclude_label_ids or (selected_labels_only and definition.id != selected_id):
+        if not style.enabled or not show_labels or definition.id in exclude_label_ids or (selected_labels_only and definition.id != selected_id):
             continue
-        layout = layouts.get(definition.id) or definition.annotation_layout or MeasurementAnnotationLayout.legacy_professional()
-        text, label = professional_label_layout(definition, result, index, transform, layout,
-            decimals=label_decimals, metrics=metrics, scale=scale, parallel=parallel)
-        draw_measurement_annotation_lines(painter, label, color, width=(1.2 if active else 1.) * scale)
+        text, label = styled_professional_label(definition, result, index, transform, style, scale)
+        draw_measurement_annotation_lines(painter, label, color, width=(1.2 if active else 1.) * scale,
+                                          pattern=style.leader_pattern, mark_sources=style.endpoint_style != "none")
         painter.save()
         label.rotate_painter(painter)
         center = label.paint_rect.center()
@@ -239,8 +251,10 @@ def draw_professional_measurements(painter: QPainter, document, transform,
         rect = QRectF(-width/2, -height/2, width, height)
         painter.setPen(QPen(color, 1.5 if active else .7))
         painter.setBrush(QColor(25, 31, 39, 225))
-        painter.drawRoundedRect(rect, 3, 3)
-        painter.setPen(QColor("#ffffff"))
+        if style.background_enabled:
+            painter.drawRoundedRect(rect, 3, 3)
+        painter.setFont(_cached_measurement_label_font(style.font_family, style.font_size))
+        painter.setPen(QColor(style.color))
         painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
         painter.restore()
         hits[definition.id] = label

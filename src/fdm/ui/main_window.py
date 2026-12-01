@@ -3032,7 +3032,7 @@ class MainWindow(QMainWindow):
             ("calibration", "标定"),
             ("construction", "辅助几何"),
             ("professional", "专业测量"),
-            ("overlay", "叠加标注"),
+            ("overlay", "图文叠加"),
         ]:
             action = QAction(label, self)
             action.setCheckable(True)
@@ -4475,7 +4475,7 @@ class MainWindow(QMainWindow):
 
     def _build_overlay_tool_button(self) -> OverlayToolSplitButton:
         button = OverlayToolSplitButton(self)
-        button.setText("叠加标注")
+        button.setText("图文叠加")
         button.primaryTriggered.connect(lambda: self._activate_overlay_tool(self._overlay_tool_kind))
 
         menu = QMenu(self)
@@ -4494,7 +4494,7 @@ class MainWindow(QMainWindow):
         return button
 
     def _sync_overlay_tool_button(self) -> None:
-        tooltip = f"叠加标注（当前：{self._overlay_tool_label(self._overlay_tool_kind)}）"
+        tooltip = f"图文叠加（当前：{self._overlay_tool_label(self._overlay_tool_kind)}）"
         icon = self._overlay_tool_icon(active=self._tool_mode == "overlay")
         if self._overlay_tool_button is not None:
             self._overlay_tool_button.blockSignals(True)
@@ -23083,7 +23083,7 @@ class MainWindow(QMainWindow):
             return
         selection = self._prompt_measurement_delete_options(
             title="删除指定类别",
-            message="确认删除指定类别下的测量记录。类别定义、颜色模板和叠加标注不会被删除。",
+            message="确认删除指定类别下的测量记录。类别定义、颜色模板和图文叠加不会被删除。",
             group_labels=group_labels,
         )
         if selection is None:

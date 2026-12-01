@@ -11,7 +11,7 @@ from PySide6.QtGui import QImage
 from fdm.geometry import Point
 from fdm.measurement_annotation import MeasurementAnnotationLayout
 from fdm.metrology import MeasurementDefinition, MeasurementMetric, MeasurementResult
-from fdm.models import ImageDocument
+from fdm.models import Calibration, ImageDocument
 from fdm.services.export_service import ExportImageRenderMode, ExportRenderContext
 from fdm.services.raster_io import raster_plane_to_qimage
 from fdm.ui.measurement_export_preview import clipped_manual_labels
@@ -199,6 +199,7 @@ def test_slide_precision_survives_focus_changes_without_touching_source(professi
 
 
 def _verify_overlay_export_precision(window, document, workspace, tmp_path, monkeypatch, points, *, context=None):
+    document.calibration = Calibration("manual", 1., "µm", "测试标定")
     definition = _distance(workspace, *points)
     controller = workspace.controller()
     workspace.edit_layout(controller, definition.id, definition.annotation_layout.with_manual_offset(Point(0, -18)))
@@ -216,10 +217,13 @@ def _verify_overlay_export_precision(window, document, workspace, tmp_path, monk
         return caption, layout
     monkeypatch.setattr(professional_rendering, "professional_label_layout", capture_layout)
     original_caption = professional_rendering.result_caption
+    captions = []
 
     def caption(*args, **kwargs):
         calls.append(kwargs["decimals"])
-        return original_caption(*args, **kwargs)
+        rendered = original_caption(*args, **kwargs)
+        captions.append(rendered)
+        return rendered
 
     monkeypatch.setattr(professional_rendering, "result_caption", caption)
     mode = ExportImageRenderMode.CURRENT_VIEWPORT if context else ExportImageRenderMode.FULL_RESOLUTION
@@ -228,10 +232,14 @@ def _verify_overlay_export_precision(window, document, workspace, tmp_path, monk
         size_space = "legacy_output_px" if decimals == 2 else "image_px"
         window._activate_app_settings(replace(window._app_settings, professional_measurement_label_decimals=decimals,
             measurement_text_size_space=size_space,
-            length_measurement_label_style=replace(window._app_settings.length_measurement_label_style, parallel_to_line=True)))
+            annotation_style_defaults={"professional:distance": {"unit": "mm" if decimals == 8 else "auto"}},
+            professional_measurement_label_style=replace(window._app_settings.professional_measurement_label_style, parallel_to_line=True)))
         layouts.clear()
         calls.clear(); _paint(controller)
         assert calls and set(calls) == {decimals}
+        value = controller.results()[definition.id].primary.value
+        expected = f"{value / 1000:.8f} mm" if decimals == 8 else f"{value:.2f} µm"
+        assert captions[-1] == expected
         assert layouts and all(angle != 0 for _, angle in layouts)
         screen_scale, screen_angle = layouts[-1]
         assert screen_scale == pytest.approx(controller.canvas._zoom if size_space == "image_px" else 1.)
@@ -239,7 +247,7 @@ def _verify_overlay_export_precision(window, document, workspace, tmp_path, monk
         output = tmp_path / f"overlay-{decimals}.png"
         window._render_overlay_image(document, output, include_measurements=True, include_scale=False,
             include_annotations=True, render_mode=mode, render_context=context)
-        assert calls and set(calls) == {decimals}
+        assert calls and set(calls) == {decimals} and captions[-1] == expected
         assert layouts and layouts[-1][1] == pytest.approx(screen_angle)
         assert layouts[-1][0] == pytest.approx(1.)  # Full image or original-resolution viewport export.
         images.append(QImage(str(output)))

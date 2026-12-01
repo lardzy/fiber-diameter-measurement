@@ -444,7 +444,7 @@ class CurrentObjectInspector(QWidget):
             records = [document.get_measurement(identity) for identity in unique_measurements]
         targets = []
         if records and all(record and record.measurement_kind in {"line", "polyline", "area"} for record in records):
-            targets = [AnnotationTarget.ordinary(record) for record in records]
+            targets = [AnnotationTarget.ordinary(record, settings, document.get_group(record.fiber_group_id)) for record in records]
         family_label = {"line": "普通直径线", "polyline": "普通折线", "area": "普通面积"}.get(
             targets[0].family if targets else "", "")
         self.annotation_editor.set_selection(document.id if document else None, "ordinary", targets, family_label)
