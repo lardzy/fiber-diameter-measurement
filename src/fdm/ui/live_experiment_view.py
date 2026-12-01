@@ -167,6 +167,7 @@ def apply_trial_theme(view):
         #trialSidebar, #trialHeader, #trialRecords {{ background: {surface}; border: 1px solid {border}; border-radius: 6px; }}
         #trialSidebar QLabel, #trialHeader QLabel, #trialRecords QLabel {{ border: none; }}
         #trialSidebar QPushButton, #trialHeader QPushButton {{ min-height: 30px; padding: 0 7px; border: 1px solid {border}; border-radius: 4px; background: {surface}; color: {ink}; }}
+        #trialSidebar #trialCategoryActions QPushButton {{ padding: 0 3px; }}
         #trialSidebar QPushButton:hover, #trialHeader QPushButton:hover {{ border-color: {colors.accent}; background: {select}; }}
         #trialSidebar QPushButton:checked, #trialHeader QPushButton:checked {{ background: {select}; border-color: {colors.accent}; color: {ink}; font-weight: 600; }}
         #trialSidebar QPushButton:disabled {{ color: {muted}; }}
@@ -469,12 +470,19 @@ def build_trial_view(v):
     v.keyboard_mode.setCurrentIndex(1)
     v.keyboard_mode.setToolTip("单独按 Ctrl 切换。补计数只增加根数，不改变测量类别或实测直径。")
     v.category_actions = QWidget(operations)
+    v.category_actions.setObjectName("trialCategoryActions")
     modes = QHBoxLayout(v.category_actions)
     modes.setContentsMargins(0, 0, 0, 0)
     modes.setSpacing(4)
-    modes.addWidget(v.classification_mode, 2)
-    modes.addWidget(v.keyboard_mode, 3)
+    modes.addWidget(v.classification_mode, 1)
+    modes.addWidget(v.keyboard_mode, 2)
     button("类别", v._materials, modes, "settings").setAccessibleName("选择本次纤维")
+    v.count_palette_button = QPushButton("补计浮窗", v.category_actions)
+    v.count_palette_button.setCheckable(True)
+    v.count_palette_button.setToolTip("显示或关闭当前测量类别的大按钮补计浮窗")
+    v.count_palette_button.toggled.connect(v.set_count_palette_enabled)
+    v.countPaletteEnabledChanged.connect(v.count_palette_button.setChecked)
+    modes.addWidget(v.count_palette_button)
     controls.addWidget(v.category_actions)
     v.after_select = QCheckBox("后选", v)
     v.after_select.setChecked(v.classification_mode.currentIndex() == 1)

@@ -24051,7 +24051,7 @@ class MainWindow(QMainWindow):
         return page if page is not None and page.isVisible() and callable(getattr(page, "_history_action", None)) else None
 
     def _trigger_workspace_history(self, action):
-        # The shared actions also belong to the floating records dock. Only
+        # The shared actions also belong to floating trial controls. Only
         # this main window and its children may consume its history actions.
         active = QApplication.activeWindow()
         owner = active
@@ -27323,12 +27323,16 @@ class MainWindow(QMainWindow):
         return f"导出过程中发生错误：\n{exc}"
 
     def _update_history_action_states(self) -> None:
-        if self._active_trial_history_workspace() is not None:
+        trial = self._active_trial_history_workspace()
+        if trial is not None:
             hub = self._acquisition_workbench
-            for dock in (hub.records.dock, hub.trial_sidebar.dock):
+            windows = [hub.records.dock, hub.trial_sidebar.dock]
+            if trial.count_palette is not None:
+                windows.append(trial.count_palette)
+            for window in windows:
                 for action in (self.undo_action, self.redo_action):
-                    if action not in dock.actions():
-                        dock.addAction(action)
+                    if action not in window.actions():
+                        window.addAction(action)
             # Keep trial actions reachable while stopped or waiting for a
             # candidate check; the trial's history method explains its guard.
             self.undo_action.setEnabled(True)

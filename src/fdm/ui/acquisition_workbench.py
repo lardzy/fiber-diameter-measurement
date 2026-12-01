@@ -8,6 +8,7 @@ import weakref
 
 from PySide6.QtCore import QTimer, QSize, QEvent, Qt, Signal
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QTabBar, QPushButton, QLabel, QProgressBar, QToolButton, QMenu
+from shiboken6 import isValid
 
 from fdm.ui.icons import themed_icon
 from fdm.ui.workspace_stack import WorkspaceStack
@@ -106,6 +107,11 @@ class AcquisitionWorkbench(QWidget):
                 and workspace.project_identity == id(self.host.project)))
         self.trial_sidebar.visibilityChanged.connect(self._trial_panel_visibility)
         menu = QMenu(self.trial_panel_button)
+        self._count_palette_page = None
+        self.count_palette_action = menu.addAction("补计浮窗")
+        self.count_palette_action.setCheckable(True)
+        self.count_palette_action.setEnabled(False)
+        menu.addSeparator()
         for label, position in (("停靠左侧", "left"), ("停靠右侧", "right"),
                                 ("停靠底部", "bottom"), ("浮动窗口", "floating")):
             menu.addAction(label, lambda checked=False, value=position: self.trial_sidebar.set_position(value))
@@ -170,6 +176,20 @@ class AcquisitionWorkbench(QWidget):
 
     def _present_trial_sidebar(self, page):
         content = page is not None and page.session.workspace_options.get("mode") == "content"
+        current = page if content else None
+        previous = self._count_palette_page
+        if previous is not current:
+            if previous is not None and isValid(previous):
+                self.count_palette_action.triggered.disconnect(previous.set_count_palette_enabled)
+                previous.countPaletteEnabledChanged.disconnect(self.count_palette_action.setChecked)
+                previous.set_count_palette_active(False)
+            self._count_palette_page = current
+            if current is not None:
+                self.count_palette_action.triggered.connect(current.set_count_palette_enabled)
+                current.countPaletteEnabledChanged.connect(self.count_palette_action.setChecked)
+                current.set_count_palette_active(True)
+        self.count_palette_action.setEnabled(content)
+        self.count_palette_action.setChecked(content and page.count_palette_enabled)
         self.trial_panel_button.setVisible(content)
         if content:
             self.trial_sidebar.bind(page)
@@ -367,7 +387,6 @@ class AcquisitionWorkbench(QWidget):
         self._save_page()
 
     def apply_sidebar_width(self):
-        from shiboken6 import isValid
         live = []
         for ref in self._splitters:
             splitter = ref()
@@ -441,7 +460,7 @@ class AcquisitionWorkbench(QWidget):
         self._want_capture = False
         self._restart_pending = False
         self.records.suspend()
-        self.trial_sidebar.suspend()
+        self._present_trial_sidebar(None)
 
     def suspend_trial(self, reason):
         trial = self._current_trial()
@@ -457,7 +476,6 @@ class AcquisitionWorkbench(QWidget):
         self.retire_entry()
         self.records.suspend()
         self.trial_sidebar.detach()
-        self.trial_panel_button.hide()
         try:
             for index in range(self.pages.count() - 1, -1, -1):
                 page = self.pages.widget(index)
@@ -511,8 +529,7 @@ class AcquisitionWorkbench(QWidget):
             self.navigation.setCurrentIndex(index)
             self._begin_timing(index, requested_at)
             self.records.suspend()
-            self.trial_sidebar.suspend()
-            self.trial_panel_button.hide()
+            self._present_trial_sidebar(None)
             if self.host._digital_slide_mode and index:
                 self.host._toggle_digital_slide_mode(False)
             # Target-page policy applies before preparing or exposing its body.

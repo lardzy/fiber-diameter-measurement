@@ -332,6 +332,7 @@ class CandidateMaterialDelegate(QStyledItemDelegate):
 class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
     frameArrived = Signal()
     sourceFailed = Signal(object)
+    countPaletteEnabledChanged = Signal(bool)
 
     def __init__(self, host, session, *, embedded=False, deferred=False):
         super().__init__(host)
@@ -346,6 +347,10 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         self.host = host
         self.project_identity = id(host.project)
         self.session = session
+        self.count_palette = None
+        self.count_palette_enabled = False
+        self._count_palette_active = not embedded
+        self._count_palette_state = None
         self._sample_removal_unsaved = False
         self.source = None
         self._source_retiring = False
@@ -492,6 +497,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
     def discard_initialization(self):
         """Dispose an unpublished page without saving layout or ending a field."""
         self._closed = True
+        self._shutdown_count_palette()
         for name in ("_refresh_timer", "_view_preferences_timer"):
             timer = getattr(self, name, None)
             if timer is not None:
@@ -697,6 +703,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._sync_count_palette_visibility()
         QTimer.singleShot(0, self, self.ensure_live_excel)
         if hasattr(self, "evidence_review"):
             self.evidence_review.resume()
@@ -706,6 +713,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             gallery.resume(self)
 
     def hideEvent(self, event):
+        if self.count_palette is not None:
+            self.count_palette.hide()
         self.controller.configure_automatic(active=False)
         optical_dialog = getattr(self, "optical_settings_dialog", None)
         if optical_dialog is not None:
@@ -1180,6 +1189,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         self.material.setCurrentIndex(max(0, self.material.findData(current)))
         self.material.blockSignals(blocked)
         self._rebuild_material_panel()
+        self._sync_material_counts()
         empty = self.mode.currentIndex() == 0 and self.material.count() == 0
         if hasattr(self, "empty_categories"):
             self.empty_categories.setVisible(empty)
@@ -1247,6 +1257,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             self.current_class_label.setText("测径类：" + (self.material.currentText() or "未选择类别"))
         for material_id, row in getattr(self, "material_rows", {}).items():
             row["select"].setChecked(material_id == selected)
+        self._refresh_count_palette()
         self.canvas.update()
 
     def _select_material(self, material_id):
@@ -1354,6 +1365,81 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
 
     def _count(self, delta):
         self._count_material(self.material.currentData(), delta)
+
+    def set_count_palette_enabled(self, enabled: bool):
+        enabled = bool(enabled and not self._closed and self.mode.currentIndex() == 0)
+        if self.count_palette_enabled != enabled:
+            self.count_palette_enabled = enabled
+            self.countPaletteEnabledChanged.emit(enabled)
+        self._sync_count_palette_visibility()
+
+    def set_count_palette_active(self, active: bool):
+        """Suspend on navigation without discarding this trial's open/closed choice."""
+        self._count_palette_active = active
+        self._sync_count_palette_visibility()
+
+    def _sync_count_palette_visibility(self):
+        if (not self.count_palette_enabled or not self._count_palette_active or not self.isVisible()
+                or self._closed or self.mode.currentIndex() != 0 or id(self.host.project) != self.project_identity):
+            if self.count_palette is not None:
+                self.count_palette.hide()
+            return
+        if self.count_palette is None:
+            from fdm.ui.trial_count_palette import TrialCountPalette
+            self.count_palette = TrialCountPalette(self)
+            self.count_palette.deltaRequested.connect(self._adjust_palette_count)
+            self.count_palette.closedByUser.connect(lambda: self.set_count_palette_enabled(False))
+            # The tool has its own Qt shortcut context while it owns focus.
+            for action in self.actions():
+                self.count_palette.addAction(action)
+            update_history = getattr(self.host, "_update_history_action_states", None)
+            if self.embedded and update_history is not None:
+                update_history()
+        self._refresh_count_palette()
+        if not self.count_palette.isVisible():
+            self.count_palette.present(self.image_scroll.viewport())
+
+    def _palette_count_allowed(self):
+        return (self._count_palette_active and self.isVisible() and self.isEnabled() and self._current_content_trial()
+                and not self.host.project.is_read_only_compatible and not self.controller.has_range_decisions
+                and not self.controller.hold_measurement_results and QApplication.activeModalWidget() is None)
+
+    def _extra_count(self, material_id):
+        aggregate = self.session._aggregates.get(
+            (self.session.active_operator_id, self.session.active_direction, material_id))
+        return aggregate.extra_count if aggregate is not None else 0
+
+    def _sync_material_counts(self):
+        for material_id, row in self.material_rows.items():
+            count = self._extra_count(material_id)
+            row["extra_count"].setText(str(count))
+            row["subtract"].setEnabled(count > 0)
+
+    def _refresh_count_palette(self):
+        if self.count_palette is None or not self.count_palette_enabled or not self._count_palette_active:
+            return
+        material_id = self.material.currentData()
+        state = (self.material.currentText(),
+                 category_color(self.session, self.session.active_operator_id, self.session.active_direction, material_id),
+                 self._extra_count(material_id), bool(material_id) and self._palette_count_allowed())
+        if state != self._count_palette_state:
+            self._count_palette_state = state
+            name, color, count, enabled = state
+            self.count_palette.set_category(name, color, count, enabled=enabled)
+
+    def _adjust_palette_count(self, delta):
+        if not self.count_palette_enabled or not self.count_palette.isVisible() or not self._palette_count_allowed():
+            return
+        material_id = self.material.currentData()
+        if not material_id or delta not in (-1, 1) or (delta == -1 and self._extra_count(material_id) == 0):
+            return
+        self._guard(lambda: self._count_material(material_id, delta))
+
+    def _shutdown_count_palette(self):
+        self.set_count_palette_enabled(False)
+        if self.count_palette is not None:
+            self.count_palette.shutdown()
+            self.count_palette = None
 
     def _count_material(self, material_id, delta):
         if self.mode.currentIndex() != 0:
@@ -1560,6 +1646,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         content = index == 0
         if hasattr(self, "category_area"):
             self.category_area.setVisible(content)
+        self._sync_count_palette_visibility()
         for widget in (self.direction, self.keyboard_mode, self.classification_mode, self.material_panel, self.summary, self.summary_scope,
                        self.weights_button, self.statistics_button, self.direction_row, self.category_actions,
                        self.current_class_label):
@@ -1666,6 +1753,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             self.canvas.update()
             return
         self._last_ui_change_state = ui_state
+        self._sync_material_counts()
+        self._refresh_count_palette()
         self._refresh_sample_summary()
         self._queue_records_notification()
         self._check_reminders()
@@ -1693,6 +1782,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             self.close()
             return
         self.controller.refresh_range_rules()
+        self._refresh_count_palette()
         frame, calibration = self.controller.latest_frame, self.controller.calibration
         self._refresh_measurement_readiness()
         self._refresh_persistence_state()
@@ -2182,6 +2272,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         if not self._current_content_trial() or controller.hold_measurement_results:
             return
         controller.hold_measurement_results = True
+        self._refresh_count_palette()
         try:
             if not self._confirm_sample_removal() or not self._current_content_trial():
                 return
@@ -2190,6 +2281,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             self._replace_experiment(_new_trial_session("content"), remove_current=True)
         finally:
             controller.hold_measurement_results = False
+            self._refresh_count_palette()
 
     def _choose_experiment(self):
         mode = self.session.workspace_options["mode"]
@@ -2266,7 +2358,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         if hub is not None:
             hub.pages.removeWidget(self)
             hub.pages.setCurrentWidget(window)
-            hub.trial_sidebar.bind(window)
+            hub._present_trial_sidebar(window)
         if remove_current:
             window.workflow_tabs.setCurrentIndex(0)
             window._refresh_persistence_state()
@@ -2336,9 +2428,13 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         if self.embedded and (hub is None or hub.pages.currentWidget() is not self):
             return False
         sidebar = getattr(hub, "trial_sidebar", None)
-        owns_active = QApplication.activeWindow() is self.window() or bool(sidebar is not None
-            and sidebar.workspace is self and sidebar.owns_window(QApplication.activeWindow()))
-        return (not self._closed and not self.controller.has_range_decisions and self.isVisible() and owns_active
+        active = QApplication.activeWindow()
+        palette_active = active is not None and active is self.count_palette
+        owns_active = (active is self.window()
+            or (palette_active and self.count_palette_enabled and self._count_palette_active)
+            or (sidebar is not None and sidebar.workspace is self and sidebar.owns_window(active)))
+        return (not self._closed and not self.controller.has_range_decisions and not self.controller.hold_measurement_results
+            and self.isVisible() and owns_active
             and QApplication.activePopupWidget() is None
             and QApplication.activeModalWidget() is None
             and not isinstance(focus, (QLineEdit, QAbstractSpinBox, QPlainTextEdit, QTextEdit))
@@ -2456,6 +2552,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             event.ignore()
             return
         self._closed = True
+        self._shutdown_count_palette()
         hub = getattr(self.host, "_acquisition_workbench", None)
         sidebar = getattr(hub, "trial_sidebar", None)
         if sidebar is not None:
