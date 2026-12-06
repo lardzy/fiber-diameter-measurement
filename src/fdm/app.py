@@ -232,6 +232,7 @@ def main(argv: list[str] | None = None) -> int:
                     window.enqueue_application_open_request(request)
 
             QTimer.singleShot(0, window, enqueue_startup_requests)
+        QTimer.singleShot(0, window, lambda: window._trial_recovery.scan(startup=True))
         exit_code = app.exec()
         if instance_coordinator is not None:
             instance_coordinator.close()

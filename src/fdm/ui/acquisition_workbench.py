@@ -413,7 +413,8 @@ class AcquisitionWorkbench(QWidget):
             self.records.bind(trial)
             self._present_trial_sidebar(trial)
             QTimer.singleShot(0, trial, trial.ensure_live_excel)
-        if first_entry and auto_start:
+        recovery = getattr(self.host, "_trial_recovery", None)
+        if first_entry and auto_start and not (recovery is not None and recovery.reviewing):
             self._want_capture = True
             self._auto_start_after_paint = True
         if self.pages.currentWidget() is self.loading_page and self._page_load is None:
@@ -601,6 +602,12 @@ class AcquisitionWorkbench(QWidget):
             self.suspend_trial("已停止采集，累计记录保留")
             self.host.stop_live_preview()
         else:
+            recovery = getattr(self.host, "_trial_recovery", None)
+            if recovery is not None and recovery.reviewing:
+                recovery.reviewing = False
+                page = self._current_trial()
+                if page is not None:
+                    QTimer.singleShot(0, page, page.ensure_live_excel)
             self.request_start()
         self.refresh_capture_state()
 

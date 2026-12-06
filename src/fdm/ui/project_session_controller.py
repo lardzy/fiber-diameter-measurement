@@ -269,6 +269,7 @@ class PreparedProjectSave:
     receipts: dict[str, RasterAssetReceipt]
     preparation_ms: float = 0.0
     evidence_lease: object | None = field(default=None, repr=False, compare=False)
+    trial_recovery_savepoint: tuple[str, int] | None = None
 
     def equivalent(self, other: PreparedProjectSave) -> bool:
         return (
@@ -276,6 +277,7 @@ class PreparedProjectSave:
             and self.target_path == other.target_path
             and self.savepoints == other.savepoints
             and self.clean_snapshot == other.clean_snapshot
+            and self.trial_recovery_savepoint == other.trial_recovery_savepoint
             and self.plan.payload == other.plan.payload
             and self.rasters.keys() == other.rasters.keys()
             and all(self.rasters[key][0] is other.rasters[key][0]
@@ -560,15 +562,21 @@ class ProjectSessionController:
                 and not host.project.has_removed_live_trial):
             host._show_project_information("保存项目", "请先打开图片或建立实时试验。")
             return ProjectSaveResult(False, message="当前项目没有文档或试验。")
+        recovery = getattr(host, "_trial_recovery", None)
         target_path = Path(path) if path else host._project_path
         if target_path is None:
             default_dir = host._preferred_dialog_directory(
                 recent_dir=host._app_settings.recent_project_dir,
             )
-            selected_path = host._select_project_save_path(default_dir / "fiber_measurement.fdmproj")
+            name = "试验数值恢复副本.fdmproj" if recovery is not None and recovery.source_group else "fiber_measurement.fdmproj"
+            selected_path = host._select_project_save_path(default_dir / name)
             if not selected_path:
                 return ProjectSaveResult(False, cancelled=True, message="用户取消保存。")
             target_path = host._normalize_dialog_save_path(selected_path, "fiber_measurement.fdmproj")
+        if recovery is not None and recovery.prevents_overwrite(target_path):
+            message = "请为试验数值恢复副本选择新文件名，原项目需要保留。"
+            host._show_project_warning("另存试验恢复副本", message)
+            return ProjectSaveResult(False, path=target_path, message=message)
         if not host.project.compatibility.can_overwrite(target_path):
             features = "、".join(
                 host.project.compatibility.unknown_required_features
@@ -631,6 +639,9 @@ class ProjectSessionController:
             flush = getattr(host, "_flush_pending_measurements", None)
             if flush is not None:
                 flush(for_snapshot=True)
+            # Include only numeric changes that already existed when this
+            # particular project payload was captured.
+            recovery_savepoint = recovery.savepoint() if recovery is not None else None
             plan = self._build_project_save_plan(version=__version__)
             savepoints = {}
             documents = []
@@ -689,6 +700,7 @@ class ProjectSessionController:
                 receipts=dict(self._raster_asset_receipts),
                 preparation_ms=(perf_counter() - started) * 1000,
                 evidence_lease=get_evidence_resources().pin_payload(plan.payload),
+                trial_recovery_savepoint=recovery_savepoint,
             )
         except Exception as exc:  # noqa: BLE001 - snapshot failures leave live state intact
             return ProjectSaveResult(False, path=target_path, message=f"无法构造项目保存计划：{exc}")
@@ -815,6 +827,9 @@ class ProjectSessionController:
         else:
             host._update_ui_for_current_document()
         host._show_status_message(f"项目已保存: {target_path}", 5000)
+        recovery = getattr(host, "_trial_recovery", None)
+        if recovery is not None:
+            recovery.saved(prepared.trial_recovery_savepoint, target_path)
         return written.result
 
     def load_project(self) -> ProjectLoadResult:

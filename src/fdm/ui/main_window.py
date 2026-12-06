@@ -2289,6 +2289,8 @@ class MainWindow(QMainWindow):
         )
         self.project_session_controller = ProjectSessionController(self)
         self.project_save_coordinator = ProjectSaveCoordinator(self, self)
+        from fdm.ui.trial_recovery import TrialRecoveryController
+        self._trial_recovery = TrialRecoveryController(self)
         self.associated_file_open_controller = AssociatedFileOpenController(self, self)
         self.export_controller = ExportController(self)
         from fdm.ui.scale_overlay_editor import ScaleOverlayPreviewController
@@ -3538,6 +3540,7 @@ class MainWindow(QMainWindow):
         experiment_menu.addActions(self._acquisition_page_actions)
         experiment_menu.addSeparator()
         experiment_menu.addAction(self.trial_material_catalog_action)
+        experiment_menu.addAction("恢复试验数值…", lambda: self._trial_recovery.scan())
 
         view_menu = self.menuBar().addMenu("视图")
         view_menu.addAction(self.scale_preview_action)
@@ -24500,6 +24503,7 @@ class MainWindow(QMainWindow):
         from fdm.live_experiment.evidence_resources import get_evidence_resources
         get_evidence_resources().discard_project(self.project)
         self._clear_trial_range_rules()
+        self._trial_recovery.release()
         self.project = ProjectState.empty()
         self._workspace_composite_undo.clear()
         self._workspace_composite_redo.clear()
@@ -24779,6 +24783,7 @@ class MainWindow(QMainWindow):
         from fdm.live_experiment.evidence_resources import get_evidence_resources
         get_evidence_resources().discard_project(self.project)
         self._clear_trial_range_rules()
+        self._trial_recovery.release()
         self.project = ProjectState.empty()
         self._construction_resolution_cache.clear()
         self._workspace_composite_undo.clear()
@@ -29835,4 +29840,5 @@ class MainWindow(QMainWindow):
         from fdm.live_experiment.evidence_resources import get_evidence_resources
         get_evidence_resources().discard_project(self.project)
         self._clear_trial_range_rules()
+        self._trial_recovery.close()
         event.accept()

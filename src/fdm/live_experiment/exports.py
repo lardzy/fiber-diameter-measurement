@@ -95,7 +95,7 @@ def export_xlsx(session: ExperimentSession, path: str | Path) -> Path:
         batches = workbook.create_sheet("批次来源")
         batches.append(["批次 ID", "创建时间", "全部原始记录 ID", "共同算法与图像来源"])
         for batch in session.batches.values():
-            batches.append([batch["id"], batch["created_at"], _json(batch["record_ids"]), _json(batch["provenance"])])
+            batches.append([batch["id"], batch["created_at"], _json(batch["record_ids"]), _json(batch.get("provenance", {}))])
     for sheet in workbook:
         sheet.freeze_panes = "A2"
         sheet.auto_filter.ref = sheet.dimensions

@@ -421,6 +421,7 @@ class ExperimentSession:
         self._summary_cache: tuple[Any, dict[str, Any]] | None = None
         self._evidence_overrides: dict[str, dict[str, Any] | None] = {}
         self._known_measurement_ids: set[str] = set()
+        self._recovery_listener = None
 
     @property
     def effective_evidence_options(self) -> dict[str, Any]:
@@ -437,6 +438,10 @@ class ExperimentSession:
     def _touch(self) -> None:
         self.revision += 1
         self._summary_cache = None
+
+    def set_recovery_listener(self, listener) -> None:
+        """Observe completed numeric transactions on the domain owner's thread."""
+        self._recovery_listener = listener
 
     def _owner(self, operator_id: str | None, direction: str | None) -> tuple[str, str]:
         op = operator_id or self.active_operator_id
@@ -735,6 +740,8 @@ class ExperimentSession:
         if value != self.fields.get(field_id):
             self.fields[field_id] = value
             self._touch()
+            if self._recovery_listener is not None:
+                self._recovery_listener(self, _Change("fields", field_id, None, value), True)
 
     def revised_measurement_provenance(self, record: MeasurementRecord, *, diameter_um: float,
                                        material_id: str, keep_outside: bool = False,
@@ -845,6 +852,8 @@ class ExperimentSession:
                     self._rebuild_aggregates()
         if touch:
             self._touch()
+            if self._recovery_listener is not None:
+                self._recovery_listener(self, change, forward)
 
     def _commit(self, change: _Change) -> None:
         self._apply(change, True)

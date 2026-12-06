@@ -1,0 +1,110 @@
+"""A numeric-only projection of an experiment for crash recovery."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+
+from .models import CountAdjustment, MeasurementRecord
+
+
+def _numbers(source, keys):
+    return {key: source[key] for key in keys if type(source.get(key)) in (int, float) and math.isfinite(source[key])}
+
+
+def _calibration(source):
+    if not isinstance(source, dict):
+        return {}
+    value = _numbers(source, ("x_um", "y_um", "revision"))
+    name = source.get("source")
+    if isinstance(name, str) and "/" not in name and "\\" not in name and ":" not in name:
+        value["source"] = name
+    return value
+
+
+def _field(source):
+    value = {key: source[key] for key in ("id", "opened_at", "ended_at", "operator_id", "direction")
+             if key in source}
+    if "calibration" in source:
+        value["calibration"] = _calibration(source["calibration"])
+    return value
+
+
+def _material(material):
+    return {key: getattr(material, key) for key in (
+        "id", "name", "density", "family", "lower_limit", "upper_limit",
+        "lower_suggestion_id", "upper_suggestion_id", "aliases", "measured_target", "count_target")}
+
+
+def session_header(session):
+    """Only bounded configuration (up to three operators and nine category slots)."""
+    operators = []
+    for op in session.operators.values():
+        operators.append(dict(id=op.id, name=op.name, warp_weight=op.warp_weight, weft_weight=op.weft_weight,
+                              materials={direction: [_material(material) for material in materials]
+                                         for direction, materials in op.materials.items()}))
+    return dict(schema_version=session.SCHEMA_VERSION, id=session.id, name=session.name,
+                created_at=session.created_at, sample_name=session.sample_name, sample_number=session.sample_number,
+                method=session.method, group_width=session.group_width, grouped=session.grouped, profile=session.profile,
+                save_images=session.save_images, evidence_options=session.evidence_options,
+                measured_reminder=session.measured_reminder, total_reminder=session.total_reminder,
+                reminder_policy=session.reminder_policy.to_dict() if session.reminder_policy is not None else None,
+                diameter_range_policy=session.diameter_range_policy.to_dict(),
+                workspace_options=dict(session.workspace_options), operators=operators,
+                active_operator_id=session.active_operator_id, active_direction=session.active_direction)
+
+
+def project_row(kind, value):
+    # Deliberately avoid asdict()/deepcopy of records: provenance can contain full camera
+    # diagnostics and filesystem paths. Only enumerated numeric/context fields reach disk.
+    if isinstance(value, MeasurementRecord):
+        provenance = _numbers(value.provenance, (
+            "original_diameter_um", "width_px", "batch_index", "batch_size", "measurement_number"))
+        batch_id = value.provenance.get("batch_id")
+        if isinstance(batch_id, str) and batch_id.isalnum():
+            provenance["batch_id"] = batch_id
+        if "calibration" in value.provenance:
+            provenance["calibration"] = _calibration(value.provenance["calibration"])
+        return dict(id=value.id, operator_id=value.operator_id, material_id=value.material_id,
+                    direction=value.direction, diameter_um=value.diameter_um, field_id=value.field_id,
+                    endpoints=value.endpoints, measurement_method=value.measurement_method, created_at=value.created_at,
+                    evidence={"state": "disabled", "reason": "数值恢复，未保留原图"}, provenance=provenance)
+    if isinstance(value, CountAdjustment):
+        return dict(id=value.id, operator_id=value.operator_id, material_id=value.material_id,
+                    direction=value.direction, field_id=value.field_id, delta=value.delta, created_at=value.created_at)
+    if kind == "fields":
+        return _field(value)
+    if kind == "batches":
+        return dict(id=value["id"], record_ids=list(value["record_ids"]), created_at=value["created_at"], provenance={})
+    raise ValueError(f"未知试验恢复记录类型 {kind}")
+
+
+@dataclass(frozen=True)
+class NumericBaseline:
+    header: dict
+    measurements: tuple
+    counts: tuple
+    fields: tuple
+    batches: tuple
+
+    @classmethod
+    def capture(cls, session):
+        # One shallow reference snapshot on first activation. Model updates replace
+        # frozen records / field dictionaries. Encoding and SQL run on the writer.
+        return cls(session_header(session), tuple(session.measurements.values()), tuple(session.count_adjustments.values()),
+                   tuple(session.fields.items()), tuple(session.batches.items()))
+
+    def rows(self):
+        for kind, records in (("measurements", self.measurements), ("count_adjustments", self.counts)):
+            for record in records:
+                yield kind, record.id, record
+        for kind, items in (("fields", self.fields), ("batches", self.batches)):
+            for key, value in items:
+                yield kind, key, value
+
+
+def changed_rows(change, forward):
+    if change.collection == "batch":
+        for child in change.after:
+            yield from changed_rows(child, forward)
+    else:
+        yield change.collection, change.key, change.after if forward else change.before

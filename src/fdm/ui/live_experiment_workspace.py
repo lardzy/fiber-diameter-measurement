@@ -347,6 +347,10 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         self.host = host
         self.project_identity = id(host.project)
         self.session = session
+        self._trial_recovery = getattr(host, "_trial_recovery", None)
+        self._initial_material_id = getattr(session, "_recovered_material_id", None)
+        if self._trial_recovery is not None:
+            self._trial_recovery.attach(session)
         self.count_palette = None
         self.count_palette_enabled = False
         self._count_palette_active = not embedded
@@ -676,6 +680,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             self.close()
 
     def ensure_live_excel(self):
+        if self._trial_recovery is not None and self._trial_recovery.reviewing:
+            return
         if (not self._initialized or self._closed or id(self.host.project) != self.project_identity or not self.isVisible()):
             return
         hub = getattr(self.host, "_acquisition_workbench", None)
@@ -1179,7 +1185,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         self._sync_weight_controls()
 
     def _refresh_materials(self):
-        current = self.material.currentData()
+        current = self.material.currentData() or self._initial_material_id
+        self._initial_material_id = None
         blocked = self.material.blockSignals(True)
         self.material.clear()
         operator = self.session.operators.get(self.session.active_operator_id)
@@ -1252,6 +1259,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
 
     def _sync_material_buttons(self, *_):
         selected = self.material.currentData()
+        if self._trial_recovery is not None:
+            self._trial_recovery.sync(self.session, selected)
         self.canvas.active_material_id = selected
         if hasattr(self, "current_class_label"):
             self.current_class_label.setText("测径类：" + (self.material.currentText() or "未选择类别"))
@@ -1742,6 +1751,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
                 registered = True
             if registered:
                 self.host.project.mark_extension_changed()
+                if self._trial_recovery is not None:
+                    self._trial_recovery.sync(self.session, self.material.currentData())
             self._last_dirty_state = state
         self._refresh_persistence_state()
         if hasattr(self, "live_excel"):
@@ -2350,6 +2361,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             from fdm.ui.trial_excel_lifecycle import detach_trial_excel
             detach_trial_excel(self.host, self.session, parent=self.host)
             window._sample_removal_unsaved = project.remove_live_trial(self.session)
+            if self._trial_recovery is not None:
+                self._trial_recovery.remove(self.session)
             from fdm.live_experiment.evidence_resources import get_evidence_resources
             get_evidence_resources().discard_session(self.session)
             self.controller.range_rules.clear(self.session.id)
@@ -2654,6 +2667,12 @@ def open_live_experiment(host, *, embedded=False, trial_mode=None, deferred=Fals
                 if session.workspace_options.get("mode") == mode]
     if matching:
         session = matching[-1]
+        recovery = getattr(host, "_trial_recovery", None)
+        if recovery is not None and recovery.preferred_session_id:
+            selected = next((s for s in matching if s.id == recovery.preferred_session_id), None)
+            if selected is not None:
+                session = selected
+                recovery.preferred_session_id = None
     else:
         session = _new_trial_session(mode)
     window = LiveExperimentWorkspace(host, session, embedded=embedded, deferred=deferred)
