@@ -2890,13 +2890,13 @@ class MainWindow(QMainWindow):
             lambda: self._request_screenshot_capture(CaptureMode.SMART)
         )
 
-        self.screenshot_cu5_action = QAction("截取 CU 系列实时预览", self)
+        self.screenshot_cu5_action = QAction(self._screenshot_settings.preview_capture_label, self)
         self.screenshot_cu5_action.setIcon(themed_icon("live_preview", color="#7BD389"))
         self.screenshot_cu5_action.setToolTip(
-            "自动识别 CU 系列软件中由 Microview 显示的视频画面区域，不截取完整窗口"
+            "按截图工具所选来源截取一张实时预览图"
         )
         self.screenshot_cu5_action.triggered.connect(
-            lambda: self._request_screenshot_capture(CaptureMode.CU5)
+            lambda: self._request_screenshot_capture(self._refresh_screenshot_preview_source())
         )
 
         self.screenshot_preferences_action = QAction("截图工具设置...", self)
@@ -3518,6 +3518,7 @@ class MainWindow(QMainWindow):
             tool_menu.addAction(action)
         tool_menu.addSeparator()
         screenshot_menu = tool_menu.addMenu("截图工具")
+        screenshot_menu.aboutToShow.connect(self._refresh_screenshot_preview_source)
         screenshot_menu.addAction(self.screenshot_tool_action)
         screenshot_menu.addSeparator()
         screenshot_menu.addAction(self.screenshot_region_action)
@@ -21556,6 +21557,7 @@ class MainWindow(QMainWindow):
             label.deleteLater()
 
     def open_settings_dialog(self, *, initial_page: int | str = "general") -> None:
+        self._refresh_screenshot_preview_source()
         current_document = self.current_document()
         digital_slide_source_path: Path | None = None
         if current_document is not None and current_document.is_digital_slide():
@@ -21692,11 +21694,23 @@ class MainWindow(QMainWindow):
         finally:
             self._screenshot_action_update = False
 
+    def _refresh_screenshot_preview_source(self) -> CaptureMode:
+        # The detached tray can change its target while this window is open.
+        try:
+            self._screenshot_settings = ScreenshotSettingsIO.load()
+        except (OSError, ValueError):
+            pass
+        self.screenshot_cu5_action.setText(self._screenshot_settings.preview_capture_label)
+        self._set_screenshot_tool_action_checked(self._screenshot_settings.enabled)
+        return self._screenshot_settings.preview_source
+
     def _save_screenshot_settings(
         self,
         *,
         parent: QWidget | None = None,
         preserve_agent_owned: bool = True,
+        save_preview_source: bool = False,
+        edited_preferences: dict[str, object] | None = None,
         allow_unsupported_replace: bool = False,
     ) -> bool:
         if self._screenshot_settings_read_only:
@@ -21711,11 +21725,14 @@ class MainWindow(QMainWindow):
             requested = self._screenshot_settings.normalized()
 
             def merge_main_owned(persisted: ScreenshotSettings) -> ScreenshotSettings:
+                if edited_preferences is not None:
+                    return ScreenshotSettings.from_dict({**persisted.to_dict(), **edited_preferences})
                 # These fields are learned by the detached agent. A candidate
                 # chooser may explicitly replace only the selector; it must
                 # still preserve the latest region captured by the companion.
                 return replace(
                     requested,
+                    preview_source=requested.preview_source if save_preview_source else persisted.preview_source,
                     last_region=persisted.last_region,
                     annotation_styles=dict(persisted.annotation_styles),
                     cu5_selector=(
@@ -21756,6 +21773,9 @@ class MainWindow(QMainWindow):
         payload.pop("last_region", None)
         payload.pop("cu5_selector", None)
         payload.pop("annotation_styles", None)
+        # The selected source has already been saved under the settings lock;
+        # a subsequent update of unrelated preferences must keep a newer tray choice.
+        payload.pop("preview_source", None)
         return payload
 
     def _adopt_agent_owned_screenshot_settings(self, result: object) -> None:
@@ -21771,6 +21791,7 @@ class MainWindow(QMainWindow):
         self._screenshot_settings = replace(
             self._screenshot_settings,
             last_region=remote.last_region,
+            preview_source=remote.preview_source,
             cu5_selector=dict(remote.cu5_selector),
         ).normalized()
 
@@ -21890,6 +21911,9 @@ class MainWindow(QMainWindow):
         previous_read_only = self._screenshot_settings_read_only
         previous_load_error = self._screenshot_settings_load_error
         normalized = settings.normalized()
+        page = parent._screenshot_settings_widget if isinstance(parent, SettingsDialog) else None
+        preview_source_changed = normalized.preview_source != previous.preview_source
+        edited_preferences = page.preference_changes(normalized) if page is not None else None
         replace_future_schema = False
         if self._screenshot_settings_read_only:
             if normalized.to_dict() == previous.normalized().to_dict():
@@ -21913,18 +21937,23 @@ class MainWindow(QMainWindow):
         if not self._save_screenshot_settings(
             parent=parent,
             allow_unsupported_replace=replace_future_schema,
+            save_preview_source=preview_source_changed,
+            edited_preferences=edited_preferences,
         ):
             self._screenshot_settings = previous
             self._screenshot_settings_read_only = previous_read_only
             self._screenshot_settings_load_error = previous_load_error
             return False
         autostart_ok = self._sync_screenshot_autostart(parent=parent)
-        self._set_screenshot_tool_action_checked(normalized.enabled)
-        if normalized.enabled:
+        self._set_screenshot_tool_action_checked(self._screenshot_settings.enabled)
+        if self._screenshot_settings.enabled:
             started = self._start_configured_screenshot_tool(show_error=True)
             if not started:
                 self._screenshot_settings = previous
-                self._save_screenshot_settings(parent=parent)
+                rollback = ({key: previous.to_dict()[key] for key in edited_preferences}
+                            if edited_preferences is not None else None)
+                self._save_screenshot_settings(parent=parent, save_preview_source=preview_source_changed,
+                                               edited_preferences=rollback)
                 self._set_screenshot_tool_action_checked(previous.enabled)
                 self._sync_screenshot_autostart(parent=parent)
                 return False
@@ -21933,6 +21962,9 @@ class MainWindow(QMainWindow):
                 self._screenshot_agent_client.shutdown(timeout_ms=800)
             except ScreenshotAgentClientError as exc:
                 self.statusBar().showMessage(f"截图工具退出请求失败：{exc}", 6000)
+        if page is not None:
+            page.acknowledge_preferences(self._screenshot_settings.preview_source)
+        self.screenshot_cu5_action.setText(self._screenshot_settings.preview_capture_label)
         return autostart_ok
 
     def _request_screenshot_capture(self, mode: CaptureMode) -> None:
@@ -21988,7 +22020,7 @@ class MainWindow(QMainWindow):
                         pass
             QMessageBox.warning(self, "截图失败", str(exc))
             return
-        label = "CU 系列实时预览" if mode is CaptureMode.CU5 else "截图"
+        label = self._screenshot_settings.preview_capture_label if mode in (CaptureMode.CU5, CaptureMode.FDM_PREVIEW) else "截图"
         self.statusBar().showMessage(f"已向常驻工具发送{label}请求", 3000)
 
     def _diagnose_cu5_preview(self, dialog: SettingsDialog) -> None:

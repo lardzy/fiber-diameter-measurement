@@ -10,8 +10,9 @@ from fdm.platform.windows_global_hotkey import WindowsGlobalHotkeyManager
 from fdm.screenshot_agent import AgentCommandError, ScreenshotAgent, _MAX_CAPTURE_QUEUE
 from fdm.screenshot_protocol import IPCCommand
 from fdm.screenshot_settings import HotkeyBinding, ScreenshotSettings, ScreenshotSettingsIO
-from fdm.services.screenshot_capture import CaptureCoordinator, CaptureMode, CaptureRequest
-from test_screenshot_agent import _CaptureBackend, _OutputService, _Locator, _Autostart
+from fdm.services.screenshot_capture import CaptureCoordinator, CaptureMode, CaptureRect, CaptureRequest
+from fdm.screenshot_agent import build_argument_parser, build_initial_command
+from test_screenshot_agent import _CaptureBackend, _OutputService, _Locator, _Autostart, _image
 
 
 class NativeApi:
@@ -139,6 +140,45 @@ def test_hotkey_records_receipt_and_defers_coalesced_capture(agent):
     assert item.status()['hotkeys'][0]['last_received_at']
     QTest.qWait(5)
     assert len(calls) == 1
+
+
+def test_preview_source_binds_each_press_and_serializes_async_output(agent, monkeypatch):
+    item, api = agent
+    initial_keys = dict(api.registered)
+    before = CaptureRect(10, 20, 40, 30)
+    ScreenshotSettingsIO.update(lambda current: replace(current, last_region=before), item._settings_path)
+    item._preview_sources[CaptureMode.FDM_PREVIEW].trigger()
+    assert item.settings.preview_source is CaptureMode.FDM_PREVIEW
+    assert ScreenshotSettingsIO.load(item._settings_path).preview_source is CaptureMode.FDM_PREVIEW
+    assert item._preview_action.text() == "截取实时预览（本软件）"
+    assert api.registered == initial_keys
+    callbacks = []
+    monkeypatch.setattr("fdm.services.workbench_preview_capture.request_workbench_preview",
+                        lambda ready, failed, *, parent: callbacks.append((ready, failed)))
+    for _ in range(2):
+        item._hotkey_pressed(0x5F05, 0)
+    assert [req.mode for req in item._ipc_capture_queue] == [CaptureMode.FDM_PREVIEW] * 2
+    QTest.qWait(10)
+    assert len(callbacks) == 1
+    item._preview_sources[CaptureMode.CU5].trigger()
+    image = _image()
+    callbacks[0][0](image)
+    QTest.qWait(10)
+    assert len(callbacks) == 2
+    callbacks[1][0](image)
+    assert [call[2] for call in item._output_service.calls] == [CaptureMode.FDM_PREVIEW] * 2
+    assert all(call[0] == image for call in item._output_service.calls)
+    assert item.coordinator.last_region == before
+    assert ScreenshotSettingsIO.load(item._settings_path).last_region == before
+    assert item.annotation_session is None
+    assert item._preview_action.text() == "截取实时预览（CU 系列）"
+
+
+@pytest.mark.parametrize(("argument", "expected"),
+                         [("cu5", CaptureMode.CU5), ("fdm-preview", CaptureMode.FDM_PREVIEW)])
+def test_explicit_preview_cli_chooses_its_own_source(argument, expected):
+    command = build_initial_command(build_argument_parser().parse_args(["--capture", argument, "--editor"]))
+    assert command.capture_mode is expected
 
 
 def test_ipc_duplicate_and_queue_limit_are_explicit(agent):

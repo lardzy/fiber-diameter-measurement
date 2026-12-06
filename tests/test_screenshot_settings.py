@@ -62,6 +62,20 @@ def test_legacy_settings_migrate_versioned_annotation_styles_without_losing_show
     assert settings.annotation_styles["active_tool"] == "rectangle"
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_legacy_preview_binding_survives_source_change(tmp_path, enabled):
+    path = tmp_path / "settings.json"
+    legacy = {"sequence": "Ctrl+Shift+F9", "enabled": enabled}
+    path.write_text(json.dumps({"schema_version": 2, "hotkeys": {"cu5": legacy}}))
+    loaded = ScreenshotSettingsIO.load(path)
+    assert loaded.preview_source is CaptureMode.CU5
+    updated = ScreenshotSettingsIO.update(lambda s: replace(s, preview_source=CaptureMode.FDM_PREVIEW), path)
+    assert ScreenshotSettingsIO.load(path).preview_source is CaptureMode.FDM_PREVIEW
+    assert updated.hotkeys[CaptureMode.CU5].sequence == "Ctrl+Shift+F9"
+    assert updated.hotkeys[CaptureMode.CU5].enabled == enabled
+    assert CaptureMode.FDM_PREVIEW not in updated.hotkeys
+
+
 def test_annotation_styles_are_bounded_and_future_style_payload_falls_back() -> None:
     settings = ScreenshotSettings(
         annotation_styles={

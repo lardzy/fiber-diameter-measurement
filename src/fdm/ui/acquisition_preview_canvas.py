@@ -44,6 +44,13 @@ class AcquisitionPreviewCanvas(DocumentCanvas):
             self._fit_frame_key = key
         return self._fit_raster
 
+    def rendered_preview(self):
+        from fdm.ui.workbench_preview import render_view
+
+        if self._document is None or self._image is None:
+            raise ValueError("预览与抓拍页面还没有有效图像。")
+        return render_view(self, self._base_image_target_rect(), self._paint_document_view)
+
     def clear_document(self) -> None:
         self._fit_raster = QImage()
         self._fit_frame_key = None

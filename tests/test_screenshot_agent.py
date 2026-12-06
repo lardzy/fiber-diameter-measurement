@@ -434,7 +434,8 @@ def test_agent_ui_requests_keep_all_overlay_candidates_and_settle_tray_menu(
 
         menu_labels = [action.text() for action in agent.tray.contextMenu().actions()]
         assert "设置…" in menu_labels
-        assert "CU 系列实时预览" in menu_labels
+        assert "截取实时预览（CU 系列）" in menu_labels
+        assert "实时预览来源" in menu_labels
     finally:
         agent.close()
 

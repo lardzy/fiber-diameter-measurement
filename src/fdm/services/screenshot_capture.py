@@ -19,6 +19,7 @@ class CaptureMode(str, Enum):
     FULL_SCREEN = "full_screen"
     LAST_REGION = "last_region"
     CU5 = "cu5"
+    FDM_PREVIEW = "fdm-preview"
 
     @classmethod
     def parse(cls, value: object) -> "CaptureMode":
@@ -36,13 +37,15 @@ class CaptureMode(str, Enum):
             "fullscreen": cls.FULL_SCREEN,
             "last": cls.LAST_REGION,
             "cu_5": cls.CU5,
+            "fdm_preview": cls.FDM_PREVIEW,
         }
         if token in aliases:
             return aliases[token]
         return cls(token)
 
 
-INSTANT_CAPTURE_MODES = frozenset({CaptureMode.LAST_REGION, CaptureMode.CU5})
+PREVIEW_CAPTURE_MODES = frozenset({CaptureMode.CU5, CaptureMode.FDM_PREVIEW})
+INSTANT_CAPTURE_MODES = PREVIEW_CAPTURE_MODES | {CaptureMode.LAST_REGION}
 ANNOTATABLE_CAPTURE_MODES = frozenset(
     {
         CaptureMode.REGION,
@@ -942,6 +945,8 @@ class CaptureCoordinator(QObject):
         request: CaptureRequest,
         selection: CaptureSelection | None = None,
     ) -> CapturedFrame:
+        if request.mode is CaptureMode.FDM_PREVIEW:
+            raise ValueError("工作台画面通过本机连接异步返回，请使用 start() 启动截图。")
         if selection is not None:
             return self._capture_frame(request, selection)
         resolved = self._resolve_immediate_selection(request)
@@ -962,6 +967,9 @@ class CaptureCoordinator(QObject):
         if request is None:
             return
         try:
+            if request.mode is CaptureMode.FDM_PREVIEW:
+                self._capture_workbench_preview(request)
+                return
             selection = self._resolve_immediate_selection(request)
         except Exception as exc:  # noqa: BLE001 - normalize capture-mode resolution
             self._pending_request = None
@@ -972,6 +980,28 @@ class CaptureCoordinator(QObject):
             self._capture_selection(request, selection)
             return
         self.selectionRequested.emit(request, self.candidates(request))
+
+    def _capture_workbench_preview(self, request: CaptureRequest) -> None:
+        from fdm.services.workbench_preview_capture import request_workbench_preview
+
+        def failed(message):
+            if self._pending_request is request:
+                self._pending_request = None
+                self.captureFailed.emit(message)
+
+        def ready(image):
+            if self._pending_request is not request:
+                return
+            if image.isNull():
+                failed("采集与试验未返回有效画面。")
+                return
+            self._pending_request = None
+            self.captureReady.emit(CapturedFrame(
+                image, CaptureRect(0, 0, image.width(), image.height()), request.mode,
+                metadata={**request.metadata, "coordinate_space": "image_pixels"},
+            ))
+
+        request_workbench_preview(ready, failed, parent=self)
 
     def _resolve_immediate_selection(self, request: CaptureRequest) -> CaptureSelection | None:
         if request.mode is CaptureMode.REGION:

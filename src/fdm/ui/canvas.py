@@ -5016,18 +5016,21 @@ class DocumentCanvas(QWidget):
         if self._zoom_transition.ready:
             self._zoom_transition.publish((self.visibleRegion() - event.region()).isEmpty())
         painter = QPainter(self)
+        self._paint_document_view(painter, event.region())
+
+    def _paint_document_view(self, painter: QPainter, region: QRegion) -> None:
         painter.fillRect(self.rect(), canvas_workspace_background(self.palette()))
         if self._image is None or self._document is None:
             painter.setPen(canvas_workspace_foreground(self.palette()))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._empty_message)
             return
-        paint_context = self._paint_context(QRectF(event.rect()))
+        paint_context = self._paint_context(QRectF(region.boundingRect()))
 
         target = self._draw_base_image(painter)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         self._draw_project_rois(painter, target)
         self._draw_constructions(painter, paint_context)
-        self._overlay_paint_region = QRegion(event.region())
+        self._overlay_paint_region = region
         try:
             self._draw_annotations(painter, paint_context)
         finally:

@@ -484,6 +484,53 @@ class LiveMeasurementCanvas(QWidget):
             return
         frame = self.frame
         scale, offset = self._transform()
+        items, placements = self._paint_frame(painter, scale, offset)
+        painter.end()
+        # This snapshot is updated only after a paint, never from asynchronous
+        # candidate notifications. Stale visible geometry blocks an accidental
+        # manual fallback until Qt has actually removed it from the screen.
+        self._painted_candidates = tuple(dict(item,
+            label_rect=QRectF(placements[item["key"]].rect) if item["key"] in placements else None)
+            for item in items if item["kind"] == "candidate")
+        self._painted_candidate_batch = self._candidate_batch_identity()
+        # Publish only after painting; set_frame merely schedules a repaint.
+        self.controller.mark_presented(PresentedFrameToken(
+            frame, self.controller.field_epoch, self.display_revision, scale, offset))
+        candidates_visible = any(item["kind"] == "candidate" for item in items)
+        self.controller.record_candidate_visibility(frame, candidates_visible,
+                                                    display_enabled=self.candidate_visible)
+        if candidates_visible:
+            self.controller.record_candidate_painted(frame)
+
+    def rendered_preview(self):
+        from fdm.ui.theme import semantic_colors
+        from fdm.ui.workbench_preview import render_view
+
+        if self.frame is None or self.image is None:
+            raise ValueError("试验页面还没有有效图像。")
+        scale, offset = self._transform()
+        width, height = self.frame.size
+        bounds = QRectF(*offset, width * scale, height * scale)
+
+        def paint(painter, region):
+            # Use private copies for label numbering and layout. An offscreen
+            # paint must never publish candidate hits or advance presentation.
+            old_cache = self._annotation_layout_cache
+            old_ordinals = self._record_ordinals
+            old_layout = self._annotation_cache_key, self._label_placements, self._next_record_ordinal
+            self._annotation_layout_cache = old_cache.copy()
+            self._record_ordinals = old_ordinals.copy()
+            try:
+                self._paint_frame(painter, scale, offset)
+            finally:
+                self._annotation_layout_cache = old_cache
+                self._record_ordinals = old_ordinals
+                self._annotation_cache_key, self._label_placements, self._next_record_ordinal = old_layout
+
+        return render_view(self, bounds, paint, viewport=self._visible_viewport(),
+                           background=QColor(semantic_colors(self.palette()).canvas))
+
+    def _paint_frame(self, painter, scale, offset):
         painter.save()
         painter.translate(*offset)
         painter.scale(scale, scale)
@@ -557,22 +604,7 @@ class LiveMeasurementCanvas(QWidget):
                              opacity=.7 if item["kind"] == "retained" else 1., base_font=self.font(),
                              semantic_color=item["kind"] in {"candidate", "pending"},
                              max_width=label_max_width, font=label_font)
-        painter.end()
-        # This snapshot is updated only after a paint, never from asynchronous
-        # candidate notifications. Stale visible geometry blocks an accidental
-        # manual fallback until Qt has actually removed it from the screen.
-        self._painted_candidates = tuple(dict(item,
-            label_rect=QRectF(placements[item["key"]].rect) if item["key"] in placements else None)
-            for item in items if item["kind"] == "candidate")
-        self._painted_candidate_batch = self._candidate_batch_identity()
-        # Publish only after painting; set_frame merely schedules a repaint.
-        self.controller.mark_presented(PresentedFrameToken(
-            frame, self.controller.field_epoch, self.display_revision, scale, offset))
-        candidates_visible = any(item["kind"] == "candidate" for item in items)
-        self.controller.record_candidate_visibility(frame, candidates_visible,
-                                                    display_enabled=self.candidate_visible)
-        if candidates_visible:
-            self.controller.record_candidate_painted(frame)
+        return items, placements
 
     def candidate_hits(self, position, *, include_pending=False):
         """Return available IDs; near ties require the user's disambiguation."""

@@ -171,6 +171,20 @@ class ScreenshotMainWindowTests(unittest.TestCase):
             window.close()
             self.assertEqual(client.shutdown_calls, before_close)
 
+    def test_preview_menu_follows_the_source_selected_by_the_tray(self) -> None:
+        window = self._window()
+        client = _FakeScreenshotClient()
+        window._screenshot_agent_client = client
+        persisted = ScreenshotSettings(enabled=True, preview_source=CaptureMode.FDM_PREVIEW)
+        try:
+            with patch("fdm.ui.main_window.ScreenshotSettingsIO.load", return_value=persisted):
+                window.screenshot_cu5_action.trigger()
+            self.assertEqual(window.screenshot_cu5_action.text(), "截取实时预览（本软件）")
+            self.assertEqual(client.captures[0][0], CaptureMode.FDM_PREVIEW)
+            self.assertNotIn("preview_source", client.updated[0])
+        finally:
+            window.close()
+
     def test_cu5_action_routes_the_dedicated_automatic_mode(self) -> None:
         window = self._window()
         client = _FakeScreenshotClient()

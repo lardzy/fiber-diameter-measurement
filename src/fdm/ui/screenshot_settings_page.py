@@ -28,6 +28,7 @@ from fdm.screenshot_settings import (
     CollisionPolicy,
     HotkeyBinding,
     ImageFormat,
+    PREVIEW_SOURCES,
     ScreenshotSettings,
 )
 from fdm.services.screenshot_capture import CaptureMode
@@ -41,7 +42,7 @@ _HOTKEY_ROWS = (
     (CaptureMode.WINDOW, "窗口 / 子窗口"),
     (CaptureMode.FULL_SCREEN, "全部屏幕"),
     (CaptureMode.LAST_REGION, "上次区域"),
-    (CaptureMode.CU5, "CU 系列实时预览"),
+    (CaptureMode.CU5, "实时预览截图"),
 )
 
 _PRINT_SCREEN_CHOICES = (
@@ -71,6 +72,7 @@ class ScreenshotSettingsPage(QWidget):
     ) -> None:
         super().__init__(parent)
         self._initial_settings = (settings or ScreenshotSettings()).normalized()
+        self._saved_settings = self._initial_settings.to_dict()
         self._recording_modes: set[CaptureMode] = set()
         self._recording_emitted = False
 
@@ -172,7 +174,7 @@ class ScreenshotSettingsPage(QWidget):
         self.editor_checkbox.setChecked(self._initial_settings.show_editor)
         self.editor_checkbox.setToolTip(
             "适用于区域、智能窗口、窗口、活动窗口、显示器和全屏截图；"
-            "CU 系列实时预览与上次区域始终即时输出。"
+            "实时预览截图与上次区域始终直接输出。"
         )
         self.notification_checkbox = QCheckBox("显示完成通知", behavior_row)
         self.notification_checkbox.setChecked(self._initial_settings.notification)
@@ -185,7 +187,7 @@ class ScreenshotSettingsPage(QWidget):
         output_form.addRow("行为", behavior_row)
         editor_hint = QLabel(
             "标注关闭时，交互截图会按保存与复制设置立即输出；"
-            "“CU 系列实时预览”和“上次区域”不进入标注。",
+            "“实时预览截图”和“上次区域”会直接输出。",
             output_group,
         )
         editor_hint.setWordWrap(True)
@@ -204,7 +206,17 @@ class ScreenshotSettingsPage(QWidget):
         self.hotkey_edits: dict[CaptureMode, ScreenshotHotkeyEdit] = {}
         self.hotkey_status_labels: dict[CaptureMode, QLabel] = {}
         self.hotkey_special_buttons: dict[CaptureMode, QToolButton] = {}
+        self.preview_source_combo = NoWheelComboBox(hotkey_group)
+        for source, title in PREVIEW_SOURCES.items():
+            self.preview_source_combo.addItem(title, source.value)
+        self.preview_source_combo.setCurrentIndex(
+            self.preview_source_combo.findData(self._initial_settings.preview_source.value)
+        )
+        self.preview_source_combo.setAccessibleName("实时预览来源")
+        self.preview_source_combo.setToolTip("实时预览快捷键和菜单使用此来源，每次截取一张。")
         for mode, label in _HOTKEY_ROWS:
+            if mode is CaptureMode.CU5:
+                hotkey_form.addRow("实时预览来源", self.preview_source_combo)
             row = QWidget(hotkey_group)
             row_layout = QVBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
@@ -313,6 +325,10 @@ class ScreenshotSettingsPage(QWidget):
         cu5_layout.addWidget(candidate_row)
         cu5_layout.addWidget(self.cu5_candidate_hint)
         layout.addWidget(cu5_group)
+        self.preview_source_combo.currentIndexChanged.connect(
+            lambda: cu5_group.setVisible(self.preview_source_combo.currentData() == CaptureMode.CU5.value)
+        )
+        cu5_group.setVisible(self._initial_settings.preview_source is CaptureMode.CU5)
         layout.addStretch(1)
 
         self.image_format_combo.currentIndexChanged.connect(self._sync_quality_state)
@@ -355,6 +371,7 @@ class ScreenshotSettingsPage(QWidget):
             show_editor=self.editor_checkbox.isChecked(),
             notification=self.notification_checkbox.isChecked(),
             hotkeys=hotkeys,
+            preview_source=CaptureMode.parse(self.preview_source_combo.currentData()),
             # Retain the compatibility field without exposing a switch that
             # currently has no runtime behavior.  Diagnostics remain an
             # explicit button action.
@@ -367,6 +384,16 @@ class ScreenshotSettingsPage(QWidget):
         updated.jpeg_quality = self._quality_values[ImageFormat.JPEG]
         updated.webp_quality = self._quality_values[ImageFormat.WEBP]
         return updated.normalized()
+
+    def preference_changes(self, settings: ScreenshotSettings) -> dict[str, object]:
+        values = settings.to_dict()
+        return {key: value for key, value in values.items()
+                if key not in ("schema_version", "last_region", "annotation_styles", "cu5_selector")
+                and self._saved_settings.get(key) != value}
+
+    def acknowledge_preferences(self, source: CaptureMode) -> None:
+        self.preview_source_combo.setCurrentIndex(self.preview_source_combo.findData(source.value))
+        self._saved_settings = self.settings().to_dict()
 
     def set_agent_status(self, running: bool, detail: str = "") -> None:
         state = "正在运行" if running else "未运行"
@@ -474,6 +501,7 @@ class ScreenshotSettingsPage(QWidget):
     def restore_defaults(self) -> None:
         defaults = ScreenshotSettings().normalized()
         self._initial_settings = defaults
+        self.preview_source_combo.setCurrentIndex(self.preview_source_combo.findData(defaults.preview_source.value))
         self.resident_checkbox.setChecked(defaults.enabled)
         self.autostart_checkbox.setChecked(defaults.autostart)
         self.output_directory_edit.setText(defaults.output_directory)

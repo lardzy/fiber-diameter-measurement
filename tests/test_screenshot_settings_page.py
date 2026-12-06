@@ -52,6 +52,30 @@ class ScreenshotSettingsPageTests(unittest.TestCase):
                 QCoreApplication.sendPostedEvents(page, QEvent.Type.DeferredDelete)
         self._pages_before.clear()
 
+    def test_preview_source_uses_the_existing_binding_and_resets_independently(self) -> None:
+        page = ScreenshotSettingsPage(ScreenshotSettings(preview_source=CaptureMode.FDM_PREVIEW))
+        self.assertEqual(page.preview_source_combo.currentText(), "本软件 · 采集与试验")
+        self.assertNotIn("preview_source", page.preference_changes(page.settings()))
+        self.assertTrue(page.cu5_diagnostic_button.parentWidget().isHidden())
+        self.assertNotIn(CaptureMode.FDM_PREVIEW, page.hotkey_edits)
+        page.restore_defaults()
+        self.assertEqual(page.preference_changes(page.settings())["preview_source"], "cu5")
+        self.assertIs(page.settings().preview_source, CaptureMode.CU5)
+        self.assertFalse(page.cu5_diagnostic_button.parentWidget().isHidden())
+        page.acknowledge_preferences(CaptureMode.CU5)
+        self.assertNotIn("preview_source", page.preference_changes(page.settings()))
+
+    def test_source_only_edit_preserves_concurrent_output_changes(self) -> None:
+        page = ScreenshotSettingsPage(ScreenshotSettings())
+        page.preview_source_combo.setCurrentIndex(1)
+        changes = page.preference_changes(page.settings())
+        self.assertEqual(changes, {"preview_source": "fdm-preview"})
+        current = ScreenshotSettings(image_format=ImageFormat.WEBP, webp_quality=75).to_dict()
+        saved = ScreenshotSettings.from_dict({**current, **changes})
+        self.assertIs(saved.preview_source, CaptureMode.FDM_PREVIEW)
+        self.assertIs(saved.image_format, ImageFormat.WEBP)
+        self.assertEqual(saved.webp_quality, 75)
+
     def test_roundtrips_independent_companion_preferences(self) -> None:
         page = ScreenshotSettingsPage(
             ScreenshotSettings(

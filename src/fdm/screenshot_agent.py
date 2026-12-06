@@ -13,7 +13,7 @@ from uuid import uuid4
 from typing import Callable, Mapping, Sequence
 
 from PySide6.QtCore import QByteArray, QObject, QLockFile, QStandardPaths, QThread, QTimer, Qt, Signal
-from PySide6.QtGui import QAction, QCursor, QImage
+from PySide6.QtGui import QAction, QActionGroup, QCursor, QImage
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication,
@@ -44,11 +44,13 @@ from fdm.services.screenshot_capture import (
     CapturedFrame,
     CaptureMode,
     CaptureRequest,
+    PREVIEW_CAPTURE_MODES,
     ScreenInfo,
     should_open_annotation,
 )
 from fdm.screenshot_settings import (
     AfterCaptureTask,
+    PREVIEW_SOURCES,
     ScreenshotSettings,
     ScreenshotSettingsIO,
     UnsupportedScreenshotSettingsVersion,
@@ -998,6 +1000,7 @@ class ScreenshotAgent(QObject):
         self._update_cu5_locator_selector()
         self._settings_load_error = ""
         self._settings_read_only = False
+        self._sync_preview_menu()
         self._default_delay_ms = settings.delay_ms
         self._coordinator.set_last_region(settings.last_region)
         self._integration_errors = [
@@ -1198,7 +1201,8 @@ class ScreenshotAgent(QObject):
             if row is not None:
                 row["last_received_at"] = datetime.now().isoformat(timespec="milliseconds")
             try:
-                self._enqueue_capture(self._request(mode), source="hotkey")
+                source_mode = self._settings.preview_source if mode is CaptureMode.CU5 else mode
+                self._enqueue_capture(self._request(source_mode), source="hotkey")
             except AgentCommandError as exc:
                 self._capture_failed(str(exc))
 
@@ -1259,7 +1263,7 @@ class ScreenshotAgent(QObject):
     def _enqueue_capture(self, request: CaptureRequest, *, source: str, trigger_id: str | None = None) -> dict[str, object]:
         if self._shutting_down:
             raise AgentCommandError("截图工具正在退出，未接受新的截图。")
-        if source == "hotkey":
+        if source == "hotkey" and request.mode not in PREVIEW_CAPTURE_MODES:
             for queued in self._ipc_capture_queue:
                 if queued.mode is request.mode and queued.metadata.get("_trigger_source") == source:
                     return {"accepted": True, "coalesced": True, "trigger_id": queued.metadata["_trigger_id"], "mode": request.mode.value, "queued": len(self._ipc_capture_queue)}
@@ -1271,8 +1275,7 @@ class ScreenshotAgent(QObject):
         # monotonic clock only resolves roughly 15.6 ms intervals.
         self._capture_history.append({"trigger_id": trigger_id, "source": source, "mode": request.mode.value, "stage": "received", "received_counter": time.perf_counter(), "received_at": datetime.now().isoformat(timespec="milliseconds")})
         self._ipc_capture_queue.append(request)
-        if not self._ipc_capture_timer.isActive():
-            self._ipc_capture_timer.start()
+        self._schedule_queued_capture()
         return {"accepted": True, "trigger_id": trigger_id, "mode": request.mode.value, "queued": len(self._ipc_capture_queue)}
 
     def _enqueue_ipc_capture(self, request: CaptureRequest) -> None:
@@ -1290,7 +1293,15 @@ class ScreenshotAgent(QObject):
             self._coordinator.cancel(emit_signal=False)
             self._active_capture_request = None
             self._capture_failed(message)
-        if self._ipc_capture_queue:
+        self._schedule_queued_capture()
+
+    def _schedule_queued_capture(self) -> None:
+        # Preview captures can be delayed or awaiting a frame from the host.
+        # Keep each accepted key press in order through that asynchronous step.
+        active = self._active_capture_request
+        if (not self._shutting_down and self._ipc_capture_queue and
+                (active is None or active.mode not in PREVIEW_CAPTURE_MODES) and
+                not self._ipc_capture_timer.isActive()):
             self._ipc_capture_timer.start()
 
     def _queue_ui_capture(self, request: CaptureRequest) -> None:
@@ -1464,7 +1475,7 @@ class ScreenshotAgent(QObject):
         try:
             dialog._hotkey_status_controller.finish_recording()
             settings = page.settings()
-            result = self.reload_settings({"settings": settings.to_dict()})
+            result = self.reload_settings({"settings": page.preference_changes(settings)})
         except Exception as exc:  # noqa: BLE001 - visible settings save boundary
             self.tray.showMessage(
                 "设置保存失败",
@@ -1496,7 +1507,6 @@ class ScreenshotAgent(QObject):
             ("当前显示器", CaptureMode.DISPLAY),
             ("全屏", CaptureMode.FULL_SCREEN),
             ("上次区域", CaptureMode.LAST_REGION),
-            ("CU 系列实时预览", CaptureMode.CU5),
         )
         for label, mode in modes:
             action = QAction(label, menu)
@@ -1504,6 +1514,19 @@ class ScreenshotAgent(QObject):
                 lambda _checked=False, item=mode: self._begin_tray_capture(item)
             )
             menu.addAction(action)
+        self._preview_action = menu.addAction(self._settings.preview_capture_label)
+        self._preview_action.triggered.connect(lambda: self._begin_tray_capture(self._settings.preview_source))
+        source_menu = menu.addMenu("实时预览来源")
+        group = QActionGroup(source_menu)
+        self._preview_sources = {}
+        for mode, title in PREVIEW_SOURCES.items():
+            action = source_menu.addAction(title)
+            action.setCheckable(True)
+            group.addAction(action)
+            self._preview_sources[mode] = action
+            action.triggered.connect(lambda _checked, source=mode: self._set_preview_source(source))
+        self._sync_preview_menu()
+        menu.aboutToShow.connect(self._refresh_preview_menu)
         delay_menu = menu.addMenu("延时截图")
         for seconds in (3, 5, 10):
             action = QAction(f"{seconds} 秒后区域截图", delay_menu)
@@ -1524,6 +1547,26 @@ class ScreenshotAgent(QObject):
         quit_action.triggered.connect(self.request_shutdown)
         menu.addAction(quit_action)
         return menu
+
+    def _set_preview_source(self, source: CaptureMode) -> None:
+        if source is self._settings.preview_source:
+            return
+        try:
+            self.reload_settings({"preview_source": source.value})
+        except AgentCommandError as exc:
+            self._sync_preview_menu()
+            self.tray.showMessage("切换实时预览来源失败", str(exc), QSystemTrayIcon.MessageIcon.Warning)
+
+    def _sync_preview_menu(self) -> None:
+        self._preview_sources[self._settings.preview_source].setChecked(True)
+        self._preview_action.setText(self._settings.preview_capture_label)
+
+    def _refresh_preview_menu(self) -> None:
+        try:
+            self._settings.preview_source = ScreenshotSettingsIO.load(self._settings_path).preview_source
+        except (OSError, ValueError):
+            return
+        self._sync_preview_menu()
 
     def _begin_tray_capture(self, mode: CaptureMode) -> None:
         request = self._request(mode)
@@ -1595,6 +1638,7 @@ class ScreenshotAgent(QObject):
         if self._shutting_down:
             return
         self._active_capture_request = None
+        self._schedule_queued_capture()
         self._trace_capture(CaptureRequest(frame.mode, metadata=frame.metadata), "image_ready")
         if frame.mode is CaptureMode.CU5:
             self._remember_cu5_match(
@@ -2103,12 +2147,14 @@ class ScreenshotAgent(QObject):
         if self._active_capture_request is not None:
             self._trace_capture(self._active_capture_request, "capture_failed", error=str(message))
             self._active_capture_request = None
+        self._schedule_queued_capture()
         self._capture_failed(message)
 
     def _capture_cancelled(self) -> None:
         if self._active_capture_request is not None:
             self._trace_capture(self._active_capture_request, "cancelled")
             self._active_capture_request = None
+        self._schedule_queued_capture()
 
     def _capture_failed(self, message: str) -> None:
         self.tray.showMessage("截图失败", str(message), QSystemTrayIcon.MessageIcon.Warning)

@@ -15,11 +15,15 @@ from fdm.atomic_io import atomic_write_json
 from fdm.services.screenshot_capture import CaptureMode, CaptureRect
 
 
-SCREENSHOT_SETTINGS_SCHEMA_VERSION = 2
+SCREENSHOT_SETTINGS_SCHEMA_VERSION = 3
 ANNOTATION_STYLE_SCHEMA_VERSION = 1
 SCREENSHOT_SETTINGS_FILE_NAME = "screenshot-settings.json"
 SCREENSHOT_SETTINGS_LOCK_TIMEOUT_MS = 5_000
 DEFAULT_FILENAME_TEMPLATE = "Screenshot_{date}_{time}"
+PREVIEW_SOURCES = {
+    CaptureMode.CU5: "CU 系列软件",
+    CaptureMode.FDM_PREVIEW: "本软件 · 采集与试验",
+}
 _ALLOWED_FILENAME_FIELDS = frozenset({"date", "time", "datetime", "mode", "counter"})
 _MISSING = object()
 
@@ -285,10 +289,15 @@ class ScreenshotSettings:
     cu5_diagnostics_enabled: bool = False
     last_region: CaptureRect | None = None
     annotation_styles: dict[str, object] = field(default_factory=default_annotation_styles)
+    preview_source: CaptureMode = CaptureMode.CU5
 
     @property
     def schema_version(self) -> int:
         return SCREENSHOT_SETTINGS_SCHEMA_VERSION
+
+    @property
+    def preview_capture_label(self) -> str:
+        return "截取实时预览（本软件）" if self.preview_source is CaptureMode.FDM_PREVIEW else "截取实时预览（CU 系列）"
 
     @property
     def background_resident(self) -> bool:
@@ -342,6 +351,7 @@ class ScreenshotSettings:
             cu5_diagnostics_enabled=_normalize_bool(self.cu5_diagnostics_enabled, False),
             last_region=last_region,
             annotation_styles=annotation_styles,
+            preview_source=_normalize_preview_source(self.preview_source),
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -379,6 +389,7 @@ class ScreenshotSettings:
             "cu5_diagnostics_enabled": settings.cu5_diagnostics_enabled,
             "last_region": last_region,
             "annotation_styles": settings.annotation_styles,
+            "preview_source": settings.preview_source.value,
         }
 
     @classmethod
@@ -440,6 +451,7 @@ class ScreenshotSettings:
             annotation_styles=_normalize_annotation_styles(
                 payload.get("annotation_styles")
             ),
+            preview_source=_normalize_preview_source(payload.get("preview_source")),
         ).normalized()
 
 
@@ -585,6 +597,14 @@ def _normalize_filename_template(value: object) -> str:
     except ValueError:
         return DEFAULT_FILENAME_TEMPLATE
     return template
+
+
+def _normalize_preview_source(value: object) -> CaptureMode:
+    try:
+        mode = CaptureMode.parse(value)
+    except ValueError:
+        return CaptureMode.CU5
+    return mode if mode in PREVIEW_SOURCES else CaptureMode.CU5
 
 
 def _normalize_hotkeys(value: object) -> dict[CaptureMode, HotkeyBinding]:

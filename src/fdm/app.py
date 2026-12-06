@@ -209,6 +209,14 @@ def main(argv: list[str] | None = None) -> int:
         apply_application_theme(app, AppSettingsIO.load().theme_mode)
         app.setWindowIcon(application_icon())
         window = MainWindow()
+        from fdm.services.workbench_preview_capture import WorkbenchPreviewServer
+        from fdm.ui.workbench_preview import capture_workbench_preview
+
+        preview_server = WorkbenchPreviewServer(lambda: capture_workbench_preview(window), app)
+        if preview_server.start():
+            app.aboutToQuit.connect(preview_server.close)
+        else:
+            _write_startup_log("本软件截图接口未启动", preview_server.server.errorString())
         if instance_coordinator is not None:
             instance_coordinator.requestReceived.disconnect(buffer_instance_request)
             instance_coordinator.requestReceived.connect(window.enqueue_application_open_request)
