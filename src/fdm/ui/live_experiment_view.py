@@ -202,6 +202,32 @@ def apply_trial_theme(view):
         style_sample_change_button(view.finish_trial_button, palette)
 
 
+def _add_count_palette_menu(parent_menu, workspace):
+    menu = parent_menu.addMenu("补计浮窗")
+    mode_actions = {}
+
+    def sync_mode(mode):
+        for value, action in mode_actions.items():
+            action.setChecked(value == mode)
+        close_all.setEnabled(mode != "off")
+
+    def show_mode(mode):
+        workspace.set_count_palette_mode(mode)
+        # Re-selecting a mode can reopen individual windows or fall back at the limit.
+        sync_mode(workspace.count_palette_mode)
+
+    for mode, label in (("current", "显示当前类别"), ("all", "显示所有类别")):
+        action = menu.addAction(label)
+        action.setCheckable(True)
+        action.triggered.connect(lambda checked=False, value=mode: show_mode(value))
+        mode_actions[mode] = action
+    menu.addSeparator()
+    close_all = menu.addAction("收起全部", lambda: show_mode("off"))
+    workspace.countPaletteModeChanged.connect(sync_mode)
+    sync_mode(workspace.count_palette_mode)
+    return menu
+
+
 def build_trial_view(v):
     """Keep measurement tools compact and give categories their own viewport."""
     from fdm.ui.live_experiment_workspace import ExperimentRecordsModel, CandidatesModel, CandidateMaterialDelegate
@@ -431,6 +457,7 @@ def build_trial_view(v):
     trial_tools = QMenu(v.trial_tools_button)
     v.statistics_button = trial_tools.addAction(themed_icon("statistics"), "含量计算设置")
     v.statistics_button.triggered.connect(lambda: v._guard(v._statistics_settings))
+    v.count_palette_menu = _add_count_palette_menu(trial_tools, v)
     v.advanced_toggle = trial_tools.addAction(themed_icon("settings"), "高级选项")
     trial_tools.addAction("使用主窗口当前图片", lambda: v._guard(v._load_static))
     trial_tools.addAction("放弃所选失败证据", lambda: v._guard(v._discard_failed_evidence))
@@ -477,12 +504,6 @@ def build_trial_view(v):
     modes.addWidget(v.classification_mode, 1)
     modes.addWidget(v.keyboard_mode, 2)
     button("类别", v._materials, modes, "settings").setAccessibleName("选择本次纤维")
-    v.count_palette_button = QPushButton("补计浮窗", v.category_actions)
-    v.count_palette_button.setCheckable(True)
-    v.count_palette_button.setToolTip("显示或关闭当前测量类别的大按钮补计浮窗")
-    v.count_palette_button.toggled.connect(v.set_count_palette_enabled)
-    v.countPaletteEnabledChanged.connect(v.count_palette_button.setChecked)
-    modes.addWidget(v.count_palette_button)
     controls.addWidget(v.category_actions)
     v.after_select = QCheckBox("后选", v)
     v.after_select.setChecked(v.classification_mode.currentIndex() == 1)

@@ -329,10 +329,14 @@ class CandidateMaterialDelegate(QStyledItemDelegate):
         model.setData(index, editor.currentData(), Qt.ItemDataRole.EditRole)
 
 
+_MAX_CATEGORY_PALETTES = 5
+
+
 class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
     frameArrived = Signal()
     sourceFailed = Signal(object)
     countPaletteEnabledChanged = Signal(bool)
+    countPaletteModeChanged = Signal(str)
 
     def __init__(self, host, session, *, embedded=False, deferred=False):
         super().__init__(host)
@@ -352,9 +356,12 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         if self._trial_recovery is not None:
             self._trial_recovery.attach(session)
         self.count_palette = None
-        self.count_palette_enabled = False
+        self.count_palette_mode = "off"
+        self._category_palettes = {}
+        self._closed_palette_ids = set()
+        self._palette_context = None
         self._count_palette_active = not embedded
-        self._count_palette_state = None
+        self._palette_states = {}
         self._sample_removal_unsaved = False
         self.source = None
         self._source_retiring = False
@@ -719,8 +726,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             gallery.resume(self)
 
     def hideEvent(self, event):
-        if self.count_palette is not None:
-            self.count_palette.hide()
+        for panel in self.count_palette_windows():
+            panel.hide()
         self.controller.configure_automatic(active=False)
         optical_dialog = getattr(self, "optical_settings_dialog", None)
         if optical_dialog is not None:
@@ -1202,6 +1209,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             self.empty_categories.setVisible(empty)
             self.category_scroll.setVisible(not empty)
         self._sync_material_buttons()
+        if self.count_palette_mode == "all":
+            self._sync_count_palette_visibility()
         self._last_summary_revision = -1
 
     def _rebuild_material_panel(self):
@@ -1375,38 +1384,116 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
     def _count(self, delta):
         self._count_material(self.material.currentData(), delta)
 
+    @property
+    def count_palette_enabled(self):
+        return self.count_palette_mode != "off"
+
+    def count_palette_windows(self):
+        if self.count_palette_mode == "all":
+            return tuple(self._category_palettes.values())
+        if self.count_palette_mode == "current" and self.count_palette is not None:
+            return (self.count_palette,)
+        return ()
+
+    def _palette_materials(self):
+        owner = self.session.operators.get(self.session.active_operator_id)
+        return owner.materials.get(self.session.active_direction, ()) if owner is not None else ()
+
     def set_count_palette_enabled(self, enabled: bool):
-        enabled = bool(enabled and not self._closed and self.mode.currentIndex() == 0)
-        if self.count_palette_enabled != enabled:
-            self.count_palette_enabled = enabled
-            self.countPaletteEnabledChanged.emit(enabled)
+        if not enabled or not self.count_palette_enabled:
+            self.set_count_palette_mode("current" if enabled else "off")
+
+    def set_count_palette_mode(self, mode: str):
+        if mode not in ("off", "current", "all"):
+            raise ValueError(f"未知补计浮窗模式：{mode}")
+        requested = mode
+        if self._closed or self.mode.currentIndex() != 0:
+            mode = "off"
+        elif mode == "all":
+            count = len(self._palette_materials())
+            if count > _MAX_CATEGORY_PALETTES:
+                mode = "current"
+                self.statusBar().showMessage(
+                    f"当前方向有 {count} 个类别，最多可同时显示 {_MAX_CATEGORY_PALETTES} 个类别浮窗。"
+                    "已切换为当前类别。", 8000)
+        previous = self.count_palette_mode
+        self.count_palette_mode = mode
+        self._closed_palette_ids.clear()  # Explicitly choosing “all” also reopens dismissed windows.
+        if previous == "all" and mode != "all":
+            self._remove_category_palettes(tuple(self._category_palettes))
+        if mode != "current" and self.count_palette is not None:
+            self.count_palette.hide()
         self._sync_count_palette_visibility()
+        if (previous == "off") != (mode == "off"):
+            self.countPaletteEnabledChanged.emit(mode != "off")
+        if previous != mode or requested != mode:
+            self.countPaletteModeChanged.emit(mode)
 
     def set_count_palette_active(self, active: bool):
-        """Suspend on navigation without discarding this trial's open/closed choice."""
+        """Suspend on navigation without discarding this trial's mode or individual closures."""
         self._count_palette_active = active
         self._sync_count_palette_visibility()
 
+    def _remove_category_palettes(self, material_ids):
+        for material_id in material_ids:
+            panel = self._category_palettes.pop(material_id)
+            self._palette_states.pop(panel, None)
+            panel.shutdown()
+            panel.deleteLater()
+
+    def _create_count_palette(self, material_id=None):
+        from fdm.ui.trial_count_palette import TrialCountPalette
+        panel = TrialCountPalette(self, layout_key=material_id)
+        panel.deltaRequested.connect(lambda delta: self._adjust_palette_count(panel, material_id, delta))
+        panel.closedByUser.connect(lambda: self._count_palette_closed(panel, material_id))
+        for action in self.actions():
+            panel.addAction(action)
+        return panel
+
+    def _count_palette_closed(self, panel, material_id):
+        if material_id is None:
+            if self.count_palette_mode == "current" and panel is self.count_palette:
+                self.set_count_palette_mode("off")
+        elif self._category_palettes.get(material_id) is panel:
+            self._closed_palette_ids.add(material_id)
+            self._remove_category_palettes((material_id,))
+            if not self._category_palettes:
+                self.set_count_palette_mode("off")
+
     def _sync_count_palette_visibility(self):
         if (not self.count_palette_enabled or not self._count_palette_active or not self.isVisible()
-                or self._closed or self.mode.currentIndex() != 0 or id(self.host.project) != self.project_identity):
-            if self.count_palette is not None:
-                self.count_palette.hide()
+                or not self._current_content_trial() or self.mode.currentIndex() != 0):
+            for panel in self.count_palette_windows():
+                panel.hide()
             return
-        if self.count_palette is None:
-            from fdm.ui.trial_count_palette import TrialCountPalette
-            self.count_palette = TrialCountPalette(self)
-            self.count_palette.deltaRequested.connect(self._adjust_palette_count)
-            self.count_palette.closedByUser.connect(lambda: self.set_count_palette_enabled(False))
-            # The tool has its own Qt shortcut context while it owns focus.
-            for action in self.actions():
-                self.count_palette.addAction(action)
-            update_history = getattr(self.host, "_update_history_action_states", None)
-            if self.embedded and update_history is not None:
-                update_history()
+        if self.count_palette_mode == "current":
+            if self.count_palette is None:
+                self.count_palette = self._create_count_palette()
+        else:
+            materials = self._palette_materials()
+            if len(materials) > _MAX_CATEGORY_PALETTES:
+                self.set_count_palette_mode("all")  # Apply the limit after editing the category list too.
+                return
+            context = (self.session.active_operator_id, self.session.active_direction)
+            if self._palette_context != context:
+                self._remove_category_palettes(tuple(self._category_palettes))
+                self._closed_palette_ids.clear()
+                self._palette_context = context
+            ids = {material.id for material in materials}
+            self._closed_palette_ids.intersection_update(ids)
+            self._remove_category_palettes(self._category_palettes.keys() - ids)
+            for material in materials:
+                if material.id not in self._closed_palette_ids and material.id not in self._category_palettes:
+                    self._category_palettes[material.id] = self._create_count_palette(material.id)
         self._refresh_count_palette()
-        if not self.count_palette.isVisible():
-            self.count_palette.present(self.image_scroll.viewport())
+        panels = self.count_palette_windows()
+        occupied = [panel.frameGeometry() for panel in panels if panel.isVisible()]
+        pending = [panel for panel in panels if not panel.isVisible()]
+        for panel in sorted(pending, key=lambda window: not window.has_saved_position):
+            panel.present(self.image_scroll.viewport(), occupied=occupied)
+            occupied.append(panel.frameGeometry())
+        if self.embedded and panels:
+            self.host._update_history_action_states()
 
     def _palette_count_allowed(self):
         return (self._count_palette_active and self.isVisible() and self.isEnabled() and self._current_content_trial()
@@ -1425,28 +1512,52 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             row["subtract"].setEnabled(count > 0)
 
     def _refresh_count_palette(self):
-        if self.count_palette is None or not self.count_palette_enabled or not self._count_palette_active:
+        if not self.count_palette_enabled or not self._count_palette_active:
             return
-        material_id = self.material.currentData()
-        state = (self.material.currentText(),
-                 category_color(self.session, self.session.active_operator_id, self.session.active_direction, material_id),
-                 self._extra_count(material_id), bool(material_id) and self._palette_count_allowed())
-        if state != self._count_palette_state:
-            self._count_palette_state = state
-            name, color, count, enabled = state
-            self.count_palette.set_category(name, color, count, enabled=enabled)
+        owner, direction = self.session.active_operator_id, self.session.active_direction
+        allowed = self._palette_count_allowed()
+        if self.count_palette_mode == "all":
+            if self._palette_context != (owner, direction):
+                return
+            entries = self._category_palettes.items()
+        elif self.count_palette is not None:
+            entries = ((self.material.currentData(), self.count_palette),)
+        else:
+            return
+        for material_id, panel in entries:
+            index = self.material.findData(material_id) if material_id is not None else -1
+            label = self.material.itemText(index) if index >= 0 else ""
+            color = category_color(self.session, owner, direction, material_id)
+            count = self._extra_count(material_id)
+            binding = (owner, direction, material_id, self.controller.field_id)
+            enabled = bool(label) and allowed
+            state = (binding, label, color, count, enabled)
+            previous = self._palette_states.get(panel)
+            if previous != state:
+                if previous and previous[0] != binding:
+                    panel.cancel_press()
+                self._palette_states[panel] = state
+                panel.set_category(label, color, count, enabled=enabled)
 
-    def _adjust_palette_count(self, delta):
-        if not self.count_palette_enabled or not self.count_palette.isVisible() or not self._palette_count_allowed():
+    def _adjust_palette_count(self, panel, material_id, delta):
+        if not self._palette_count_allowed() or delta not in (-1, 1):
             return
-        material_id = self.material.currentData()
-        if not material_id or delta not in (-1, 1) or (delta == -1 and self._extra_count(material_id) == 0):
+        if material_id is None and self.count_palette_mode == "current" and panel is self.count_palette:
+            material_id = self.material.currentData()
+        elif self.count_palette_mode != "all" or self._category_palettes.get(material_id) is not panel:
+            return
+        binding = (self.session.active_operator_id, self.session.active_direction, material_id, self.controller.field_id)
+        state = self._palette_states.get(panel)
+        if (not panel.isVisible() or state is None or state[0] != binding
+                or not any(m.id == material_id for m in self._palette_materials())
+                or (delta < 0 and self._extra_count(material_id) <= 0)):
             return
         self._guard(lambda: self._count_material(material_id, delta))
 
     def _shutdown_count_palette(self):
-        self.set_count_palette_enabled(False)
+        self.set_count_palette_mode("off")
         if self.count_palette is not None:
+            self._palette_states.pop(self.count_palette, None)
             self.count_palette.shutdown()
             self.count_palette = None
 
@@ -1655,16 +1766,16 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         content = index == 0
         if hasattr(self, "category_area"):
             self.category_area.setVisible(content)
-        self._sync_count_palette_visibility()
         for widget in (self.direction, self.keyboard_mode, self.classification_mode, self.material_panel, self.summary, self.summary_scope,
                        self.weights_button, self.statistics_button, self.direction_row, self.category_actions,
-                       self.current_class_label):
+                       self.current_class_label, self.count_palette_menu.menuAction()):
             widget.setVisible(content)
         self.diameter_summary.setVisible(not content)
         self._update_operation_help()
         if persist:
             self._configure(workspace_options={**getattr(self.session, "workspace_options", {}),
                                               "mode": "content" if content else "diameter"})
+        self._sync_count_palette_visibility()
 
     def _update_operation_help(self):
         hand = "按住左键拖过纤维，松开完成测径。" if self.gesture.currentIndex() else "两次按下左键横跨纤维完成测径，移动和松开不提交。"
@@ -2442,7 +2553,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             return False
         sidebar = getattr(hub, "trial_sidebar", None)
         active = QApplication.activeWindow()
-        palette_active = active is not None and active is self.count_palette
+        palette_active = active is not None and active in self.count_palette_windows()
         owns_active = (active is self.window()
             or (palette_active and self.count_palette_enabled and self._count_palette_active)
             or (sidebar is not None and sidebar.workspace is self and sidebar.owns_window(active)))

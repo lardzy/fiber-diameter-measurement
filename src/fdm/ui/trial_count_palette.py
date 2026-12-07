@@ -1,6 +1,7 @@
 """A movable, session-owned tool window for supplemental fibre counts."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -13,6 +14,36 @@ from PySide6.QtWidgets import (
 )
 
 from fdm.atomic_io import atomic_write_json
+
+
+def _available_position(frame, area, occupied):
+    """Find the nearest on-screen position, leaving a gap from visible palettes."""
+    left, top = area.left(), area.top()
+    right = max(left, area.right() - frame.width() + 1)
+    bottom = max(top, area.bottom() - frame.height() + 1)
+    origin = QPoint(max(left, min(right, frame.left())), max(top, min(bottom, frame.top())))
+    neighbors = [rect.adjusted(-8, -8, 8, 8) for rect in occupied if area.intersects(rect)]
+    if not neighbors:
+        return origin
+
+    # Every free region has a boundary at a screen edge or a neighbor's edge.
+    # Include the preferred origin as well, so a free position stays unchanged.
+    xs = {left, right, origin.x()}
+    ys = {top, bottom, origin.y()}
+    for rect in neighbors:
+        xs.update((rect.left() - frame.width(), rect.right() + 1))
+        ys.update((rect.top() - frame.height(), rect.bottom() + 1))
+
+    def score(point):
+        candidate = QRect(point, frame.size())
+        overlap = 0
+        for rect in neighbors:
+            intersection = candidate.intersected(rect)
+            overlap += intersection.width() * intersection.height()
+        return overlap, (point - origin).manhattanLength(), point.y(), -point.x()
+
+    return min((QPoint(x, y) for x in xs if left <= x <= right
+                for y in ys if top <= y <= bottom), key=score)
 
 
 class _CategoryLabel(QLabel):
@@ -67,11 +98,35 @@ class _CategoryLabel(QLabel):
         painter.drawText(self.contentsRect(), self._wrap, self._display)
 
 
+class _CountButton(QPushButton):
+    """Ignore the rest of a mouse gesture if its target changes while held."""
+
+    def __init__(self, text, parent):
+        super().__init__(text, parent)
+        self._ignore_drag = False
+
+    def cancel_press(self):
+        self._ignore_drag = True
+        self.setDown(False)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._ignore_drag = False
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        # QAbstractButton otherwise arms itself again when dragged back inside.
+        if self._ignore_drag and event.buttons() & Qt.MouseButton.LeftButton:
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+
 class TrialCountPalette(QWidget):
     deltaRequested = Signal(int)
     closedByUser = Signal()
 
-    def __init__(self, parent, *, preferences_path=None):
+    def __init__(self, parent, *, preferences_path=None, layout_key: str | None = None):
         from fdm.settings import settings_file_path
 
         flags = (Qt.WindowType.Tool | Qt.WindowType.WindowTitleHint |
@@ -81,6 +136,12 @@ class TrialCountPalette(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.preferences_path = (Path(preferences_path) if preferences_path is not None
                                  else settings_file_path().with_name("content-trial-count-palette.json"))
+        if layout_key is not None:
+            # User-defined material IDs can contain path separators. Separate
+            # atomic files let simultaneous windows save without a shared writer.
+            directory = self.preferences_path.with_suffix(".categories")
+            filename = hashlib.sha256(layout_key.encode("utf-8")).hexdigest() + ".json"
+            self.preferences_path = directory / filename
         self.orientation, self._position = self._read_preferences()
         self._anchor = None
         self._placing = False
@@ -155,7 +216,7 @@ class TrialCountPalette(QWidget):
             self._watch_screen(screen)
 
     def _count_button(self, text, name, delta):
-        button = QPushButton(text, self)
+        button = _CountButton(text, self)
         button.setMinimumSize(72, 72)
         button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         button.setAutoRepeat(False)
@@ -164,6 +225,18 @@ class TrialCountPalette(QWidget):
         button.clicked.connect(lambda: self.deltaRequested.emit(delta))
         self._layout.addWidget(button)
         return button
+
+    @property
+    def has_saved_position(self):
+        return self._position is not None
+
+    def cancel_press(self):
+        self.add_button.cancel_press()
+        self.subtract_button.cancel_press()
+
+    def hideEvent(self, event):
+        self.cancel_press()
+        super().hideEvent(event)
 
     def set_category(self, name: str, color: str, count: int, *, enabled: bool = True):
         self.category_label.setText(name or "请先选择纤维类别")
@@ -222,18 +295,25 @@ class TrialCountPalette(QWidget):
         except OSError:
             logging.getLogger(__name__).warning("无法保存补计浮窗布局", exc_info=True)
 
-    def _place(self, origin):
+    def _place(self, origin, *, occupied=()):
         frame = QRect(origin, self.frameSize())
         screen = (QApplication.screenAt(origin) or QApplication.screenAt(frame.center())
                   or self._anchor.screen() or QApplication.primaryScreen())
         if screen is not None:
             area = screen.availableGeometry().adjusted(4, 4, -4, -4)
-            frame.moveLeft(max(area.left(), min(frame.left(), area.right() - frame.width() + 1)))
-            frame.moveTop(max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1)))
+            # Respect a saved manual arrangement, including deliberate overlap.
+            # A saved position on a disconnected monitor needs a new placement.
+            if self._position is not None and area.contains(frame):
+                occupied = ()
+            elif occupied is None:
+                occupied = (window.frameGeometry() for window in QApplication.topLevelWidgets()
+                            if isinstance(window, TrialCountPalette) and window is not self
+                            and window.parentWidget() is self.parentWidget() and window.isVisible())
+            frame.moveTopLeft(_available_position(frame, area, occupied))
         self.move(frame.topLeft())
         self._remember_position()
 
-    def present(self, anchor: QWidget):
+    def present(self, anchor: QWidget, *, occupied=()):
         if self._closed:
             return
         self._anchor = anchor
@@ -243,7 +323,7 @@ class TrialCountPalette(QWidget):
             origin = self._position
             if origin is None:
                 origin = anchor.mapToGlobal(QPoint(anchor.width() - self.frameSize().width() - 12, 12))
-            self._place(origin)
+            self._place(origin, occupied=occupied)
         finally:
             self._placing = False
 
@@ -256,7 +336,7 @@ class TrialCountPalette(QWidget):
 
     def _refit(self):
         if self.isVisible() and self._anchor is not None:
-            self._place(self.pos())
+            self._place(self.pos(), occupied=None)
 
     def _remember_position(self):
         pos = self.pos()

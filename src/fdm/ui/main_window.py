@@ -27364,8 +27364,7 @@ class MainWindow(QMainWindow):
         if trial is not None:
             hub = self._acquisition_workbench
             windows = [hub.records.dock, hub.trial_sidebar.dock]
-            if trial.count_palette is not None:
-                windows.append(trial.count_palette)
+            windows.extend(trial.count_palette_windows())
             for window in windows:
                 for action in (self.undo_action, self.redo_action):
                     if action not in window.actions():

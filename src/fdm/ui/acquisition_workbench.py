@@ -108,9 +108,8 @@ class AcquisitionWorkbench(QWidget):
         self.trial_sidebar.visibilityChanged.connect(self._trial_panel_visibility)
         menu = QMenu(self.trial_panel_button)
         self._count_palette_page = None
-        self.count_palette_action = menu.addAction("补计浮窗")
-        self.count_palette_action.setCheckable(True)
-        self.count_palette_action.setEnabled(False)
+        self.count_palette_menu = menu.addMenu("补计浮窗")
+        self.count_palette_menu.setEnabled(False)
         menu.addSeparator()
         for label, position in (("停靠左侧", "left"), ("停靠右侧", "right"),
                                 ("停靠底部", "bottom"), ("浮动窗口", "floating")):
@@ -179,17 +178,15 @@ class AcquisitionWorkbench(QWidget):
         current = page if content else None
         previous = self._count_palette_page
         if previous is not current:
+            for action in self.count_palette_menu.actions():
+                self.count_palette_menu.removeAction(action)
             if previous is not None and isValid(previous):
-                self.count_palette_action.triggered.disconnect(previous.set_count_palette_enabled)
-                previous.countPaletteEnabledChanged.disconnect(self.count_palette_action.setChecked)
                 previous.set_count_palette_active(False)
             self._count_palette_page = current
             if current is not None:
-                self.count_palette_action.triggered.connect(current.set_count_palette_enabled)
-                current.countPaletteEnabledChanged.connect(self.count_palette_action.setChecked)
+                self.count_palette_menu.addActions(current.count_palette_menu.actions())
                 current.set_count_palette_active(True)
-        self.count_palette_action.setEnabled(content)
-        self.count_palette_action.setChecked(content and page.count_palette_enabled)
+        self.count_palette_menu.setEnabled(content)
         self.trial_panel_button.setVisible(content)
         if content:
             self.trial_sidebar.bind(page)
