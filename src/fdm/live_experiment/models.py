@@ -249,6 +249,25 @@ class MeasurementRecord:
     provenance: dict[str, Any] = field(default_factory=dict)
     created_at: str = field(default_factory=_now)
 
+    @property
+    def manually_revised(self) -> bool:
+        """Also recognize legacy manual edits, including a change back to the starting value."""
+        flag = self.provenance.get("manual_diameter_revision")
+        if isinstance(flag, bool):
+            return flag
+        original = self.provenance.get("original_diameter_um")
+        if type(original) in (int, float) and original != self.diameter_um:
+            return True
+        history = self.provenance.get("range_revisions")
+        if isinstance(history, list):
+            for revision in history:
+                if isinstance(revision, dict) and isinstance(revision.get("measurement_range"), dict):
+                    before = revision.get("previous_diameter_um")
+                    after = revision["measurement_range"].get("diameter_um")
+                    if type(before) in (int, float) and type(after) in (int, float) and before != after:
+                        return True
+        return False
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -774,9 +793,39 @@ class ExperimentSession:
         new = replace(old, diameter_um=value, material_id=selected,
                       evidence=deepcopy(evidence) if evidence is not None else old.evidence,
                       provenance=deepcopy(provenance) if provenance is not None else old.provenance)
+        if value != old.diameter_um:
+            # A subsequent ruler conversion must scale the newly edited value.
+            # Keep prior conversion history and the ruler effective at this edit.
+            edited_source = dict(new.provenance, manual_diameter_revision=True)
+            edited_source.pop("calibration_anchor", None)
+            new = replace(new, provenance=edited_source)
         self._preflight_measurements([new], replacing=old)
         self._commit(_Change("measurements", old.id, old, new))
         return new
+
+    def _replace_diameters(self, batch_id: str, replacements) -> None:
+        """Apply one reversible correction after proving the accumulator updates are safe."""
+        # Apply decreases first so that a valid final total never overflows due
+        # to a temporary excess. Undo traverses these changes in reverse order.
+        replacements.sort(key=lambda pair: pair[1].diameter_um > pair[0].diameter_um)
+        simulations = {}
+        changes = []
+        for old, new in replacements:
+            key = old.operator_id, old.direction, old.material_id
+            if old.diameter_um != new.diameter_um:
+                if key not in simulations:
+                    simulations[key] = deepcopy(self._aggregates[key])
+                aggregate = simulations[key]
+                try:
+                    aggregate.measure(old.diameter_um, self.group_width, -1)
+                    aggregate.measure(new.diameter_um, self.group_width, 1)
+                except OverflowError as error:
+                    raise ValueError("换算后的直径累计超出可计算范围。") from error
+                if not all(math.isfinite(n) for n in (aggregate.raw.square_sum, aggregate.raw.m2,
+                           aggregate.grouped.square_sum, aggregate.grouped.m2)):
+                    raise ValueError("换算后的直径累计超出可计算范围。")
+            changes.append(_Change("measurements", old.id, old, new))
+        self._commit(_Change("batch", batch_id, None, tuple(changes)))
 
     def delete_measurement(self, record_id: str) -> None:
         self._commit(_Change("measurements", record_id, self.measurements[record_id], None))
@@ -817,10 +866,14 @@ class ExperimentSession:
             else:
                 self.batches[key] = deepcopy(new)
         elif name in ("measurements", "count_adjustments"):
-            if old is not None:
-                self._record_delta(old, -1)
-            if new is not None:
-                self._record_delta(new, 1)
+            same_diameter = (name == "measurements" and old is not None and new is not None
+                             and (old.diameter_um, old.material_id, old.operator_id, old.direction) ==
+                                 (new.diameter_um, new.material_id, new.operator_id, new.direction))
+            if not same_diameter:
+                if old is not None:
+                    self._record_delta(old, -1)
+                if new is not None:
+                    self._record_delta(new, 1)
             collection = getattr(self, name)
             if new is None:
                 collection.pop(key, None)

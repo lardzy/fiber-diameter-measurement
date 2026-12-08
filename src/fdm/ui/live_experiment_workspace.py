@@ -1040,16 +1040,66 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         value = self.ruler_choice.itemData(index)
         if value is None:
             return
+        self._apply_measurement_ruler(value)
+
+    def _apply_measurement_ruler(self, value):
         revision = self.controller.calibration.revision + 1 if self.controller.calibration else 1
         value = replace(value, revision=revision)
         self._pending_calibration = value
         self.controller.set_calibration(value)
-        self._remember_ruler(value)
+        save_warning = self._remember_ruler(value)
         self._refresh_measurement_readiness()
         self.canvas._update_pixel_extent()
         self.canvas.update()
         if self.canvas.frame:
             self.display_binding.set_source(self.canvas.frame.source_id, self.canvas.frame.size)
+        return save_warning
+
+    def _recalibrate_history(self):
+        from fdm.live_experiment.recalibration import Ruler
+        from fdm.ui.trial_recalibration_dialog import TrialRecalibrationDialog
+
+        if (not self._current_content_trial() or self.host.project.is_read_only_compatible
+                or not self.session.measurements):
+            return
+        self._refresh_ruler_choices()
+        rulers = []
+        for index in range(1, self.ruler_choice.count()):
+            value = self.ruler_choice.itemData(index)
+            rulers.append(Ruler(value.x_um, value.y_um, value.source))
+        value = self.controller.calibration or self._pending_calibration
+        current = Ruler(value.x_um, value.y_um, value.source) if value else None
+        dialog = TrialRecalibrationDialog(self.session, rulers, current, self,
+                                          apply_changes=self._apply_history_recalibration)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
+    def _apply_history_recalibration(self, rows, target, *, supplied_rulers, keep_outside, use_for_future):
+        from fdm.live_experiment.recalibration import commit_recalibration
+
+        if not self._current_content_trial() or self.host.project.is_read_only_compatible:
+            raise ValueError("当前样品已切换或只读，请重新打开换算预览。")
+        current = self.controller.calibration or self._pending_calibration
+        new_ruler = None
+        if use_for_future:
+            new_ruler = CalibrationSnapshot(target.x_um, target.y_um, source=target.source,
+                                            revision=current.revision if current else 0)
+        count = commit_recalibration(self.session, rows, target, supplied_rulers=supplied_rulers,
+                                     keep_outside=keep_outside)
+        save_warning = None
+        if new_ruler is not None and new_ruler != current:
+            save_warning = self._apply_measurement_ruler(new_ruler)
+            self._refresh_ruler_choices()
+        if count:
+            self._rebuild_records()
+            self._refresh_summary()
+        message = f"已完成标尺换算，本次更新 {count} 条实测记录。"
+        if save_warning:
+            message += save_warning
+        self.statusBar().showMessage(message, 8000)
+        return count
 
     def _remember_ruler(self, value):
         frame = self.controller.latest_frame
@@ -1062,7 +1112,9 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             try:
                 save_ruler(key, value)
             except (OSError, ValueError, TypeError) as exc:
-                self.statusBar().showMessage(f"本次标尺已应用，但未能保存到下次使用：{exc}")
+                message = f"本次标尺已应用，但未能保存到下次使用：{exc}"
+                self.statusBar().showMessage(message)
+                return message
 
     def _restore_calibration(self, frame):
         if not frame.live:
@@ -1771,7 +1823,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             self.category_area.setVisible(content)
         for widget in (self.direction, self.keyboard_mode, self.classification_mode, self.material_panel, self.summary, self.summary_scope,
                        self.weights_button, self.statistics_button, self.direction_row, self.category_actions,
-                       self.current_class_label, self.count_palette_menu.menuAction()):
+                       self.current_class_label, self.count_palette_menu.menuAction(), self.recalibrate_history_action):
             widget.setVisible(content)
         self.diameter_summary.setVisible(not content)
         self._update_operation_help()
@@ -1886,6 +1938,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         self.canvas.update()
 
     def _refresh_persistence_state(self):
+        self.recalibrate_history_action.setEnabled(
+            bool(self.session.measurements) and not self.host.project.is_read_only_compatible)
         registered = any(session is self.session for session in self.host.project.live_experiments)
         removed = self._sample_removal_unsaved
         if removed and not self.host._project_dirty():

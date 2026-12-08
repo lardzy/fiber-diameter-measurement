@@ -407,6 +407,8 @@ def build_trial_view(v):
     for title, callback in (("导入 CU 标尺", v._import_ruler), ("新增标尺", v._calibrate)):
         action = ruler_menu.addAction(title)
         action.triggered.connect(lambda checked=False, fn=callback: v._guard(fn))
+    v.recalibrate_history_action = ruler_menu.addAction("更正标尺并换算已测直径…")
+    v.recalibrate_history_action.triggered.connect(lambda: v._guard(v._recalibrate_history))
     ruler_manage = QPushButton("管理", side)
     ruler_manage.setMenu(ruler_menu)
     ruler_manage.setIcon(themed_icon("calibration"))

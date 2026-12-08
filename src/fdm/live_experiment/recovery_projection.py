@@ -2,9 +2,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 import math
+import re
 
 from .models import CountAdjustment, MeasurementRecord
+
+
+# Optical magnification / numerical aperture is also commonly written with a slash.
+_OBJECTIVE_LABEL = re.compile(r"[0-9]+(?:\.[0-9]+)?[xX×] */ *[0-9]+(?:\.[0-9]+)?")
 
 
 def _numbers(source, keys):
@@ -16,7 +22,7 @@ def _calibration(source):
         return {}
     value = _numbers(source, ("x_um", "y_um", "revision"))
     name = source.get("source")
-    if isinstance(name, str) and "/" not in name and "\\" not in name and ":" not in name:
+    if isinstance(name, str) and (not any(c in name for c in "/\\:") or _OBJECTIVE_LABEL.fullmatch(name)):
         value["source"] = name
     return value
 
@@ -27,6 +33,49 @@ def _field(source):
     if "calibration" in source:
         value["calibration"] = _calibration(source["calibration"])
     return value
+
+
+def _ruler_corrections(record):
+    # Calibration edits survive a numeric recovery. Don't serialize arbitrary
+    # nested provenance: it may include image paths or device diagnostics.
+    source = record.provenance
+    result = {}
+    revised = record.manually_revised
+    if revised or source.get("manual_diameter_revision") is False:
+        result["manual_diameter_revision"] = revised
+    if "effective_calibration" in source:
+        result["effective_calibration"] = _calibration(source["effective_calibration"])
+    anchor = source.get("calibration_anchor")
+    if isinstance(anchor, dict):
+        result["calibration_anchor"] = dict(_numbers(anchor, ("diameter_um",)),
+                                            ruler=_calibration(anchor.get("ruler")))
+    history = []
+    revisions = source.get("calibration_revisions")
+    for item in revisions if isinstance(revisions, list) else ():
+        if not isinstance(item, dict):
+            continue
+        edit = _numbers(item, ("before_um", "after_um", "lower_limit_um", "upper_limit_um"))
+        for key in ("lower_limit_um", "upper_limit_um"):
+            if item.get(key) is None:
+                edit[key] = None
+        for key in ("old_ruler", "new_ruler"):
+            edit[key] = _calibration(item.get(key))
+        if item.get("ruler_origin") in ("effective", "record", "field", "supplied"):
+            edit["ruler_origin"] = item["ruler_origin"]
+        if type(item.get("kept_outside")) is bool:
+            edit["kept_outside"] = item["kept_outside"]
+        batch_id = item.get("batch_id")
+        if isinstance(batch_id, str) and batch_id.isalnum():
+            edit["batch_id"] = batch_id
+        try:
+            # Re-encode the parsed date so no arbitrary input text is retained.
+            edit["changed_at"] = datetime.fromisoformat(item["changed_at"]).isoformat()
+        except (TypeError, ValueError, KeyError):
+            pass
+        history.append(edit)
+    if history:
+        result["calibration_revisions"] = history
+    return result
 
 
 def _material(material):
@@ -64,6 +113,7 @@ def project_row(kind, value):
             provenance["batch_id"] = batch_id
         if "calibration" in value.provenance:
             provenance["calibration"] = _calibration(value.provenance["calibration"])
+        provenance.update(_ruler_corrections(value))
         return dict(id=value.id, operator_id=value.operator_id, material_id=value.material_id,
                     direction=value.direction, diameter_um=value.diameter_um, field_id=value.field_id,
                     endpoints=value.endpoints, measurement_method=value.measurement_method, created_at=value.created_at,
