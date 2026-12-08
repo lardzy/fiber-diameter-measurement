@@ -1529,7 +1529,9 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             label = self.material.itemText(index) if index >= 0 else ""
             color = category_color(self.session, owner, direction, material_id)
             count = self._extra_count(material_id)
-            binding = (owner, direction, material_id, self.controller.field_id)
+            # A moving stage may start several fields during one button press.
+            # The ledger records the active field when the click completes.
+            binding = (owner, direction, material_id, self.controller.last_non_motion_field_epoch)
             enabled = bool(label) and allowed
             state = (binding, label, color, count, enabled)
             previous = self._palette_states.get(panel)
@@ -1546,7 +1548,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             material_id = self.material.currentData()
         elif self.count_palette_mode != "all" or self._category_palettes.get(material_id) is not panel:
             return
-        binding = (self.session.active_operator_id, self.session.active_direction, material_id, self.controller.field_id)
+        binding = (self.session.active_operator_id, self.session.active_direction, material_id,
+                   self.controller.last_non_motion_field_epoch)
         state = self._palette_states.get(panel)
         if (not panel.isVisible() or state is None or state[0] != binding
                 or not any(m.id == material_id for m in self._palette_materials())

@@ -121,6 +121,7 @@ class LiveExperimentController(QObject):
         self._draft_evidence_options = None
         self.calibration: CalibrationSnapshot | None = None
         self.field_epoch = 0
+        self.last_non_motion_field_epoch = 0
         self.field_id = uuid.uuid4().hex
         self.presented: PresentedFrameToken | None = None
         self.latest_frame: FrameHandle | None = None
@@ -467,6 +468,8 @@ class LiveExperimentController(QObject):
         if record_end and self.field_id in self.session.fields:
             self.session.update_field(self.field_id, ended_at=datetime.now(timezone.utc).isoformat(), end_reason=reason)
         self.field_epoch += 1
+        if cause != FieldEndCause.MOTION:
+            self.last_non_motion_field_epoch = self.field_epoch
         self.field_id = uuid.uuid4().hex
         self._cancel_unfinished_measurements(preserve_draft=preserve_draft)
         if preserve_draft:

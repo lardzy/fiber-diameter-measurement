@@ -482,13 +482,15 @@ def test_held_button_in_current_mode_cannot_count_after_binding_changes(harness)
     page.session.set_materials(default_materials(), direction="weft")
     choose(page.count_palette_menu, "显示当前类别")
     button = page.count_palette.add_button
-    for switch in ("category", "direction", "leave-and-return"):
+    for switch in ("category", "direction", "manual-new-field", "leave-and-return"):
         QTest.mousePress(button, Qt.MouseButton.LeftButton)
         assert button.isDown()
         if switch == "category":
             page.material.setCurrentIndex(page.material.findData("cashmere"))
         elif switch == "direction":
             page.direction.setCurrentIndex(page.direction.findData("weft"))
+        elif switch == "manual-new-field":
+            page.controller.new_field()
         else:
             assert harness.hub.select_page(0)
             assert harness.select(1) is page
@@ -498,6 +500,66 @@ def test_held_button_in_current_mode_cannot_count_after_binding_changes(harness)
     QTest.mouseClick(button, Qt.MouseButton.LeftButton)
     event, = page.session.count_adjustments.values()
     assert (event.material_id, event.direction) == ("cashmere", "weft")
+
+
+@pytest.mark.parametrize("mode", ["current", "all"])
+def test_palette_counts_across_motion_at_release_and_while_unstable(workspace, mode):
+    import numpy as np
+    from fdm.live_experiment.frames import FrameHandle
+    from validate_workflow_redesign import wait_ready
+
+    session, controller = workspace.session, workspace.controller
+    workspace.classification_mode.setCurrentIndex(1)
+
+    def feed(sequence, band_x):
+        pixels = np.full((120, 240), 255, dtype=np.uint8)
+        pixels[:, band_x:band_x + 36] = 0
+        assert controller.receive_frame(FrameHandle.snapshot(
+            pixels, source_id="moving-slide", sequence=sequence, live=True))
+
+    # The motion detector sees the same dark fibre twice, then its centroid
+    # moves far enough to end the field while the mouse button is depressed.
+    for seq in (1, 2):
+        feed(seq, 15)
+        wait_ready(lambda: controller._motion_sequence == seq)
+    assert controller.state == "ready"
+    record = session.add_measurement(19.75, "cashmere", field_id=controller.field_id)
+    workspace._rebuild_records()
+    assert workspace.material.currentData() == "wool"
+    choose(workspace.count_palette_menu, "显示当前类别" if mode == "current" else "显示所有类别")
+    target = "wool" if mode == "current" else "cashmere"
+    panel = visible_palettes(workspace)[workspace.material_rows[target]["select"].text()]
+    expected = []
+
+    def ledger():
+        return [(row.field_id, row.delta) for row in session.count_adjustments.values()]
+
+    for seq, band_x, delta in ((3, 170, 1), (4, 15, -1)):
+        button = panel.add_button if delta == 1 else panel.subtract_button
+        old_field = controller.field_id
+        QTest.mousePress(button, Qt.MouseButton.LeftButton)
+        assert button.isDown()
+        feed(seq, band_x)
+        wait_ready(lambda: controller.field_id != old_field)
+        assert controller.state == "stabilizing"
+        assert ledger() == expected
+        QTest.mouseRelease(button, Qt.MouseButton.LeftButton)
+        expected.append((controller.field_id, delta))
+        assert ledger() == expected
+
+        for next_button, change in ((panel.add_button, 1), (panel.subtract_button, -1)):
+            assert controller.state == "stabilizing"
+            QTest.mouseClick(next_button, Qt.MouseButton.LeftButton)
+            expected.append((controller.field_id, change))
+            assert ledger() == expected
+        # The changed frame becomes the next reference. No second stable frame
+        # arrives before the fibre moves again.
+        wait_ready(lambda: controller._motion_sequence == seq)
+    assert {(row.operator_id, row.direction, row.material_id) for row in session.count_adjustments.values()} == {
+        (session.active_operator_id, session.active_direction, target)}
+    assert session.measurements == {record.id: record}
+    assert workspace.material.currentData() == workspace.canvas.active_material_id == "wool"
+    assert panel.count_label.text() == "已补计 0 根" and not panel.subtract_button.isEnabled()
 
 
 def test_empty_category_list_can_be_populated_while_all_mode_is_active(harness):
