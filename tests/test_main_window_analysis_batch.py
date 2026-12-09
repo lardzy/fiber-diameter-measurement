@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox
+from openpyxl import load_workbook
 
 from fdm.lifecycle import TransitionIntent
 from fdm.models import ImageDocument, new_id
@@ -38,6 +39,50 @@ from fdm.ui.main_window import (
 
 
 class MainWindowAnalysisBatchTests(unittest.TestCase):
+    def test_export_uses_completed_batch_after_changing_next_recipe_and_inputs(self) -> None:
+        window, directory = self._window()
+        first = self._mount(window, "样品甲", self._plane(3))
+        second = self._mount(window, "样品乙", self._plane(8))
+        window.analysis_batch_action.trigger()
+        dialog = window._analysis_batch_dialog
+        assert dialog is not None
+        recipe_id = "intensity-and-histogram-v2"
+        dialog.recipe_combo.setCurrentIndex(dialog.recipe_combo.findData(recipe_id))
+        recipe_name = dialog.recipe_combo.currentText()
+        dialog.run_button.click()
+        self.assertTrue(window.analysis_batch_controller.wait_for_done())
+        self._events(30)
+        self.assertIsNone(window._analysis_results_center)
+        self.assertEqual(len(window.project.analysis_artifacts), 4)
+        self.assertEqual(window._pending_analysis_result_id, window.project.analysis_artifacts[-1].id)
+        completed = dialog.completed_label.text()
+        self.assertIn(recipe_name, completed)
+        self.assertIn("输入 2 项 · 成功 2 项 · 失败 0 项", completed)
+
+        dialog.recipe_combo.setCurrentIndex(dialog.recipe_combo.findData("directionality-v2"))
+        dialog.items_table.item(dialog._row_by_item_id[second.id], 0).setCheckState(Qt.CheckState.Unchecked)
+        self.assertEqual(dialog.preparation_label.text(), "已选 1 个输入")
+        self.assertEqual(dialog.completed_label.text(), completed)
+        first.metadata["device_source"] = {"display_name": "运行后修改的名称"}
+        target = directory / "上次完成.xlsx"
+        with patch("fdm.ui.main_window.QFileDialog.getSaveFileName", return_value=(str(target), "")):
+            dialog.export_button.click()
+        workbook = load_workbook(target, read_only=True, data_only=True)
+        try:
+            keys, values = tuple(workbook["总览"].values)
+            summary = dict(zip(keys, values))
+            self.assertEqual(
+                tuple(summary[key] for key in ("配方ID", "配方名称", "输入数", "成功数", "失败数", "执行结果数")),
+                (recipe_id, recipe_name, 2, 2, 0, 4),
+            )
+            header, *rows = workbook["逐图片"].values
+            self.assertEqual(
+                [row[header.index("来源图片")] for row in rows],
+                ["样品甲.png", "样品甲.png", "样品乙.png", "样品乙.png"],
+            )
+        finally:
+            workbook.close()
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
@@ -443,7 +488,7 @@ class MainWindowAnalysisBatchTests(unittest.TestCase):
                 for artifact in window.project.analysis_artifacts
             )
         )
-        self.assertIn("已一次提交 2 项", dialog.summary_label.text())
+        self.assertIn("已一次提交 2 项", dialog.commit_summary_label.text())
 
     def test_histogram_batch_commits_one_result_per_selected_image(self) -> None:
         window, _root = self._window()
@@ -481,7 +526,7 @@ class MainWindowAnalysisBatchTests(unittest.TestCase):
                 for artifact in window.project.analysis_artifacts
             )
         )
-        self.assertIn("已一次提交 2 项", dialog.summary_label.text())
+        self.assertIn("已一次提交 2 项", dialog.commit_summary_label.text())
 
     def test_multi_tool_recipe_commits_all_steps_for_one_source_atomically(
         self,
@@ -548,9 +593,9 @@ class MainWindowAnalysisBatchTests(unittest.TestCase):
             window.project._next_extension_state_id,
             before_next_state + 1,
         )
-        row = dialog._row_by_item_id[document.id]
+        row = dialog._completed_rows[document.id]
         self.assertEqual(
-            dialog.items_table.item(row, 2).text(),
+            dialog.results_table.item(row, 1).text(),
             "已提交（2 项）",
         )
 
@@ -601,9 +646,9 @@ class MainWindowAnalysisBatchTests(unittest.TestCase):
             before_next_state,
         )
         self.assertEqual(tuple(root.rglob("*.npz")), ())
-        row = dialog._row_by_item_id[document.id]
+        row = dialog._completed_rows[document.id]
         self.assertEqual(
-            dialog.items_table.item(row, 2).text(),
+            dialog.results_table.item(row, 1).text(),
             "提交失败",
         )
 
@@ -633,9 +678,9 @@ class MainWindowAnalysisBatchTests(unittest.TestCase):
             window.project.analysis_artifacts[0].source_document_id,
             current.id,
         )
-        changed_row = dialog._row_by_item_id[changed.id]
+        changed_row = dialog._completed_rows[changed.id]
         self.assertEqual(
-            dialog.items_table.item(changed_row, 2).text(),
+            dialog.results_table.item(changed_row, 1).text(),
             "来源已变化",
         )
 

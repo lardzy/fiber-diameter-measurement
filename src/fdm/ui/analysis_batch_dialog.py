@@ -6,9 +6,13 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
     QLabel,
     QProgressBar,
     QPushButton,
@@ -49,6 +53,7 @@ class AnalysisBatchDialog(QDialog):
         self._row_by_item_id: dict[str, int] = {}
         self._available_item_ids: set[str] = set()
         self._last_result: AnalysisBatchResult | None = None
+        self._completed_rows: dict[str, int] = {}
 
         self.recipe_combo = NoWheelComboBox(self)
         self.recipe_combo.setObjectName("analysisBatchRecipeCombo")
@@ -58,10 +63,13 @@ class AnalysisBatchDialog(QDialog):
         form = QFormLayout()
         form.addRow("分析配方：", self.recipe_combo)
 
+        self.preparation_label = QLabel(self)
         self.items_table = QTableWidget(0, 3, self)
         self.items_table.setObjectName("analysisBatchItemsTable")
         self.items_table.setHorizontalHeaderLabels(("项目", "输入范围", "状态"))
         self.items_table.itemChanged.connect(self._update_run_button)
+        self.items_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.items_table.horizontalHeader().setStretchLastSection(True)
 
         self.progress = QProgressBar(self)
         self.progress.setObjectName("analysisBatchProgress")
@@ -82,10 +90,7 @@ class AnalysisBatchDialog(QDialog):
         )
         self.cancel_button.setObjectName("analysisBatchCancelButton")
         self.cancel_button.setEnabled(False)
-        self.export_button = self.buttons.addButton(
-            "导出…",
-            QDialogButtonBox.ButtonRole.ActionRole,
-        )
+        self.export_button = QPushButton("导出此批工作簿…", self)
         self.export_button.setObjectName("analysisBatchExportButton")
         self.export_button.setToolTip("导出总览、逐图片、逐 ROI 和失败明细工作簿")
         self.export_button.setEnabled(False)
@@ -107,19 +112,50 @@ class AnalysisBatchDialog(QDialog):
             self.freezeViewportRequested
         )
 
+        preparation = QGroupBox("准备运行", self)
+        prepare_layout = QVBoxLayout(preparation)
+        prepare_layout.addLayout(form)
+        prepare_layout.addWidget(self.preparation_label)
+        prepare_layout.addWidget(self.items_table, 1)
+        prepare_layout.addWidget(self.progress)
+        prepare_layout.addWidget(self.summary_label)
+        prepare_layout.addWidget(self.buttons)
+
+        completed = QGroupBox("最近完成", self)
+        completed_layout = QVBoxLayout(completed)
+        self.completed_label = QLabel("尚无已完成批次", completed)
+        self.completed_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.completed_label.setWordWrap(True)
+        self.details_button = QPushButton("逐项明细", completed)
+        self.details_button.setCheckable(True)
+        self.details_button.setEnabled(False)
+        completed_row = QHBoxLayout()
+        completed_row.addWidget(self.completed_label, 1)
+        completed_row.addWidget(self.details_button)
+        completed_row.addWidget(self.export_button)
+        completed_layout.addLayout(completed_row)
+        self.commit_summary_label = QLabel(completed)
+        self.commit_summary_label.setWordWrap(True)
+        self.commit_summary_label.hide()
+        completed_layout.addWidget(self.commit_summary_label)
+        self.results_table = QTableWidget(0, 3, completed)
+        self.results_table.setHorizontalHeaderLabels(("输入", "分析 / 提交状态", "详情"))
+        self.results_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.results_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.results_table.horizontalHeader().setStretchLastSection(True)
+        self.results_table.hide()
+        self.details_button.toggled.connect(self.results_table.setVisible)
+        completed_layout.addWidget(self.results_table)
         layout = QVBoxLayout(self)
-        layout.addLayout(form)
-        layout.addWidget(self.items_table, 1)
-        layout.addWidget(self.progress)
-        layout.addWidget(self.summary_label)
-        layout.addWidget(self.buttons)
+        layout.addWidget(preparation, 1)
+        layout.addWidget(completed)
 
     def set_recipes(self, recipes: tuple[AnalysisRecipe, ...]) -> None:
         self._recipes = {recipe.recipe_id: recipe for recipe in recipes}
         self.recipe_combo.clear()
         for recipe in recipes:
             self.recipe_combo.addItem(recipe.name, recipe.recipe_id)
-        self.run_button.setEnabled(bool(recipes) and self.items_table.rowCount() > 0)
+        self._update_run_button()
 
     def set_invocations(
         self,
@@ -141,7 +177,7 @@ class AnalysisBatchDialog(QDialog):
                 else "完整图像"
                 if invocation.viewport is None
                 else (
-                    f"viewport ({invocation.viewport.x}, {invocation.viewport.y}, "
+                    f"冻结视窗 ({invocation.viewport.x}, {invocation.viewport.y}, "
                     f"{invocation.viewport.width}×{invocation.viewport.height}, "
                     f"焦层 {invocation.viewport.level})"
                 )
@@ -152,7 +188,7 @@ class AnalysisBatchDialog(QDialog):
                 self._checkable_item(invocation.display_name),
             )
             self.items_table.setItem(row, 1, QTableWidgetItem(scope))
-            self.items_table.setItem(row, 2, QTableWidgetItem("等待"))
+            self.items_table.setItem(row, 2, QTableWidgetItem("就绪"))
         for offset, (item_id, display_name, reason) in enumerate(
             unavailable_items,
             start=len(invocations),
@@ -175,9 +211,8 @@ class AnalysisBatchDialog(QDialog):
             )
         else:
             self.summary_label.setText("请选择图片或已冻结切片视窗并开始分析。")
-        self.run_button.setEnabled(
-            bool(self._recipes) and bool(self.selected_item_ids())
-        )
+        self.items_table.resizeRowsToContents()
+        self._update_run_button()
 
     def add_invocation(self, invocation: AnalysisInvocation) -> None:
         """Append one explicitly frozen viewport without rebuilding the matrix."""
@@ -231,8 +266,11 @@ class AnalysisBatchDialog(QDialog):
 
     def set_busy(self, busy: bool) -> None:
         if busy:
-            self._last_result = None
+            self.progress.setRange(0, max(1, len(self.selected_item_ids())))
+            self.progress.setValue(0)
+            self.summary_label.setText("正在分析已选输入…")
         self.recipe_combo.setEnabled(not busy)
+        self.items_table.setEnabled(not busy)
         self.run_button.setEnabled(
             not busy
             and bool(self._recipes)
@@ -240,9 +278,6 @@ class AnalysisBatchDialog(QDialog):
         )
         self.cancel_button.setEnabled(busy)
         self.freeze_viewport_button.setEnabled(not busy)
-        self.export_button.setEnabled(
-            not busy and self._last_result is not None
-        )
 
     def update_progress(self, update: AnalysisBatchProgress) -> None:
         self.progress.setRange(0, max(1, update.total))
@@ -255,21 +290,30 @@ class AnalysisBatchDialog(QDialog):
         )
 
     def show_result(self, result: AnalysisBatchResult) -> None:
+        if result.cancelled:
+            self.show_cancelled()
+            return
         self._last_result = result
-        by_id = {item.item_id: item for item in result.item_results}
-        for item_id, row in self._row_by_item_id.items():
-            item = by_id.get(item_id)
-            if item is None:
-                status = "已取消" if result.cancelled else "未执行"
-            elif item.success:
-                status = "成功"
-            else:
-                status = f"失败：{item.error_message or item.error_type or '未知错误'}"
-            self.items_table.setItem(row, 2, QTableWidgetItem(status))
-        self.summary_label.setText(
-            f"完成：成功 {result.success_count} 项，失败 {result.failure_count} 项"
-            + ("，任务已取消。" if result.cancelled else "。")
+        self._completed_rows.clear()
+        self.results_table.setRowCount(len(result.item_results))
+        for row, item in enumerate(result.item_results):
+            self._completed_rows[item.item_id] = row
+            self.results_table.setItem(row, 0, QTableWidgetItem(item.display_name))
+            self.results_table.setItem(row, 1, QTableWidgetItem("成功" if item.success else "失败"))
+            self.results_table.setItem(row, 2, QTableWidgetItem(item.error_message or item.error_type or ""))
+        recipe = self._recipes.get(result.recipe_id)
+        name = result.recipe_name or (recipe.name if recipe else result.recipe_id)
+        self.completed_label.setText(
+            f"{name} · 输入 {result.input_count} 项 · 成功 {result.success_count} 项 · 失败 {result.failure_count} 项"
         )
+        self.completed_label.setToolTip(result.request_id)
+        self.results_table.resizeRowsToContents()
+        self.commit_summary_label.hide()
+        self.details_button.setEnabled(True)
+        self.details_button.setChecked(bool(result.failure_count))
+        self.export_button.setEnabled(True)
+        self._reset_progress_rows()
+        self.summary_label.clear()
         self.set_busy(False)
 
     def apply_commit_updates(
@@ -279,25 +323,39 @@ class AnalysisBatchDialog(QDialog):
         summary: str,
     ) -> None:
         for update in updates:
-            row = self._row_by_item_id.get(update.item_id)
+            row = self._completed_rows.get(update.item_id)
             if row is None:
                 continue
             status = QTableWidgetItem(update.status)
             if update.detail:
                 status.setToolTip(update.detail)
-            self.items_table.setItem(row, 2, status)
-        self.summary_label.setText(summary)
+            self.results_table.setItem(row, 1, status)
+            self.results_table.setItem(row, 2, QTableWidgetItem(update.detail))
+            if update.detail:
+                self.details_button.setChecked(True)
+        self.results_table.resizeRowsToContents()
+        self.commit_summary_label.setText(summary)
+        self.commit_summary_label.show()
         self.set_busy(False)
 
+    def _reset_progress_rows(self) -> None:
+        for item_id in self._available_item_ids:
+            row = self._row_by_item_id[item_id]
+            self.items_table.setItem(row, 2, QTableWidgetItem("就绪"))
+        self.progress.setValue(0)
+
     def show_task_failure(self, message: str) -> None:
+        self._reset_progress_rows()
         self.summary_label.setText(f"批量分析失败：{message}")
         self.set_busy(False)
 
     def show_cancelled(self) -> None:
+        self._reset_progress_rows()
         self.summary_label.setText("批量分析已取消，未提交任何结果。")
         self.set_busy(False)
 
     def show_stale_discard(self) -> None:
+        self._reset_progress_rows()
         self.summary_label.setText("批量分析结果已过期，未提交任何结果。")
         self.set_busy(False)
 
@@ -316,10 +374,12 @@ class AnalysisBatchDialog(QDialog):
             self.exportRequested.emit(self._last_result)
 
     def _update_run_button(self, _item: QTableWidgetItem | None = None) -> None:
+        selected_count = len(self.selected_item_ids())
+        self.preparation_label.setText(f"已选 {selected_count} 个输入")
         self.run_button.setEnabled(
             not self.cancel_button.isEnabled()
             and bool(self._recipes)
-            and bool(self.selected_item_ids())
+            and selected_count > 0
         )
 
     def _checkable_item(self, text: str) -> QTableWidgetItem:

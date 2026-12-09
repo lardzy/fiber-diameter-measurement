@@ -1579,6 +1579,7 @@ class ImageAnalysisRunContext:
     generation: int
     tool: AnalysisTool
     source: ImageAnalysisSourceContext
+    browsing_context: tuple[object, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1858,6 +1859,8 @@ class MainWindow(QMainWindow):
         self._session_processed_assets: dict[str, Path] = {}
         self._cleanup_abandoned_processed_sessions()
         self._analysis_results_center: AnalysisResultsCenter | None = None
+        self._analysis_document_switches = 0
+        self._pending_analysis_result_id: str | None = None
         self._contour_comparison_dialog: ContourComparisonDialog | None = None
         self._analysis_run_contexts: dict[str, ImageAnalysisRunContext] = {}
         self._analysis_batch_dialog: AnalysisBatchDialog | None = None
@@ -2501,6 +2504,11 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         self.setStatusBar(QStatusBar())
+        self._analysis_completed_button = QToolButton(self.statusBar())
+        self._analysis_completed_button.setText("分析完成 · 查看结果")
+        self._analysis_completed_button.clicked.connect(self._show_pending_analysis_result)
+        self.statusBar().addPermanentWidget(self._analysis_completed_button)
+        self._analysis_completed_button.hide()
         self._scale_status_button = ScaleOverlayStatusButton(self.statusBar())
         self._scale_status_button.editRequested.connect(self.scale_preview.begin)
         self._scale_status_button.visibilityRequested.connect(
@@ -3228,19 +3236,7 @@ class MainWindow(QMainWindow):
                 "当前会话尚没有成功生成过派生图片的处理配方。",
             )
             return
-        self._open_image_processing_workbench()
-        workbench = self._image_processing_workbench
-        if workbench is None:
-            return
-        try:
-            workbench.apply_loaded_recipe(recipe)
-        except (TypeError, ValueError) as exc:
-            QMessageBox.warning(
-                self,
-                "重复上次处理",
-                "上一次配方与当前图片的像素类型、通道或 ROI 语义不兼容："
-                f"\n{exc}",
-            )
+        self._open_image_processing_workbench(repeat_recipe=recipe)
 
     def _open_registered_image_operation(
         self,
@@ -3252,7 +3248,7 @@ class MainWindow(QMainWindow):
         }:
             self._open_display_adjustment_dialog()
             return
-        if operation is ImageOperation.THRESHOLD:
+        if operation is ImageOperation.THRESHOLD and self._image_processing_workbench is None:
             self._open_threshold_adjustment_dialog()
             return
         self._open_image_processing_workbench(operation)
@@ -3260,20 +3256,14 @@ class MainWindow(QMainWindow):
     def _open_direct_type_conversion(self, target: str) -> None:
         """Open the confirmation workbench with an explicit target type chain."""
 
-        self._open_image_processing_workbench()
-        workbench = self._image_processing_workbench
-        context = self._image_processing_source_context
-        if workbench is None or context is None:
+        workbench = self._open_image_processing_workbench()
+        if workbench is None:
             return
-        if workbench.operation_steps():
-            QMessageBox.information(
-                self,
-                "转换图片类型",
-                "当前图像处理工作台已有处理步骤。请先完成、清空或取消"
-                "当前配方，再从“图像 > 类型”选择目标类型。",
-            )
+        try:
+            source_type = workbench.current_output_state().pixel_type
+        except (TypeError, ValueError) as exc:
+            QMessageBox.information(self, "转换图片类型", f"请先修正受阻的步骤：\n{exc}")
             return
-        source_type = context.plane.pixel_type
         operations: list[ImageOperationSpec] = []
         if target == "rgb8":
             operations.append(
@@ -3316,7 +3306,7 @@ class MainWindow(QMainWindow):
                 )
             )
         try:
-            workbench.set_operation_steps(tuple(operations))
+            workbench.append_steps(tuple(operations))
         except (TypeError, ValueError) as exc:
             QMessageBox.warning(
                 self,
@@ -7174,12 +7164,11 @@ class MainWindow(QMainWindow):
                 "当前图片已经切换，请重新打开阈值窗口。",
             )
             return
-        self._open_image_processing_workbench()
-        workbench = self._image_processing_workbench
+        workbench = self._open_image_processing_workbench()
         if workbench is None:
             return
         try:
-            workbench.set_operation_steps((payload.operation,))
+            workbench.append_step(payload.operation)
             workbench.generate_derived_image()
         except (TypeError, ValueError) as exc:
             QMessageBox.warning(
@@ -7367,8 +7356,7 @@ class MainWindow(QMainWindow):
             operations = payload.bake_operations
             self._clear_display_adjustment_dialog(dialog)
             dialog.deleteLater()
-            self._open_image_processing_workbench()
-            workbench = self._image_processing_workbench
+            workbench = self._open_image_processing_workbench()
             if workbench is not None:
                 try:
                     workbench.set_operation_steps(operations)
@@ -7530,33 +7518,8 @@ class MainWindow(QMainWindow):
         document: ImageDocument,
         plane: RasterPlane,
     ) -> tuple[object | None, str, ProcessingRoiSnapshot | None]:
-        selected_roi_id: str | None = None
-        roi_manager = getattr(self, "_roi_manager", None)
-        if roi_manager is not None:
-            selected_ids = getattr(roi_manager, "selected_roi_ids", None)
-            if callable(selected_ids):
-                try:
-                    selected = tuple(selected_ids())
-                except Exception:
-                    selected = ()
-                if selected:
-                    selected_roi_id = str(selected[0])
-            for accessor_name in (
-                "selected_roi_id",
-                "current_roi_id",
-            ):
-                if selected_roi_id is not None:
-                    break
-                accessor = getattr(roi_manager, accessor_name, None)
-                try:
-                    candidate = accessor() if callable(accessor) else accessor
-                except Exception:
-                    candidate = None
-                if candidate:
-                    selected_roi_id = str(candidate)
-                    break
-        roi = self.project.get_project_roi(selected_roi_id) if selected_roi_id else None
-        if roi is not None and roi.document_id == document.id:
+        roi = self._selected_project_roi(document.id)
+        if roi is not None:
             lookup = {
                 item.id: item
                 for item in self.project.project_rois
@@ -8077,77 +8040,91 @@ class MainWindow(QMainWindow):
         self._selected_project_roi_ids = (roi.id,)
         self._focus_current_canvas()
 
+    def _processing_source_label(self, context: ImageProcessingSourceContext) -> str:
+        document = self.project.get_document(context.document_id)
+        name = self._document_display_name(document) if document else context.source_path
+        if document is not None and document.is_digital_slide():
+            _, _, focus, x, y, width, height = context.source_signature
+            return f"{name} · 切片焦层 {focus} · 视窗 ({x}, {y}) {width} × {height}"
+        kind = "派生图" if document is not None and document.derivation else "原图"
+        roi = context.roi_snapshot
+        if roi is None:
+            return f"{name} · {kind} · 整张图片"
+        x, y, width, height = roi.bounds
+        return f"{name} · {kind} · {roi.source_label} ({x}, {y}) {width} × {height} px"
+
     def _open_image_processing_workbench(
         self,
         operation: ImageOperation | bool | None = None,
-    ) -> None:
+        *,
+        repeat_recipe: ImageProcessingRecipe | None = None,
+    ) -> ImageProcessingWorkbench | None:
         if not self._ensure_current_pixel_work_available("图像处理"):
-            return
-        self._close_threshold_adjustment_dialog()
-        if self._display_adjustment_dialog is not None:
-            self._close_display_adjustment_dialog()
-        selected_operation = (
-            operation if isinstance(operation, ImageOperation) else None
-        )
+            return None
+        selected_operation = operation if isinstance(operation, ImageOperation) else None
         existing = self._image_processing_workbench
-        if existing is not None and existing.isVisible():
-            same_document = bool(
-                self._image_processing_source_context
-                and self.current_document() is not None
-                and self._image_processing_source_context.document_id
-                == self.current_document().id
-            )
-            if same_document:
-                if selected_operation is not None and not existing.operation_steps():
-                    secondary_images, _secondary_names = (
-                        self._processing_secondary_images(
-                            self.current_document(),
-                            self._image_processing_source_context.plane,
-                        )
-                    )
-                    secondary_document_id = next(
-                        iter(secondary_images),
-                        None,
-                    )
-                    try:
-                        existing.set_operation_steps(
-                            (
-                                existing.make_default_operation_spec(
-                                    selected_operation
-                                ),
-                            )
-                        )
-                    except ValueError as exc:
-                        QMessageBox.information(
-                            self,
-                            "图像处理",
-                            str(exc),
-                        )
-                existing.showNormal()
-                existing.raise_()
-                existing.activateWindow()
-                return
-            if existing.operation_steps():
-                decision = QMessageBox.question(
-                    self,
-                    "切换处理源",
-                    "当前图像处理工作台中还有未生成的处理步骤。"
-                    "是否放弃这些步骤并切换到当前图片？",
-                    QMessageBox.StandardButton.Discard
-                    | QMessageBox.StandardButton.Cancel,
-                    QMessageBox.StandardButton.Cancel,
-                )
-                if decision != QMessageBox.StandardButton.Discard:
-                    return
-            self._close_image_processing_workbench(wait=True)
+        if existing is not None and existing.task_controller.is_busy(WorkbenchTaskKind.FINAL):
+            existing.raise_()
+            self.statusBar().showMessage("正在生成派生图片，完成后可继续编辑步骤。", 5000)
+            return None
 
         source = self._create_processing_source_context()
         if source is None:
-            return
+            return None
         context, roi_mask, roi_summary = source
         document = self.project.get_document(context.document_id)
         if document is None:
-            return
+            return None
+        previous = self._image_processing_source_context
+        same_source = (
+            existing is not None and previous is not None
+            and previous.source_signature == context.source_signature
+            and previous.roi_snapshot == context.roi_snapshot
+            and previous.semantic == context.semantic
+            and (not document.is_digital_slide() or previous.plane == context.plane)
+        )
+        has_draft = existing is not None and bool(existing.operation_steps())
+        if repeat_recipe is not None or (has_draft and not same_source):
+            target = self._processing_source_label(context)
+            if repeat_recipe is not None:
+                registry = image_operation_registry()
+                steps = " → ".join(
+                    registry[step.operation_id].chinese_name
+                    if step.operation_id in registry else step.operation_id
+                    for step in repeat_recipe.operations
+                )
+                title = "重复上次处理"
+                prompt = f"目标：{target}\n配方（全部 {len(repeat_recipe.operations)} 步）：{steps}"
+            else:
+                title = "切换处理源"
+                prompt = f"新来源：{target}"
+            if has_draft and previous is not None:
+                prompt += (
+                    f"\n当前草稿：{self._processing_source_label(previous)}"
+                    f"（{len(existing.operation_steps())} 步）\n继续将替换草稿；取消可保留。"
+                )
+            else:
+                prompt += "\n将此配方载入目标图片的工作台？"
+            if QMessageBox.question(
+                self, title, prompt,
+                QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            ) != QMessageBox.StandardButton.Ok:
+                return None
+
+        if same_source:
+            try:
+                if repeat_recipe is not None:
+                    existing.apply_loaded_recipe(repeat_recipe)
+                elif selected_operation is not None:
+                    existing.append_operation(selected_operation)
+            except (TypeError, ValueError) as exc:
+                QMessageBox.warning(self, "图像处理", str(exc))
+                return None
+            existing.showNormal()
+            existing.raise_()
+            existing.activateWindow()
+            return existing
         secondary_images, secondary_names = self._processing_secondary_images(
             document,
             context.plane,
@@ -8168,10 +8145,9 @@ class MainWindow(QMainWindow):
             canvas = self._canvases.get(document.id)
             if canvas is not None:
                 preview_rect = canvas.visible_source_pixel_rect()
-        secondary_document_id = next(iter(secondary_images), None)
         if (
             selected_operation is ImageOperation.IMAGE_CALCULATOR
-            and secondary_document_id is None
+            and not secondary_images
         ):
             QMessageBox.information(
                 self,
@@ -8181,10 +8157,13 @@ class MainWindow(QMainWindow):
                 "宽高、通道、位深和标定一致。",
             )
             return
+        kind = "切片视窗" if document.is_digital_slide() else "原图"
+        if document.derivation:
+            kind = "派生图"
         workbench = ImageProcessingWorkbench(
             context.plane,
             source_document_id=context.document_id,
-            source_name=self._document_display_name(document),
+            source_name=f"{self._document_display_name(document)} · {kind}",
             source_semantic=context.semantic,
             roi_summary=roi_summary,
             roi_mask=roi_mask,
@@ -8194,6 +8173,22 @@ class MainWindow(QMainWindow):
             secondary_image_semantics=secondary_semantics,
             parent=self,
         )
+        try:
+            if repeat_recipe is not None:
+                workbench.apply_loaded_recipe(repeat_recipe)
+            elif selected_operation is not None:
+                workbench.append_operation(selected_operation)
+        except (TypeError, ValueError) as exc:
+            workbench.close()
+            workbench.deleteLater()
+            QMessageBox.warning(self, "图像处理", str(exc))
+            return None
+        if existing is not None and not self._close_image_processing_workbench(wait=True):
+            workbench.close()
+            workbench.deleteLater()
+            return None
+        self._close_threshold_adjustment_dialog()
+        self._close_display_adjustment_dialog()
         self._image_processing_workbench = workbench
         self._image_processing_source_context = context
         workbench.derivedImageReady.connect(
@@ -8218,24 +8213,10 @@ class MainWindow(QMainWindow):
                 self._clear_image_processing_workbench(target)
             )
         )
-        if selected_operation is not None:
-            try:
-                workbench.set_operation_steps(
-                    (
-                        workbench.make_default_operation_spec(
-                            selected_operation
-                        ),
-                    )
-                )
-            except ValueError as exc:
-                QMessageBox.warning(
-                    self,
-                    "图像处理",
-                    f"当前工作台尚未注册该操作：\n{exc}",
-                )
         workbench.show()
         workbench.raise_()
         workbench.activateWindow()
+        return workbench
 
     def _processing_secondary_images(
         self,
@@ -8645,10 +8626,11 @@ class MainWindow(QMainWindow):
         )
         if not estimate.allowed:
             return
+        eligible_ids = {item.document_id for item in estimate.items if item.allowed}
         requires_clear = tuple(
             item.document_id
             for item in inputs
-            if (
+            if item.document_id in eligible_ids and (
                 (document := self.project.get_document(item.document_id))
                 is not None
                 and document.calibration is not None
@@ -9018,6 +9000,7 @@ class MainWindow(QMainWindow):
                     AnalysisInvocation(
                         item_id=item_id,
                         display_name=frozen_viewport.display_name,
+                        document_name=self._document_display_name(document),
                         source_kind=AnalysisSourceKind.DIGITAL_SLIDE,
                         viewport=frozen_viewport.viewport,
                         analysis=self._analysis_batch_input(
@@ -9047,7 +9030,7 @@ class MainWindow(QMainWindow):
             calibration = self._analysis_calibration_snapshot(document)
             roi_mask = None
             raw_rings: tuple[tuple[tuple[float, float], ...], ...] = ()
-            scope_name = "整张图片"
+            roi_name = ""
             if roi_id is not None:
                 roi = self.project.get_project_roi(roi_id)
                 if roi is None or roi.document_id != document.id:
@@ -9066,18 +9049,16 @@ class MainWindow(QMainWindow):
                 if not bool(roi_mask.any()):
                     raise ValueError(f"批量分析 ROI“{roi.name}”没有有效像素。")
                 raw_rings = self._analysis_roi_snapshot_rings(roi)
-                scope_name = f"ROI：{roi.name}"
+                roi_name = roi.name
+            document_name = self._document_display_name(document)
             invocations.append(
                 AnalysisInvocation(
                     item_id=item_id,
                     display_name=(
-                        self._document_display_name(document)
-                        if roi_id is None
-                        else (
-                            f"{self._document_display_name(document)} · "
-                            f"{scope_name}"
-                        )
+                        document_name if roi_id is None else f"{document_name} · ROI：{roi_name}"
                     ),
+                    document_name=document_name,
+                    roi_name=roi_name,
                     analysis=self._analysis_batch_input(
                         recipe.kind,
                         request_id=f"{request_id}:{document.id}",
@@ -9172,14 +9153,9 @@ class MainWindow(QMainWindow):
         target = Path(selected_path)
         if target.suffix.lower() != ".xlsx":
             target = target.with_suffix(".xlsx")
-        document_names, roi_names, _measurement_names = (
-            self._analysis_result_name_maps()
-        )
         result = self.analysis_export_service.export_batch_workbook(
             payload,
             target,
-            document_names=document_names,
-            roi_names=roi_names,
         )
         if not result.success:
             QMessageBox.warning(
@@ -9939,18 +9915,14 @@ class MainWindow(QMainWindow):
                 self.project.mark_extension_changed()
             except Exception as exc:  # noqa: BLE001 - atomic model boundary
                 del self.project.analysis_artifacts[previous_count:]
-                for _item, _source_artifacts, assets in ready_to_commit:
+                for item, _source_artifacts, assets in ready_to_commit:
                     self._discard_staged_analysis_batch_assets(assets)
+                    updates.append(AnalysisBatchCommitUpdate(
+                        item.item_id, "提交失败", str(exc).strip() or type(exc).__name__,
+                    ))
                 commit_failed += len(ready_to_commit)
                 ready_to_commit = []
                 artifacts = []
-                updates.append(
-                    AnalysisBatchCommitUpdate(
-                        "",
-                        "提交失败",
-                        str(exc).strip() or type(exc).__name__,
-                    )
-                )
             else:
                 for item, source_artifacts, assets in ready_to_commit:
                     for reference, path in assets:
@@ -9961,8 +9933,7 @@ class MainWindow(QMainWindow):
                             f"已提交（{len(source_artifacts)} 项）",
                         )
                     )
-                self._refresh_analysis_results_center()
-                self._open_analysis_results_center()
+                self._offer_completed_analysis(artifacts[-1].id)
                 self._update_project_navigation_summary()
 
         summary = (
@@ -11309,6 +11280,21 @@ class MainWindow(QMainWindow):
             AnalysisTool.MAXIMA,
         }:
             defaults: dict[str, object] = {}
+            profile_context = None
+            if tool is AnalysisTool.PROFILE and document is not None and source is not None:
+                profile_context = self._profile_preview_context(document=document, plane=plane, source=source)
+                if not profile_context.line_points and not profile_context.rectangle_points:
+                    self._guide_analysis_selection(
+                        tool, "沿线剖面需要选中一条线段或折线。矩形逐行或逐列剖面需要在 ROI 管理器中选中矩形 ROI。"
+                    )
+                    return None
+                if not profile_context.line_points:
+                    defaults["aggregation"] = "rectangle_rows"
+            if tool is AnalysisTool.SHAPE and document is not None:
+                selected = document.get_measurement(document.view_state.selected_measurement_id)
+                if (selected is None or selected.measurement_kind != "area") and self._selected_project_roi(document.id) is None:
+                    self._guide_analysis_selection(tool, "请用浏览工具选中面积对象，或在 ROI 管理器中选中待测 ROI。")
+                    return None
             if tool is AnalysisTool.PARTICLES:
                 defaults["threshold"] = {
                     RasterPixelType.GRAY16: 32767.0,
@@ -11317,19 +11303,7 @@ class MainWindow(QMainWindow):
             dialog = AnalysisParametersDialog(
                 tool,
                 defaults,
-                profile_preview_context=(
-                    self._profile_preview_context(
-                        document=document,
-                        plane=plane,
-                        source=source,
-                    )
-                    if (
-                        tool is AnalysisTool.PROFILE
-                        and document is not None
-                        and source is not None
-                    )
-                    else None
-                ),
+                profile_preview_context=profile_context,
                 parent=self,
             )
             if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -11357,6 +11331,19 @@ class MainWindow(QMainWindow):
             active_group_label: str | None = None
             has_analysis_mask = False
             if document is not None:
+                if tool is AnalysisTool.SPATIAL_DISTRIBUTION and sum(
+                    item.point_px is not None for item in document.count_measurements()
+                ) < 2:
+                    answer = QMessageBox.question(
+                        self, tool.chinese_name,
+                        "空间分布分析至少需要两个计数点。现在回到画布添加计数点？",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                        QMessageBox.StandardButton.Yes,
+                    )
+                    if answer == QMessageBox.StandardButton.Yes:
+                        self.set_tool_mode("count")
+                        self._focus_current_canvas()
+                    return None
                 group = document.get_group(document.active_group_id)
                 if group is not None:
                     active_group_label = (
@@ -11393,6 +11380,28 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, tool.chinese_name, str(exc))
                 return None
         return {}
+
+    def _guide_analysis_selection(self, tool: AnalysisTool, message: str) -> None:
+        box = QMessageBox(QMessageBox.Icon.Information, tool.chinese_name, message, parent=self)
+        select = box.addButton("回到画布选取", QMessageBox.ButtonRole.AcceptRole)
+        manage = box.addButton("打开 ROI 管理器", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is select:
+            self.set_tool_mode("select")
+            self._focus_current_canvas()
+        elif box.clickedButton() is manage:
+            self._project_dock.show()
+            self._project_dock.raise_()
+            self._project_navigation_tabs.setCurrentWidget(self._geometry_manager_tabs)
+            self._geometry_manager_tabs.setCurrentWidget(self._roi_manager)
+
+    def _analysis_browsing_context(self) -> tuple[object, ...]:
+        center = self._analysis_results_center
+        return (
+            self._analysis_document_switches,
+            center.browsing_context() if center is not None and center.isVisible() else None,
+        )
 
     def _start_image_analysis(
         self,
@@ -11520,6 +11529,7 @@ class MainWindow(QMainWindow):
                 generation=request.generation,
                 tool=tool,
                 source=scoped_source,
+                browsing_context=self._analysis_browsing_context(),
             )
         )
         self.statusBar().showMessage(
@@ -11666,8 +11676,13 @@ class MainWindow(QMainWindow):
             self._analysis_conversion_offsets[artifact.id] = (
                 context.source.viewport_origin
             )
-        self._refresh_analysis_results_center()
-        self._open_analysis_results_center()
+        document = self.current_document()
+        if document is not None and document.id == payload.document_id and (
+            not context.browsing_context or context.browsing_context == self._analysis_browsing_context()
+        ):
+            self._open_analysis_results_center(artifact_id=artifact.id)
+        else:
+            self._offer_completed_analysis(artifact.id)
         warning_suffix = (
             f"；{len(payload.warnings)} 条提示详见结果中心"
             if payload.warnings
@@ -11742,6 +11757,9 @@ class MainWindow(QMainWindow):
         return document_names, roi_names, measurement_names
 
     def _refresh_analysis_results_center(self) -> None:
+        if self._pending_analysis_result_id and self.project.get_analysis_artifact(self._pending_analysis_result_id) is None:
+            self._pending_analysis_result_id = None
+            self._analysis_completed_button.hide()
         center = self._analysis_results_center
         if center is None:
             return
@@ -11763,7 +11781,23 @@ class MainWindow(QMainWindow):
             asset_source_paths=self._session_analysis_assets,
         )
 
-    def _open_analysis_results_center(self) -> None:
+    def _offer_completed_analysis(self, artifact_id: str) -> None:
+        self._refresh_analysis_results_center()
+        self._pending_analysis_result_id = artifact_id
+        self._analysis_completed_button.show()
+        if self._analysis_results_center is not None:
+            self._analysis_results_center.offer_completed_artifact(artifact_id)
+
+    def _show_pending_analysis_result(self) -> None:
+        if self._pending_analysis_result_id:
+            self._open_analysis_results_center(artifact_id=self._pending_analysis_result_id)
+
+    def _dismiss_analysis_notice(self, artifact_id: str) -> None:
+        if artifact_id == self._pending_analysis_result_id:
+            self._pending_analysis_result_id = None
+            self._analysis_completed_button.hide()
+
+    def _open_analysis_results_center(self, *, artifact_id: str | None = None) -> None:
         center = self._analysis_results_center
         if center is None:
             document_names, roi_names, measurement_names = (
@@ -11806,12 +11840,20 @@ class MainWindow(QMainWindow):
             center.locateRequested.connect(
                 self._on_analysis_locate_requested
             )
+            center.particleLocateRequested.connect(self._locate_analysis_particle)
+            center.resultPointLocateRequested.connect(self._locate_analysis_point)
+            center.completedArtifactViewed.connect(self._dismiss_analysis_notice)
             center.tubenessChainRequested.connect(
                 self._on_tubeness_chain_requested
             )
             self._analysis_results_center = center
+            if self._pending_analysis_result_id:
+                center.offer_completed_artifact(self._pending_analysis_result_id)
         else:
             self._refresh_analysis_results_center()
+        if artifact_id is not None:
+            center.focus_artifact(artifact_id)
+            self._dismiss_analysis_notice(artifact_id)
         center.show()
         center.raise_()
         center.activateWindow()
@@ -11896,6 +11938,65 @@ class MainWindow(QMainWindow):
             tool,
             parameters=artifact.parameters,
             prompt_for_parameters=False,
+        )
+
+    def _locate_analysis_point(self, artifact_id: str, x: float, y: float) -> None:
+        artifact = self.project.get_analysis_artifact(artifact_id)
+        if artifact is None or not artifact.is_current or not (math.isfinite(x) and math.isfinite(y)):
+            return
+        self._highlight_result_geometry(artifact, (x, y))
+
+    def _locate_analysis_particle(self, artifact_id: str, index: int) -> None:
+        artifact = self.project.get_analysis_artifact(artifact_id)
+        if artifact is None or not artifact.is_current:
+            self.statusBar().showMessage("粒子结果已失效，请先重新计算。", 5000)
+            return
+        canvas = self._canvases.get(artifact.source_document_id)
+        if canvas is None:
+            self.statusBar().showMessage("来源图片尚未打开。", 5000)
+            return
+        conversion = self._analysis_conversion_payloads.get(artifact_id)
+        if conversion is None:
+            try:
+                conversion = rebuild_analysis_conversion_payload(
+                    artifact,
+                    asset_root=project_assets_root(self._project_path) if self._project_path else self._session_analysis_root,
+                    asset_source_paths=self._session_analysis_assets,
+                )
+            except (ValueError, KeyError, TypeError, OSError) as exc:
+                canvas.clear_analysis_highlight()
+                self.statusBar().showMessage(f"无法定位此粒子：{exc}", 5000)
+                return
+            self._analysis_conversion_payloads[artifact_id] = conversion
+        if not isinstance(conversion, ParticleConversionPayload):
+            return
+        candidate = next((item for item in conversion.candidates if item.index == index), None)
+        if candidate is None or not candidate.rings:
+            canvas.clear_analysis_highlight()
+            self.statusBar().showMessage("此粒子没有可定位的轮廓。", 5000)
+            return
+        self._highlight_result_geometry(artifact, candidate.centroid_px, candidate.rings, conversion.viewport_origin)
+
+    def _highlight_result_geometry(
+        self,
+        artifact: AnalysisArtifact,
+        center: tuple[float, float],
+        rings: tuple[tuple[tuple[float, float], ...], ...] = (),
+        origin: tuple[int, int] = (0, 0),
+    ) -> None:
+        canvas = self._canvases.get(artifact.source_document_id)
+        if canvas is None:
+            return
+        descriptor = artifact.source_descriptor
+        if origin == (0, 0):
+            origin = (descriptor.origin if descriptor else None) or self._analysis_conversion_offsets.get(artifact.id, origin)
+        self._set_current_document(artifact.source_document_id)
+        if isinstance(canvas, DigitalSlideCanvas) and descriptor and descriptor.focus is not None:
+            canvas.set_focus_index(descriptor.focus)
+        ox, oy = origin
+        canvas.highlight_analysis_geometry(
+            Point(center[0] + ox, center[1] + oy),
+            (tuple(Point(x + ox, y + oy) for x, y in ring) for ring in rings),
         )
 
     def _on_analysis_locate_requested(self, payload: object) -> None:
@@ -12365,6 +12466,7 @@ class MainWindow(QMainWindow):
                 generation=request.generation,
                 tool=AnalysisTool.SKELETON,
                 source=source_context,
+                browsing_context=self._analysis_browsing_context(),
             )
         )
         self.statusBar().showMessage(
@@ -12730,18 +12832,16 @@ class MainWindow(QMainWindow):
         initial_dir = self._preferred_dialog_directory(
             recent_dir=self._app_settings.recent_export_dir,
         )
-        default_name = (
-            "analysis.csv"
-            if len(artifacts) == 1
-            and (payload.selected_table_name or payload.selected_curve_name)
-            else "analysis-results.xlsx"
-        )
+        detail = payload.selected_table_name or payload.selected_curve_name
+        if detail and len(artifacts) != 1:
+            return
+        default_name = "analysis.csv" if detail else "analysis-results.xlsx"
+        formats = "CSV 表格 (*.csv)" if detail else "Excel 工作簿 (*.xlsx);;便携分析包 ZIP (*.zip)"
         selected_path, selected_filter = QFileDialog.getSaveFileName(
             self,
-            "导出分析结果",
+            f"导出 {detail}" if detail else f"导出分析结果（{len(artifacts)} 项）",
             str(initial_dir / default_name),
-            "Excel 工作簿 (*.xlsx);;便携分析包 ZIP (*.zip);;"
-            "CSV 表格 (*.csv)",
+            formats,
         )
         if not selected_path:
             return
@@ -12749,47 +12849,35 @@ class MainWindow(QMainWindow):
             self._analysis_result_name_maps()
         )
         selected_suffix = Path(selected_path).suffix.casefold()
-        if "ZIP" in selected_filter or selected_suffix == ".zip":
+        asset_root = project_assets_root(self._project_path) if self._project_path else self._session_analysis_root
+        if detail:
+            export_csv = (
+                self.analysis_export_service.export_curve_csv if payload.selected_curve_name
+                else self.analysis_export_service.export_table_csv
+            )
+            result = export_csv(
+                artifacts[0], detail, selected_path,
+                asset_root=asset_root, asset_source_paths=self._session_analysis_assets,
+            )
+        elif "ZIP" in selected_filter or selected_suffix == ".zip":
             result = self.analysis_export_service.export_portable_package(
                 artifacts,
                 selected_path,
-                asset_root=(
-                    project_assets_root(self._project_path)
-                    if self._project_path is not None
-                    else self._session_analysis_root
-                ),
+                asset_root=asset_root,
                 asset_source_paths=self._session_analysis_assets,
                 document_names=document_names,
                 roi_names=roi_names,
                 measurement_names=measurement_names,
             )
         elif "CSV" in selected_filter or selected_suffix == ".csv":
-            if len(artifacts) != 1 or not (
-                payload.selected_table_name or payload.selected_curve_name
-            ):
-                QMessageBox.warning(
-                    self,
-                    "导出分析结果",
-                    "CSV 只能导出当前单个分析结果中选中的一张详细表或曲线；"
-                    "若需导出多个结果，请选择 Excel 工作簿。",
-                )
-                return
-            if payload.selected_curve_name:
-                result = self.analysis_export_service.export_curve_csv(
-                    artifacts[0],
-                    payload.selected_curve_name,
-                    selected_path,
-                )
-            else:
-                result = self.analysis_export_service.export_table_csv(
-                    artifacts[0],
-                    payload.selected_table_name or "",
-                    selected_path,
-                )
+            QMessageBox.warning(self, "导出分析结果", "请从详细表或曲线页选择要导出的 CSV。")
+            return
         else:
             result = self.analysis_export_service.export_workbook(
                 artifacts,
                 selected_path,
+                asset_root=asset_root,
+                asset_source_paths=self._session_analysis_assets,
                 document_names=document_names,
                 roi_names=roi_names,
                 measurement_names=measurement_names,
@@ -25192,6 +25280,7 @@ class MainWindow(QMainWindow):
         return total_removed
 
     def _on_tab_changed(self, index: int) -> None:
+        self._analysis_document_switches += 1
         if self.scale_preview.editing:
             self._inspector_scale_return_page = self._records_page
         else:
@@ -25203,15 +25292,6 @@ class MainWindow(QMainWindow):
             return
         self.image_list.setCurrentRow(index)
         current_document = self.current_document()
-        active_analysis = self.image_analysis_task_controller.active_request
-        if (
-            active_analysis is not None
-            and (
-                current_document is None
-                or active_analysis.document_id != current_document.id
-            )
-        ):
-            self.image_analysis_task_controller.cancel()
         if (
             self._display_adjustment_dialog is not None
             and self._display_adjustment_document_id

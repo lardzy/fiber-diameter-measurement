@@ -178,7 +178,7 @@ class ImageBatchProcessingDialog(QDialog):
         self._populate_recipe()
         self._populate_documents()
         self._invalidate_preflight(
-            "请选择普通图片，然后执行资源预检。"
+            "请选择普通图片，预检配方与资源。"
         )
 
     @property
@@ -211,7 +211,7 @@ class ImageBatchProcessingDialog(QDialog):
         if request is None:
             self._status_label.setText("请至少选择一张普通图片。")
             return
-        self._status_label.setText("正在检查内存和磁盘空间…")
+        self._status_label.setText("正在检查逐图配方、内存和磁盘空间…")
         self._preflight_button.setEnabled(False)
         self.preflightRequested.emit(request)
 
@@ -264,45 +264,41 @@ class ImageBatchProcessingDialog(QDialog):
             if item_estimate is None:
                 status_item.setText("未获得预检结果")
                 status_item.setToolTip("宿主没有返回此图片的资源估算。")
-            elif item_estimate.allowed:
-                status_item.setText("预检通过")
+            elif item_estimate.allowed and estimate.disk_allowed:
+                status_item.setText("可执行")
                 status_item.setToolTip(
                     "预计峰值 "
                     f"{_format_bytes(item_estimate.estimated_peak_bytes)}；"
                     "尚未开始处理。"
                 )
             else:
-                status_item.setText("资源阻断")
-                status_item.setToolTip(item_estimate.reason)
+                category = "配方不适用" if item_estimate.incompatible else "资源不足"
+                reason = item_estimate.reason or estimate.reason
+                status_item.setText(f"{category} · {reason}")
+                status_item.setToolTip(reason)
+        self._documents_table.resizeRowsToContents()
+        ready = sum(item.allowed for item in estimate.items)
         if missing_estimates:
             self._status_label.setText(
-                "资源预检结果不完整，请重新预检后再开始批处理。"
+                "预检结果不完整，请重新预检。"
             )
         elif estimate.allowed:
-            blocked = sum(
-                not item.allowed
-                for item in estimate.items
-                if item.document_id in signature
-            )
+            blocked = len(estimate.items) - ready
             self._status_label.setText(
-                "资源预检通过。"
-                + (
-                    f"其中 {blocked} 张将被单独阻断，其余图片仍可继续。"
-                    if blocked
-                    else "可以开始批处理。"
-                )
+                f"{ready} 张可执行" + (f"，将跳过 {blocked} 张。" if blocked else "。")
             )
         else:
             self._status_label.setText(
-                estimate.reason or "资源预检未通过，无法开始批处理。"
+                estimate.reason or "所选图片均无法执行，原因见对应行。"
             )
+        self._start_button.setText(f"处理可执行的 {ready} 张" if estimate.allowed else "开始批处理")
         self._update_actions()
 
     def apply_preflight_error(self, message: str) -> None:
         """Return the dialog to a retryable state after host preflight failure."""
 
         self._invalidate_preflight(
-            "资源预检失败："
+            "预检失败："
             + (str(message or "").strip() or "未提供具体原因。")
         )
 
@@ -317,14 +313,11 @@ class ImageBatchProcessingDialog(QDialog):
         self._progress_bar.setValue(0)
         self._phase_label.setText("预扫描")
         self._status_label.setText("已提交批处理请求，等待真实进度…")
-        for row, option in enumerate(self._documents):
-            if (
-                option.document_id in self._preflight_signature
-                and option.enabled
-            ):
-                self._documents_table.item(
-                    row, self._COLUMN_STATUS
-                ).setText("等待处理")
+        if self._preflight is not None:
+            for estimate in self._preflight.items:
+                row = self._row_for_document(estimate.document_id)
+                if row >= 0 and estimate.allowed:
+                    self._documents_table.item(row, self._COLUMN_STATUS).setText("等待处理")
 
     def apply_progress(self, update: BatchProgressUpdate) -> bool:
         if not isinstance(update, BatchProgressUpdate):
@@ -392,8 +385,12 @@ class ImageBatchProcessingDialog(QDialog):
             if row < 0:
                 continue
             item = self._documents_table.item(row, self._COLUMN_STATUS)
-            item.setText(status_text[item_result.status])
+            status = status_text[item_result.status]
+            if item_result.status in {BatchItemStatus.FAILED, BatchItemStatus.RESOURCE_BLOCKED}:
+                status = f"{status} · {item_result.message}"
+            item.setText(status)
             item.setToolTip(item_result.message)
+        self._documents_table.resizeRowsToContents()
         self._progress_bar.setValue(100)
         self._phase_label.setText(
             "等待项目提交"
@@ -482,8 +479,13 @@ class ImageBatchProcessingDialog(QDialog):
             if row < 0:
                 continue
             item = self._documents_table.item(row, self._COLUMN_STATUS)
-            item.setText(update.status)
+            item.setText(
+                f"{update.status} · {update.message}"
+                if update.status in {"提交失败", "来源已变化"} and update.message
+                else update.status
+            )
             item.setToolTip(update.message)
+        self._documents_table.resizeRowsToContents()
         self.set_commit_summary(summary, completed=True)
 
     def closeEvent(self, event: QCloseEvent) -> None:
@@ -733,7 +735,7 @@ class ImageBatchProcessingDialog(QDialog):
 
     def _on_selection_changed(self) -> None:
         self._update_selection_summary()
-        self._invalidate_preflight("图片选择已变化，请重新执行资源预检。")
+        self._invalidate_preflight("图片选择已变化，请重新预检。")
         request = self.current_request()
         self.selectionChanged.emit(
             () if request is None else request.document_ids
@@ -755,15 +757,16 @@ class ImageBatchProcessingDialog(QDialog):
     def _invalidate_preflight(self, message: str) -> None:
         self._preflight = None
         self._preflight_signature = ()
+        self._start_button.setText("开始批处理")
         self._memory_value.setText("等待预检")
         self._output_value.setText("等待预检")
         self._disk_value.setText("等待预检")
         self._status_label.setText(message)
         for row, option in enumerate(self._documents):
             if option.enabled:
-                self._documents_table.item(
-                    row, self._COLUMN_STATUS
-                ).setText("等待预检")
+                item = self._documents_table.item(row, self._COLUMN_STATUS)
+                item.setText("等待预检")
+                item.setToolTip("")
         self._update_actions()
 
     def _emit_start_request(self) -> None:
@@ -775,12 +778,12 @@ class ImageBatchProcessingDialog(QDialog):
             self._preflight is None
             or self._preflight_signature != request.document_ids
         ):
-            self._status_label.setText("开始前必须完成当前选择的资源预检。")
+            self._status_label.setText("请先预检当前选择。")
             self.request_preflight()
             return
         if not self._preflight.allowed:
             self._status_label.setText(
-                self._preflight.reason or "资源预检未通过，不能开始批处理。"
+                self._preflight.reason or "所选图片均无法执行，原因见对应行。"
             )
             return
         self.batchStartRequested.emit(request)

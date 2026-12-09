@@ -1260,6 +1260,12 @@ class DocumentCanvas(QWidget):
         self._scale_anchor_preview_point: Point | None = None
         self._roi_capture: _RoiCaptureSession | None = None
         self._project_rois: tuple[ProjectRoi, ...] = ()
+        self._analysis_highlight = QPainterPath()
+        self._analysis_highlight_point: Point | None = None
+        self._analysis_highlight_focus: int | None = None
+        self._analysis_highlight_timer = QTimer(self)
+        self._analysis_highlight_timer.setSingleShot(True)
+        self._analysis_highlight_timer.timeout.connect(self.clear_analysis_highlight)
         self._project_roi_lookup: dict[str, ProjectRoi] = {}
         self._project_roi_paths: tuple[tuple[ProjectRoi, QPainterPath], ...] = ()
         self._project_roi_visual_revision = 0
@@ -1506,6 +1512,7 @@ class DocumentCanvas(QWidget):
         self.update()
 
     def set_document(self, document: ImageDocument, image: QImage) -> None:
+        self.clear_analysis_highlight()
         self._zoom_transition.reset()
         professional = getattr(self, "_professional_controller", None)
         if professional is not None:
@@ -1566,6 +1573,7 @@ class DocumentCanvas(QWidget):
         self.update()
 
     def clear_document(self) -> None:
+        self.clear_analysis_highlight()
         self._zoom_transition.reset()
         professional = getattr(self, "_professional_controller", None)
         if professional is not None:
@@ -5017,6 +5025,46 @@ class DocumentCanvas(QWidget):
             self._zoom_transition.publish((self.visibleRegion() - event.region()).isEmpty())
         painter = QPainter(self)
         self._paint_document_view(painter, event.region())
+        if self._analysis_highlight_point is not None and self._analysis_highlight_focus == self._viewport_focus_index():
+            transform = self._paint_context().image_to_widget_transform
+            path = transform.map(self._analysis_highlight)
+            if path.isEmpty():
+                point = self.image_to_widget(self._analysis_highlight_point)
+                path.addEllipse(point, 6, 6)
+                path.moveTo(point.x() - 10, point.y())
+                path.lineTo(point.x() + 10, point.y())
+                path.moveTo(point.x(), point.y() - 10)
+                path.lineTo(point.x(), point.y() + 10)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor("#263238"), 4))
+            painter.drawPath(path)
+            painter.setPen(QPen(QColor("#FFD54F"), 2))
+            painter.fillPath(path, QColor(255, 213, 79, 64))
+            painter.drawPath(path)
+
+    def highlight_analysis_geometry(self, center: Point, rings: Iterable[Iterable[Point]] = ()) -> None:
+        """Briefly show analysis geometry on the live canvas at its current zoom."""
+        path = QPainterPath()
+        for ring in rings:
+            polygon = QPolygonF([QPointF(point.x, point.y) for point in ring])
+            if len(polygon) >= 3:
+                path.addPolygon(polygon)
+                path.closeSubpath()
+        self._analysis_highlight = path
+        self._analysis_highlight_point = center
+        self._analysis_highlight_focus = self._viewport_focus_index()
+        if not self.rect().contains(self.image_to_widget(center).toPoint()):
+            self.center_on_image_point(center)
+        self._analysis_highlight_timer.start(4000)
+        self.update()
+
+    def clear_analysis_highlight(self) -> None:
+        self._analysis_highlight_timer.stop()
+        if self._analysis_highlight_point is not None:
+            self._analysis_highlight = QPainterPath()
+            self._analysis_highlight_point = None
+            self.update()
 
     def _paint_document_view(self, painter: QPainter, region: QRegion) -> None:
         painter.fillRect(self.rect(), canvas_workspace_background(self.palette()))
@@ -5114,6 +5162,7 @@ class DocumentCanvas(QWidget):
 
     def hideEvent(self, event) -> None:
         """Stop producers owned by a canvas that is no longer visible."""
+        self.clear_analysis_highlight()
         self._zoom_transition.reset()
         self._cancel_measurement_label_gesture()
         self._annotation_handoff_id = None

@@ -151,6 +151,66 @@ class MainWindowImageProcessingIntegrationTests(unittest.TestCase):
         workbench.assert_called_once_with(ImageOperation.COLOR_BALANCE)
         display.assert_not_called()
 
+    def test_menu_append_and_cancelled_source_switch_preserve_draft_history(self) -> None:
+        window, _ = self._window()
+        a = self._mount_document(window, name="source-A")
+        b = self._mount_document(window, name="source-B")
+        window._set_current_document(a.id)
+        actions = window._image_operation_actions
+        actions[ImageOperation.GAUSSIAN_BLUR.value].trigger()
+        bench = window._image_processing_workbench
+        original_steps = bench.operation_steps()
+        actions[ImageOperation.INVERT.value].trigger()
+        self.assertEqual(bench.operation_steps()[:-1], original_steps)
+        bench._undo_button.click()
+        self.assertEqual(bench.operation_steps(), original_steps)
+        window._last_successful_image_recipe = ImageProcessingRecipe((
+            ImageOperationSpec(ImageOperation.INVERT.value, {}),
+        ))
+        window.repeat_last_image_processing_action.setEnabled(True)
+        window._set_current_document(b.id)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel) as ask:
+            window.repeat_last_image_processing_action.trigger()
+        self.assertIn("source-A", ask.call_args.args[2])
+        self.assertIn("source-B", ask.call_args.args[2])
+        self.assertIs(bench, window._image_processing_workbench)
+        self.assertEqual(window._image_processing_source_context.document_id, a.id)
+        self.assertEqual(bench.operation_steps(), original_steps)
+        self.assertEqual(window.current_document().id, b.id)
+        bench._redo_button.click()
+        self.assertEqual(bench.operation_steps()[-1].operation_id, ImageOperation.INVERT.value)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Ok):
+            window.repeat_last_image_processing_action.trigger()
+        self.assertEqual(window._image_processing_source_context.document_id, b.id)
+        self.assertEqual(len(window._image_processing_workbench.operation_steps()), 1)
+
+    def test_changed_roi_cancel_keeps_original_steps_and_scope(self) -> None:
+        window, _ = self._window()
+        doc = self._mount_document(window, name="regions")
+        bench = window._open_image_processing_workbench(ImageOperation.GAUSSIAN_BLUR)
+        roi = ProjectRoi(id="roi-new", document_id=doc.id, name="左侧",
+                         geometry=RectangleRoiGeometry(0, 0, 3, 3))
+        window.project.project_rois.append(roi)
+        window._selected_project_roi_ids = (roi.id,)
+        window._refresh_project_roi_ui()
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel) as ask:
+            window._image_operation_actions[ImageOperation.INVERT.value].trigger()
+        self.assertIn("左侧", ask.call_args.args[2])
+        self.assertEqual(len(bench.operation_steps()), 1)
+        self.assertIsNone(window._image_processing_source_context.roi_snapshot)
+
+    def test_direct_type_menu_appends_conversion_to_draft_as_one_edit(self) -> None:
+        window, _ = self._window()
+        self._mount_document(window, name="rgb", plane=self._plane(pixel_type=RasterPixelType.RGB8))
+        bench = window._open_image_processing_workbench(ImageOperation.INVERT)
+        original = bench.operation_steps()
+        window._direct_type_actions["gray16"].trigger()
+        self.assertEqual(bench.operation_steps()[:1], original)
+        self.assertEqual(bench.current_output_state().pixel_type, RasterPixelType.GRAY16)
+        self.assertEqual(len(bench.operation_steps()), 3)
+        bench._undo_button.click()
+        self.assertEqual(bench.operation_steps(), original)
+
     @staticmethod
     def _result(
         document_id: str,

@@ -38,6 +38,36 @@ from fdm.ui.main_window import (
 
 
 class MainWindowImageBatchIntegrationTests(unittest.TestCase):
+    def test_mixed_canny_preflight_matches_execution_and_preserves_sources(self) -> None:
+        window, _directory = self._window()
+        first = self._mount(window, "8-bit", self._plane(37))
+        second = self._mount(window, "16-bit", RasterPlane(
+            width=8, height=6, pixel_type=RasterPixelType.GRAY16,
+            data=b"\x00\x04" * 48,
+        ))
+        inputs = [window._rasters[item.id].sha256() for item in (first, second)]
+        recipe = ImageProcessingRecipe.from_operations((
+            ImageOperationSpec("canny_edges", {"threshold_low": 50.0, "threshold_high": 150.0}),
+        ))
+        with patch.object(window, "_choose_saved_image_processing_recipe", return_value=(recipe, "Canny")):
+            window.image_batch_processing_action.trigger()
+        self._events()
+        dialog = window._image_batch_dialog
+        assert dialog is not None
+        self.assertEqual(dialog._documents_table.item(0, 3).text(), "可执行")
+        self.assertIn("8 位", dialog._documents_table.item(1, 3).text())
+        self.assertIn("转换位深", dialog._documents_table.item(1, 3).text())
+        self.assertEqual(dialog._start_button.text(), "处理可执行的 1 张")
+        dialog._start_button.click()
+        self.assertTrue(window.image_batch_task_controller.wait_for_done())
+        self._events(30)
+        self.assertEqual(dialog._documents_table.item(0, 3).text(), "已加入项目")
+        self.assertIn("转换位深", dialog._documents_table.item(1, 3).text())
+        derived = [item for item in window.project.documents if item.derivation]
+        self.assertEqual(len(derived), 1)
+        self.assertEqual(derived[0].derivation.source_document_id, first.id)
+        self.assertEqual([window._rasters[item.id].sha256() for item in (first, second)], inputs)
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
@@ -282,7 +312,7 @@ class MainWindowImageBatchIntegrationTests(unittest.TestCase):
             ),
             1,
         )
-        self.assertEqual(dialog._documents_table.item(0, 3).text(), "提交失败")
+        self.assertIn("注入的单项写入失败", dialog._documents_table.item(0, 3).text())
         self.assertEqual(dialog._documents_table.item(1, 3).text(), "已加入项目")
         self.assertIn("提交失败 1 张", dialog._summary_label.text())
 
@@ -302,10 +332,7 @@ class MainWindowImageBatchIntegrationTests(unittest.TestCase):
 
         commit.assert_not_called()
         self.assertEqual(len(window.project.documents), 1)
-        self.assertEqual(
-            dialog._documents_table.item(0, 3).text(),
-            "来源已变化",
-        )
+        self.assertIn("来源已变化", dialog._documents_table.item(0, 3).text())
 
     def test_stale_or_cancelled_result_never_commits(self) -> None:
         window, _root = self._window()

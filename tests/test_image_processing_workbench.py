@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 try:
     import numpy as np
+    from PySide6.QtCore import QPoint, QRect, Qt
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import (
         QApplication,
         QCheckBox,
@@ -26,6 +28,7 @@ try:
     from fdm.cancellation import CancellationToken
     from fdm.image_processing_models import (
         ImageOperationSpec,
+        ImageProcessingRecipe,
         RasterSemantic,
     )
     from fdm.raster import RasterPixelType, RasterPlane
@@ -126,7 +129,7 @@ class ImageProcessingWorkbenchTests(unittest.TestCase):
         try:
             self.assertFalse(dialog.isModal())
             self.assertEqual(dialog.windowTitle(), "图像处理工作台")
-            self.assertGreaterEqual(dialog.minimumWidth(), 780)
+            self.assertLessEqual(dialog.minimumWidth(), 640)
             self.assertGreaterEqual(dialog.minimumHeight(), 520)
             self.assertIn("源图片", dialog._source_label.text())  # noqa: SLF001
             self.assertIn("显微图像一", dialog._source_label.text())  # noqa: SLF001
@@ -140,6 +143,260 @@ class ImageProcessingWorkbenchTests(unittest.TestCase):
             self.assertEqual(categories, ["类型", "调整", "变换", "处理"])
         finally:
             dialog.close()
+
+    def test_step_scope_comparison_and_generation_use_expected_pixels(self) -> None:
+        dialog = ImageProcessingWorkbench(self.source, source_document_id="source")
+        previews, generated = [], []
+        dialog.previewChanged.connect(previews.append)
+        dialog.derivedImageReady.connect(generated.append)
+        try:
+            dialog.append_operation("invert")
+            dialog.append_operation("invert")
+            dialog._steps_list.setCurrentRow(0)
+            dialog.request_preview()
+            self._wait_until(lambda: len(previews) == 1)
+            self.assertEqual(previews[-1].raster.data, self.source.data)
+            self.assertIn("全部 2 步", dialog._preview_state.text())
+            history = tuple(dialog._undo_stack)
+            dialog._step_preview_button.click()
+            self.assertIn("正在更新", dialog._preview_state.text())
+            dialog.request_preview()
+            self._wait_until(lambda: len(previews) == 2)
+            np.testing.assert_array_equal(
+                raster_plane_to_array(previews[-1].raster), 255 - raster_plane_to_array(self.source)
+            )
+            self.assertIn("第 1/2 步", dialog._preview_state.text())
+            dialog._preview_view.set_zoom_factor(2)
+            dialog._original_button.click()
+            image = dialog._preview_view._pixmap_item.pixmap().toImage()
+            self.assertEqual(image.pixelColor(0, 0).red(), 0)
+            self.assertEqual(dialog._preview_view.zoom_factor(), 2)
+            dialog._step_preview_button.click()
+            self.assertEqual(tuple(dialog._undo_stack), history)
+            self.assertIn("全部 2 步", dialog._generate_button.text())
+            dialog._generate_button.click()
+            self._wait_until(lambda: len(generated) == 1)
+            self.assertEqual(generated[0].raster.data, self.source.data)
+            self.assertEqual(len(generated[0].recipe.operations), 2)
+            dialog._undo_button.click()
+            self.assertEqual(len(dialog.operation_steps()), 1)
+            dialog._redo_button.click()
+            self.assertEqual(len(dialog.operation_steps()), 2)
+            dialog.append_operation("invert")
+            self.assertIn("全部 3 步", dialog._preview_state.text())
+            self.assertEqual(dialog._steps_list.currentRow(), 2)
+        finally:
+            dialog.close()
+            dialog.task_controller.wait_for_done()
+
+    def test_blocked_step_can_be_repaired_and_the_insertion_undone(self) -> None:
+        dialog = ImageProcessingWorkbench(self.source, source_document_id="source")
+        generated = []
+        dialog.derivedImageReady.connect(generated.append)
+        try:
+            dialog.append_operation("skeletonize")
+            skeleton = dialog.operation_steps()[0]
+            self.assertIn("需修正", dialog._steps_list.item(0).text())
+            self.assertFalse(dialog._repair_button.isHidden())
+            self.assertFalse(dialog._generate_button.isEnabled())
+            dialog._add_step_button.click()
+            self.assertEqual(dialog.operation_steps(), (skeleton,))
+            dialog._repair_button.click()
+            self.assertEqual([s.operation_id for s in dialog.operation_steps()], ["binarize", "skeletonize"])
+            self.assertEqual(dialog._steps_list.currentRow(), 0)
+            self.assertIn("第 1/2 步", dialog._preview_state.text())
+            self.assertEqual(dialog.operation_steps()[1], skeleton)
+            self.assertTrue(dialog._generate_button.isEnabled())
+            dialog._undo_button.click()
+            self.assertEqual(dialog.operation_steps(), (skeleton,))
+            self.assertFalse(dialog._repair_button.isHidden())
+            dialog._redo_button.click()
+            dialog._generate_button.click()
+            self._wait_until(lambda: len(generated) == 1)
+            self.assertIs(generated[0].output_semantic, RasterSemantic.BINARY_MASK)
+        finally:
+            dialog.close()
+            dialog.task_controller.wait_for_done()
+
+    def test_large_gaussian_and_overview_sample_picker_keep_full_recipe(self) -> None:
+        import cv2
+
+        rows, cols = np.ogrid[:2600, :2600]
+        pixels = ((rows + cols) % 11 * 19).astype(np.uint8)
+        source = array_to_raster_plane(pixels)
+        dialog = ImageProcessingWorkbench(source, source_document_id="large")
+        previews = []
+        dialog.previewChanged.connect(previews.append)
+        try:
+            dialog.resize(800, 600)
+            dialog.show()
+            self.app.processEvents()
+            self.assertEqual(dialog._side_tabs.count(), 2)
+            self.assertTrue(dialog._undo_button.isVisibleTo(dialog))
+            dialog.append_operation("gaussian_blur")
+            steps = dialog.operation_steps()
+            sigma = steps[0].parameters["sigma_x"]
+            expected = cv2.GaussianBlur(pixels, (0, 0), sigma)
+            dialog.request_preview()
+            self._wait_until(lambda: len(previews) == 1)
+            x, y, w, h = dialog._preview_snapshot.bounds
+            self.assertLess(w * h, workbench_module.PREVIEW_MAX_PIXELS)
+            np.testing.assert_array_equal(raster_plane_to_array(previews[0].raster), expected[y:y+h, x:x+w])
+            view = dialog._preview_view
+            view.set_zoom_factor(1.25)
+            view.centerOn(460, 510)
+            center = view.mapToScene(view.viewport().rect().center())
+            dialog._original_button.click()
+            self.assertEqual(view.mapToScene(view.viewport().rect().center()), center)
+            dialog._final_preview_button.click()
+            self.assertEqual(view.mapToScene(view.viewport().rect().center()), center)
+            dialog._pick_sample_button.click()
+            extent = view.sceneRect()
+            start = view.mapFromScene(extent.width() * .3, extent.height() * .3)
+            end = view.mapFromScene(extent.width() * .45, extent.height() * .4)
+            QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=start)
+            QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=end)
+            dialog.request_preview()
+            self._wait_until(lambda: len(previews) == 2)
+            x, y, w, h = dialog._preview_snapshot.bounds
+            self.assertLess(w, 500)
+            self.assertGreater(w, 300)
+            np.testing.assert_array_equal(raster_plane_to_array(previews[1].raster), expected[y:y+h, x:x+w])
+            self.assertEqual(dialog.operation_steps(), steps)
+            self.assertEqual(len(dialog._undo_stack), 1)
+            self.assertAlmostEqual(view.zoom_factor(), 1.25)
+            dialog.resize(1150, 760)
+            self.app.processEvents()
+            self.assertEqual(dialog._side_tabs.count(), 0)
+            self.assertTrue(dialog._parameters_panel.isVisibleTo(dialog))
+        finally:
+            dialog.close()
+            dialog.task_controller.wait_for_done()
+
+    def test_16bit_canny_offers_explicit_editable_conversion(self) -> None:
+        pixels = np.zeros((48, 64), dtype=np.uint16)
+        pixels[8:40, 10:50] = 30000
+        dialog = ImageProcessingWorkbench(array_to_raster_plane(pixels), source_document_id="16bit")
+        results = []
+        dialog.derivedImageReady.connect(results.append)
+        try:
+            dialog.append_operation("canny_edges")
+            canny = dialog.operation_steps()[0]
+            self.assertEqual(dialog._repair_button.text(), "在此步前转换为 8 位…")
+            self.assertFalse(dialog._generate_button.isEnabled())
+            dialog._repair_button.click()
+            conversion, following = dialog.operation_steps()
+            self.assertEqual(following, canny)
+            self.assertEqual(conversion.parameters["target_type"], "uint8")
+            self.assertEqual(conversion.parameters["scale_mode"], "preserve_values")
+            mapping = dialog._parameter_widgets["scale_mode"]
+            mapping.setCurrentIndex(mapping.findData("full_type_range"))
+            self.assertEqual(dialog.operation_steps()[0].parameters["scale_mode"], "full_type_range")
+            dialog._generate_button.click()
+            self._wait_until(lambda: bool(results))
+            self.assertEqual(results[0].raster.pixel_type, RasterPixelType.GRAY8)
+            self.assertGreater(np.count_nonzero(raster_plane_to_array(results[0].raster)), 0)
+            dialog._undo_button.click()
+            dialog._undo_button.click()
+            self.assertEqual(dialog.operation_steps(), (canny,))
+            self.assertFalse(dialog._generate_button.isEnabled())
+        finally:
+            dialog.close()
+            dialog.task_controller.wait_for_done()
+
+    def test_atomic_append_and_final_lock(self) -> None:
+        release = threading.Event()
+
+        def hold_final(request, token):
+            if request.kind == WorkbenchTaskKind.FINAL:
+                release.wait(3)
+            return execute_workbench_request(request, token)
+
+        dialog = ImageProcessingWorkbench(self.source, source_document_id="source", executor=hold_final)
+        try:
+            dialog.append_operation("invert")
+            old_steps = dialog.operation_steps()
+            old_history = tuple(dialog._undo_stack)
+            with self.assertRaises(ValueError):
+                dialog.append_steps((
+                    dialog.make_default_operation_spec("skeletonize"),
+                    dialog.make_default_operation_spec("invert"),
+                ))
+            self.assertEqual(dialog.operation_steps(), old_steps)
+            self.assertEqual(tuple(dialog._undo_stack), old_history)
+            dialog.append_steps((
+                ImageOperationSpec("convert_type", {"target_type": "uint16"}),
+                ImageOperationSpec("invert"),
+            ))
+            self.assertEqual(dialog.current_output_state().pixel_type, RasterPixelType.GRAY16)
+            self.assertEqual(dialog._steps_list.currentRow(), 2)
+            dialog._undo_button.click()
+            self.assertEqual(dialog.operation_steps(), old_steps)
+            dialog._redo_button.click()
+            dialog.generate_derived_image()
+            self.assertTrue(dialog.task_controller.is_busy(WorkbenchTaskKind.FINAL))
+            with self.assertRaisesRegex(ValueError, "已锁定"):
+                dialog.append_step(ImageOperationSpec("invert"))
+            self.assertFalse(dialog._undo_button.isEnabled())
+            self.assertFalse(dialog._parameter_scroll.isEnabled())
+            self.assertEqual(len(dialog.operation_steps()), 3)
+        finally:
+            release.set()
+            dialog.close()
+            dialog.task_controller.wait_for_done()
+
+    def test_loaded_recipe_validates_last_step_before_replacing_draft(self) -> None:
+        source = array_to_raster_plane(np.arange(64, dtype=np.uint16).reshape(8, 8))
+        dialog = ImageProcessingWorkbench(source, source_document_id="source")
+        try:
+            dialog.append_operation("invert")
+            dialog.append_operation("gaussian_blur")
+            dialog._undo_button.click()
+            dialog._step_preview_button.click()
+            old_draft = (dialog.operation_steps(), tuple(dialog._undo_stack), tuple(dialog._redo_stack))
+            old_view = dialog._preview_state.text()
+            for blocked in ("skeletonize", "canny_edges"):
+                with self.subTest(blocked=blocked):
+                    recipe = ImageProcessingRecipe.from_operations((
+                        dialog.make_default_operation_spec("invert"),
+                        dialog.make_default_operation_spec(blocked),
+                    ))
+                    with self.assertRaises(ValueError):
+                        dialog.apply_loaded_recipe(recipe)
+                    self.assertEqual((dialog.operation_steps(), tuple(dialog._undo_stack), tuple(dialog._redo_stack)), old_draft)
+                    self.assertEqual(dialog._preview_state.text(), old_view)
+        finally:
+            dialog.close()
+            dialog.task_controller.wait_for_done()
+
+    def test_narrow_window_keeps_canvas_history_and_recipe_actions_reachable(self) -> None:
+        dialog = ImageProcessingWorkbench(self.source, source_document_id="source")
+        saved = []
+        dialog.recipeSaveRequested.connect(saved.append)
+        try:
+            dialog.append_operation("gaussian_blur")
+            for width in (640, 800):
+                dialog.resize(width, 560)
+                dialog.show()
+                self.app.processEvents()
+                self.assertEqual(dialog.width(), width)
+                self.assertEqual(dialog._side_tabs.count(), 2)
+                for control in (dialog._preview_view, dialog._generate_button, dialog._undo_button,
+                                dialog._pick_sample_button):
+                    self.assertTrue(control.isVisibleTo(dialog))
+                    self.assertTrue(dialog.rect().contains(QRect(control.mapTo(dialog, QPoint()), control.size())))
+                if width == 640:
+                    menu = dialog._recipe_menu_button.menu()
+                    menu.aboutToShow.emit()
+                    self.assertTrue(dialog._recipe_menu_button.isVisibleTo(dialog))
+                    self.assertEqual([action.text() for action in menu.actions()], ["保存配方…", "载入配方…", "批量应用…"])
+                    menu.actions()[0].trigger()
+                    self.assertEqual(saved, [dialog.current_recipe()])
+                else:
+                    self.assertTrue(dialog._save_recipe_button.isVisibleTo(dialog))
+        finally:
+            dialog.close()
+            dialog.task_controller.wait_for_done()
 
     def test_fft_power_spectrum_is_replay_only_in_workbench(self) -> None:
         dialog = ImageProcessingWorkbench(
@@ -189,6 +446,8 @@ class ImageProcessingWorkbenchTests(unittest.TestCase):
             self.assertFalse(dialog._remove_step_button.isEnabled())  # noqa: SLF001
             self.assertFalse(dialog._save_recipe_button.isEnabled())  # noqa: SLF001
             self.assertFalse(dialog._batch_apply_button.isEnabled())  # noqa: SLF001
+            with self.assertRaisesRegex(ValueError, "已锁定"):
+                dialog.append_steps((ImageOperationSpec("invert"),))
             self.assertIn(
                 "仅供旧项目重放",
                 dialog._save_recipe_button.toolTip(),  # noqa: SLF001

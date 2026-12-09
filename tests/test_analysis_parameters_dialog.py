@@ -234,6 +234,22 @@ def test_profile_preview_reports_missing_selection_without_starting_worker() -> 
     app.processEvents()
 
 
+def test_profile_sampling_choices_follow_frozen_rectangle_selection() -> None:
+    app = QApplication.instance() or QApplication([])
+    dialog = AnalysisParametersDialog(
+        AnalysisTool.PROFILE, {"aggregation": "rectangle_rows"},
+        profile_preview_context=_profile_preview_context(
+            line_points=(), rectangle_points=((2.0, 2.0), (10.0, 8.0)),
+        ),
+    )
+    choices = dialog._editors["aggregation"]
+    assert choices.currentData() == "rectangle_rows"
+    assert not choices.model().item(choices.findData("line")).isEnabled()
+    assert choices.model().item(choices.findData("rectangle_columns")).isEnabled()
+    dialog.reject()
+    app.processEvents()
+
+
 def test_profile_preview_ignores_late_result_and_closes_private_controller() -> None:
     app = QApplication.instance() or QApplication([])
     dialog = AnalysisParametersDialog(

@@ -16,6 +16,7 @@ from enum import StrEnum
 import hashlib
 from io import BytesIO, StringIO
 import json
+import math
 from pathlib import Path, PurePosixPath
 import re
 from typing import TypeAlias
@@ -42,6 +43,13 @@ from fdm.services.analysis_batch import (
 from fdm.services.analysis_profiles import (
     ANALYSIS_OUTPUT_FIELDS_PARAMETER,
     analysis_output_field_schema,
+)
+from fdm.services.analysis_result_data import (
+    AssetCurve,
+    AssetTable,
+    analysis_spatial_unit,
+    numerical_assets,
+    read_numerical_asset,
 )
 
 
@@ -124,6 +132,8 @@ class AnalysisBatchExportRow:
 
     @property
     def scope(self) -> str:
+        if "::viewport::" in self.item_id:
+            return "冻结切片视窗"
         return "ROI" if self.roi_id is not None else "整张图片"
 
     @property
@@ -204,6 +214,7 @@ _TOOL_NAMES = {
     "fdm.maxima_detection": "极值检测",
 }
 _INVALID_SHEET_CHARS = re.compile(r"[\[\]:*?/\\]")
+_EXCEL_DATA_ROWS = 1_048_575  # One header row per worksheet.
 _FORMULA_PREFIXES = ("=", "+", "-", "@")
 
 
@@ -215,6 +226,8 @@ class AnalysisExportService:
         artifacts: Iterable[AnalysisArtifact],
         target_path: str | Path,
         *,
+        asset_root: str | Path | None = None,
+        asset_source_paths: Mapping[str, str | Path] | None = None,
         document_names: ArtifactNameMap = None,
         roi_names: ArtifactNameMap = None,
         measurement_names: ArtifactNameMap = None,
@@ -248,6 +261,12 @@ class AnalysisExportService:
                 measurement_names=measurement_names,
                 tool_names=tool_names,
             )
+            if asset_root is not None or asset_source_paths is not None:
+                for artifact in frozen:
+                    for data in _external_results(
+                        artifact, asset_root, asset_source_paths
+                    ):
+                        _append_external_sheet(workbook, artifact, data)
             buffer = BytesIO()
             workbook.save(buffer)
             payload = buffer.getvalue()
@@ -391,6 +410,9 @@ class AnalysisExportService:
         artifact: AnalysisArtifact,
         table: AnalysisTable | str | int,
         target_path: str | Path,
+        *,
+        asset_root: str | Path | None = None,
+        asset_source_paths: Mapping[str, str | Path] | None = None,
     ) -> AnalysisExportResult:
         try:
             target = _normalized_target(target_path, ".csv")
@@ -406,6 +428,24 @@ class AnalysisExportService:
                 path=target,
             )
         resolved = _resolve_table(artifact, table)
+        if resolved is None and isinstance(table, str):
+            try:
+                data = _load_asset_result(
+                    artifact,
+                    table,
+                    curves=False,
+                    asset_root=asset_root,
+                    asset_source_paths=asset_source_paths,
+                )
+            except (OSError, ValueError, KeyError) as exc:
+                return AnalysisExportResult.failed(
+                    AnalysisExportFailureCode.ENCODE_FAILED,
+                    str(exc),
+                    path=target,
+                    artifact_count=1,
+                )
+            if isinstance(data, AssetTable):
+                resolved = data
         if resolved is None:
             return AnalysisExportResult.failed(
                 AnalysisExportFailureCode.TABLE_NOT_FOUND,
@@ -414,12 +454,7 @@ class AnalysisExportService:
                 artifact_count=1,
             )
         try:
-            stream = StringIO(newline="")
-            writer = csv.writer(stream, lineterminator="\r\n")
-            writer.writerow([_csv_safe_value(column) for column in resolved.columns])
-            for row in resolved.rows:
-                writer.writerow([_csv_safe_value(value) for value in row])
-            payload = stream.getvalue().encode("utf-8-sig")
+            payload = _table_csv_bytes(resolved)
         except Exception as exc:
             return AnalysisExportResult.failed(
                 AnalysisExportFailureCode.ENCODE_FAILED,
@@ -454,6 +489,9 @@ class AnalysisExportService:
         artifact: AnalysisArtifact,
         curve: AnalysisCurve | str | int,
         target_path: str | Path,
+        *,
+        asset_root: str | Path | None = None,
+        asset_source_paths: Mapping[str, str | Path] | None = None,
     ) -> AnalysisExportResult:
         try:
             target = _normalized_target(target_path, ".csv")
@@ -469,6 +507,24 @@ class AnalysisExportService:
                 path=target,
             )
         resolved = _resolve_curve(artifact, curve)
+        if resolved is None and isinstance(curve, str):
+            try:
+                data = _load_asset_result(
+                    artifact,
+                    curve,
+                    curves=True,
+                    asset_root=asset_root,
+                    asset_source_paths=asset_source_paths,
+                )
+            except (OSError, ValueError, KeyError) as exc:
+                return AnalysisExportResult.failed(
+                    AnalysisExportFailureCode.ENCODE_FAILED,
+                    str(exc),
+                    path=target,
+                    artifact_count=1,
+                )
+            if isinstance(data, AssetCurve):
+                resolved = data
         if resolved is None:
             return AnalysisExportResult.failed(
                 AnalysisExportFailureCode.CURVE_NOT_FOUND,
@@ -477,14 +533,7 @@ class AnalysisExportService:
                 artifact_count=1,
             )
         try:
-            stream = StringIO(newline="")
-            writer = csv.writer(stream, lineterminator="\r\n")
-            x_header = f"X ({resolved.x_unit})" if resolved.x_unit else "X"
-            y_header = f"Y ({resolved.y_unit})" if resolved.y_unit else "Y"
-            writer.writerow((x_header, y_header))
-            for x_value, y_value in zip(resolved.x, resolved.y, strict=True):
-                writer.writerow((_csv_safe_value(x_value), _csv_safe_value(y_value)))
-            payload = stream.getvalue().encode("utf-8-sig")
+            payload = _curve_csv_bytes(resolved)
         except Exception as exc:
             return AnalysisExportResult.failed(
                 AnalysisExportFailureCode.ENCODE_FAILED,
@@ -547,6 +596,23 @@ class AnalysisExportService:
                 measurement_names=measurement_names,
                 tool_names=tool_names,
             )
+            external_csv = {}
+            for artifact_index, artifact in enumerate(frozen, start=1):
+                table_index, curve_index = len(artifact.tables), len(artifact.curves)
+                for data in _external_results(artifact, asset_root, asset_source_paths):
+                    if isinstance(data, AssetTable):
+                        table_index += 1
+                        path = _package_csv_path(
+                            artifact_index, artifact, "table", table_index, data.name
+                        )
+                        external_csv[path] = _table_csv_bytes(data)
+                    else:
+                        curve_index += 1
+                        path = _package_csv_path(
+                            artifact_index, artifact, "curve", curve_index, data.name
+                        )
+                        external_csv[path] = _curve_csv_bytes(data)
+                    _append_external_sheet(workbook, artifact, data, package_csv=path)
             workbook_buffer = BytesIO()
             workbook.save(workbook_buffer)
             workbook_payload = workbook_buffer.getvalue()
@@ -554,6 +620,7 @@ class AnalysisExportService:
             package_payload = _build_portable_package(
                 frozen,
                 workbook_payload=workbook_payload,
+                external_csv=external_csv,
                 asset_root=asset_root,
                 asset_source_paths=asset_source_paths,
             )
@@ -651,14 +718,22 @@ class _AssetHashMismatch(ValueError):
     pass
 
 
+def _package_csv_path(artifact_index, artifact, kind, index, name):
+    artifact_segment = f"{artifact_index:04d}-{_safe_package_segment(artifact.id, fallback='artifact')}"
+    name_segment = _safe_package_segment(name, fallback=kind)
+    return f"csv/{artifact_segment}/{kind}-{index:03d}-{name_segment}.csv"
+
+
 def _build_portable_package(
     artifacts: tuple[AnalysisArtifact, ...],
     *,
     workbook_payload: bytes,
+    external_csv: Mapping[str, bytes],
     asset_root: str | Path | None,
     asset_source_paths: Mapping[str, str | Path] | None,
 ) -> bytes:
     files: dict[str, bytes] = {"analysis-results.xlsx": workbook_payload}
+    files.update(external_csv)
     file_records: list[dict[str, object]] = []
     asset_records: list[dict[str, object]] = []
     for artifact_index, artifact in enumerate(artifacts, start=1):
@@ -667,12 +742,14 @@ def _build_portable_package(
             f"{_safe_package_segment(artifact.id, fallback='artifact')}"
         )
         for index, table in enumerate(artifact.tables, start=1):
-            name = _safe_package_segment(table.name, fallback="table")
-            package_path = f"csv/{artifact_segment}/table-{index:03d}-{name}.csv"
+            package_path = _package_csv_path(
+                artifact_index, artifact, "table", index, table.name
+            )
             files[package_path] = _table_csv_bytes(table)
         for index, curve in enumerate(artifact.curves, start=1):
-            name = _safe_package_segment(curve.name, fallback="curve")
-            package_path = f"csv/{artifact_segment}/curve-{index:03d}-{name}.csv"
+            package_path = _package_csv_path(
+                artifact_index, artifact, "curve", index, curve.name
+            )
             files[package_path] = _curve_csv_bytes(curve)
         for index, reference in enumerate(artifact.assets, start=1):
             source = _resolve_portable_asset(
@@ -801,7 +878,71 @@ def _resolve_portable_asset(
     return candidate
 
 
-def _table_csv_bytes(table: AnalysisTable) -> bytes:
+def _load_asset_result(
+    artifact: AnalysisArtifact,
+    name: str,
+    *,
+    curves: bool,
+    asset_root: str | Path | None,
+    asset_source_paths: Mapping[str, str | Path] | None,
+) -> AssetCurve | AssetTable | None:
+    reference = numerical_assets(artifact, curves=curves).get(name)
+    if reference is None:
+        return None
+    path = _resolve_portable_asset(
+        reference.path,
+        asset_root=asset_root,
+        asset_source_paths=asset_source_paths,
+    )
+    return read_numerical_asset(path, reference, analysis_spatial_unit(artifact))
+
+
+def _external_results(artifact, asset_root, asset_source_paths):
+    for curves in (False, True):
+        for reference in numerical_assets(artifact, curves=curves).values():
+            path = _resolve_portable_asset(
+                reference.path,
+                asset_root=asset_root,
+                asset_source_paths=asset_source_paths,
+            )
+            yield read_numerical_asset(path, reference, analysis_spatial_unit(artifact))
+
+
+def _append_external_sheet(workbook, artifact, data, *, package_csv=None):
+    if isinstance(data, AssetTable):
+        headers = data.columns
+        rows = data.rows
+        count = len(rows)
+    else:
+        headers = (
+            f"X ({data.x_unit})" if data.x_unit else "X",
+            f"Y ({data.y_unit})" if data.y_unit else "Y",
+        )
+        rows = zip(data.x, data.y, strict=True)
+        count = len(data.x)
+    if count > _EXCEL_DATA_ROWS and package_csv is None:
+        raise ValueError(
+            f"《{data.name}》有 {count:,} 行，超过 Excel 单页可容纳的 {_EXCEL_DATA_ROWS:,} 条记录。"
+            "请选择该表的 CSV 或导出便携分析包 ZIP。"
+        )
+    title = _unique_sheet_title(data.name, set(workbook.sheetnames))
+    sheet = workbook.create_sheet(title)
+    artifact_id = _safe_cell_text(artifact.id)
+    if count > _EXCEL_DATA_ROWS:
+        sheet.append(("分析结果ID", "结果名称", "数据行数", "包内完整 CSV"))
+        sheet.append((artifact_id, data.name, count, package_csv))
+        _style_tabular_sheet(sheet, frozen_rows=1, auto_filter=True)
+        return
+    sheet.append(("分析结果ID", *headers))
+    for row in rows:
+        sheet.append(
+            (artifact_id, *(v.item() if math.isfinite(v) else None for v in row))
+        )
+    # Limit formatting work on external matrices to the header and columns.
+    _style_tabular_sheet(sheet, frozen_rows=1, auto_filter=True, style_body=False)
+
+
+def _table_csv_bytes(table: AnalysisTable | AssetTable) -> bytes:
     stream = StringIO(newline="")
     writer = csv.writer(stream, lineterminator="\r\n")
     writer.writerow([_csv_safe_value(column) for column in table.columns])
@@ -810,7 +951,7 @@ def _table_csv_bytes(table: AnalysisTable) -> bytes:
     return stream.getvalue().encode("utf-8-sig")
 
 
-def _curve_csv_bytes(curve: AnalysisCurve) -> bytes:
+def _curve_csv_bytes(curve: AnalysisCurve | AssetCurve) -> bytes:
     stream = StringIO(newline="")
     writer = csv.writer(stream, lineterminator="\r\n")
     writer.writerow(
@@ -873,7 +1014,7 @@ def build_analysis_batch_export_rows(
         document_name = str(
             (document_names or {}).get(
                 document_id,
-                _analysis_batch_fallback_document_name(item, roi_id),
+                item.document_name or _analysis_batch_fallback_document_name(item, roi_id),
             )
         )
         roi_name = (
@@ -882,7 +1023,7 @@ def build_analysis_batch_export_rows(
             else str(
                 (roi_names or {}).get(
                     roi_id,
-                    _analysis_batch_fallback_roi_name(item, roi_id),
+                    item.roi_name or _analysis_batch_fallback_roi_name(item, roi_id),
                 )
             )
         )
@@ -938,6 +1079,7 @@ def _analysis_batch_export_source_ids(
     item_id: str,
 ) -> tuple[str, str | None]:
     document_id, separator, roi_id = str(item_id).partition("::roi::")
+    document_id = document_id.partition("::viewport::")[0]
     if not document_id:
         raise ValueError("批量分析项目缺少来源图片 ID")
     if separator and not roi_id:
@@ -1001,6 +1143,9 @@ def _build_analysis_batch_workbook(
             "整图项目数",
             "ROI项目数",
             "执行结果数",
+            "配方名称",
+            "输入数",
+            "冻结切片视窗数",
         )
     )
     overview.append(
@@ -1013,7 +1158,7 @@ def _build_analysis_batch_workbook(
             result.success_count,
             result.failure_count,
             sum(
-                "::roi::" not in item.item_id
+                "::roi::" not in item.item_id and "::viewport::" not in item.item_id
                 for item in result.item_results
             ),
             sum(
@@ -1021,10 +1166,13 @@ def _build_analysis_batch_workbook(
                 for item in result.item_results
             ),
             sum(len(item.executions) for item in result.item_results),
+            _safe_cell_text(result.recipe_name or result.recipe_id),
+            result.input_count,
+            sum("::viewport::" in item.item_id for item in result.item_results),
         )
     )
     _style_tabular_sheet(overview, frozen_rows=1, auto_filter=True)
-    for column in (2, 5, 6, 7, 8, 9, 10):
+    for column in (2, 5, 6, 7, 8, 9, 10, 12, 13):
         overview.cell(row=2, column=column).number_format = "#,##0"
     overview.sheet_view.showGridLines = False
 
@@ -1439,7 +1587,9 @@ def _append_curve_rows(
         )
 
 
-def _style_tabular_sheet(sheet, *, frozen_rows: int, auto_filter: bool) -> None:
+def _style_tabular_sheet(
+    sheet, *, frozen_rows: int, auto_filter: bool, style_body: bool = True
+) -> None:
     header_fill = PatternFill(fill_type="solid", fgColor="2A9D8F")
     header_font = Font(color="FFFFFF", bold=True)
     for cell in sheet[1]:
@@ -1458,9 +1608,11 @@ def _style_tabular_sheet(sheet, *, frozen_rows: int, auto_filter: bool) -> None:
             48,
             max(10, maximum + 2),
         )
-    for row in sheet.iter_rows():
-        for cell in row:
-            cell.alignment = Alignment(vertical="top", wrap_text=True)
+    if style_body:
+        body_alignment = Alignment(vertical="top", wrap_text=True)
+        for row in sheet.iter_rows(min_row=2):
+            for cell in row:
+                cell.alignment = body_alignment
 
 
 def _verify_workbook(payload: bytes) -> None:
@@ -1569,6 +1721,8 @@ def _safe_cell_text(value: object) -> str:
 
 
 def _csv_safe_value(value: JsonScalar) -> JsonScalar:
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
     if isinstance(value, str) and value.startswith(_FORMULA_PREFIXES):
         return f"'{value}"
     return value

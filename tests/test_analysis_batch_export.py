@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import numpy as np
 from openpyxl import load_workbook
@@ -23,6 +25,7 @@ from fdm.services.analysis_export import (
     export_analysis_batch_workbook,
 )
 from fdm.services.raster_io import numpy_to_raster_plane
+from fdm.atomic_io import atomic_write_bytes
 
 
 def _batch_result_with_failure() -> AnalysisBatchResult:
@@ -393,3 +396,31 @@ def test_batch_export_atomic_failure_preserves_existing_target(
         is AnalysisExportFailureCode.ATOMIC_COMMIT_FAILED
     )
     assert target.read_bytes() == b"existing-workbook"
+
+
+def test_concurrent_batch_exports_publish_one_complete_snapshot(tmp_path, monkeypatch):
+    progress = Barrier(2)
+    batches = (_histogram_batch_result(), _multi_tool_batch_result())
+    target = tmp_path / "batch.xlsx"
+
+    def commit(path, data):
+        progress.wait(timeout=5)
+        return atomic_write_bytes(path, data)
+
+    monkeypatch.setattr("fdm.services.analysis_export.atomic_write_bytes", commit)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        writes = [pool.submit(export_analysis_batch_workbook, batch, target) for batch in batches]
+        assert all(task.result(timeout=10).success for task in writes)
+
+    workbook = load_workbook(target, read_only=True, data_only=True)
+    try:
+        headers, values = workbook["总览"].values
+        overview = dict(zip(headers, values))
+        batch = next(item for item in batches if item.request_id == overview["批次ID"])
+        assert overview["配方名称"] == batch.recipe_name
+        fields, *details = workbook["逐图片"].values
+        expected = build_analysis_batch_export_rows(batch)
+        assert [row[fields.index("分析工具")] for row in details] == [row.tool_name for row in expected]
+    finally:
+        workbook.close()
+    assert set(tmp_path.iterdir()) == {target}

@@ -400,6 +400,8 @@ class AnalysisInvocation:
     analysis: BasicAnalysisInvocation | AdvancedAnalysisInvocation
     source_kind: AnalysisSourceKind = AnalysisSourceKind.IMAGE
     viewport: AnalysisViewport | None = None
+    document_name: str = ""
+    roi_name: str = ""
 
     def __post_init__(self) -> None:
         item_id = str(self.item_id or "").strip()
@@ -500,6 +502,8 @@ class AnalysisBatchItemResult:
     error_type: str | None = None
     error_message: str | None = None
     executions: tuple[AnalysisBatchExecution, ...] = ()
+    document_name: str = ""
+    roi_name: str = ""
 
     def __post_init__(self) -> None:
         normalized_executions = tuple(self.executions)
@@ -523,6 +527,14 @@ class AnalysisBatchResult:
     recipe_id: str
     item_results: tuple[AnalysisBatchItemResult, ...]
     cancelled: bool = False
+    recipe_name: str = ""
+    requested_input_count: int | None = None
+
+    @property
+    def input_count(self) -> int:
+        if self.requested_input_count is None:
+            return len(self.item_results)
+        return self.requested_input_count
 
     @property
     def success_count(self) -> int:
@@ -1205,6 +1217,8 @@ def execute_analysis_batch(
                     item_id=item.item_id,
                     display_name=item.display_name,
                     success=True,
+                    document_name=item.document_name,
+                    roi_name=item.roi_name,
                     execution=executions[0],
                     executions=tuple(executions),
                 )
@@ -1218,6 +1232,8 @@ def execute_analysis_batch(
                     item_id=item.item_id,
                     display_name=item.display_name,
                     success=False,
+                    document_name=item.document_name,
+                    roi_name=item.roi_name,
                     error_type=type(exc).__name__,
                     error_message=str(exc),
                 )
@@ -1240,6 +1256,8 @@ def execute_analysis_batch(
         recipe_id=request.recipe.recipe_id,
         item_results=tuple(staged),
         cancelled=cancelled,
+        recipe_name=request.recipe.name,
+        requested_input_count=len(request.invocations),
     )
 
 

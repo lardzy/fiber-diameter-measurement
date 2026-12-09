@@ -7,7 +7,8 @@ validated independently of the project JSON before it is accepted or copied.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
@@ -15,7 +16,7 @@ import math
 import os
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, BinaryIO
 import zipfile
 
 import numpy as np
@@ -84,14 +85,24 @@ def inspect_safe_analysis_npz(path: str | Path) -> AnalysisAssetFileInfo:
     """Validate an NPZ archive without enabling pickle deserialization."""
 
     source = Path(path)
+    with _open_analysis_file(source) as stream:
+        return _inspect_open_npz(source, stream)
+
+
+def _open_analysis_file(source: Path) -> BinaryIO:
     if source.suffix.casefold() != ".npz":
         raise ValueError("分析数组资产必须使用 .npz 扩展名")
     if not source.is_file():
         raise FileNotFoundError(f"分析资产不存在：{source}")
-    if source.stat().st_size > _MAX_ARCHIVE_CONTAINER_BYTES:
+    return source.open("rb")
+
+
+def _inspect_open_npz(source: Path, stream: BinaryIO) -> AnalysisAssetFileInfo:
+    byte_count = os.fstat(stream.fileno()).st_size
+    if byte_count > _MAX_ARCHIVE_CONTAINER_BYTES:
         raise ValueError("分析资产文件超过 1 GiB 安全上限")
     try:
-        with zipfile.ZipFile(source, "r") as container:
+        with zipfile.ZipFile(stream, "r") as container:
             entries = container.infolist()
             if len(entries) != len({entry.filename for entry in entries}):
                 raise ValueError("分析资产 ZIP 包含重复成员")
@@ -112,8 +123,9 @@ def inspect_safe_analysis_npz(path: str | Path) -> AnalysisAssetFileInfo:
                 raise ValueError("分析资产 ZIP 解压后超过 1 GiB 安全上限")
     except zipfile.BadZipFile as exc:
         raise ValueError("分析资产不是合法 NPZ/ZIP 文件") from exc
+    stream.seek(0)
     try:
-        with np.load(source, allow_pickle=False) as archive:
+        with np.load(stream, allow_pickle=False) as archive:
             names = tuple(archive.files)
             if names.count(ANALYSIS_NPZ_MANIFEST_MEMBER) != 1:
                 raise ValueError("分析资产缺少唯一的安全 manifest")
@@ -154,10 +166,11 @@ def inspect_safe_analysis_npz(path: str | Path) -> AnalysisAssetFileInfo:
         if isinstance(exc, ValueError):
             raise
         raise ValueError(f"无法读取安全分析资产：{exc}") from exc
+    stream.seek(0)
     return AnalysisAssetFileInfo(
         path=source,
-        sha256=file_sha256(source),
-        byte_count=source.stat().st_size,
+        sha256=hashlib.file_digest(stream, "sha256").hexdigest(),
+        byte_count=byte_count,
         uncompressed_byte_count=total_bytes,
         schema=str(normalized_manifest["schema"]),
         members=tuple(members),
@@ -173,6 +186,13 @@ def validate_analysis_asset_reference(
     if not isinstance(reference, AnalysisAssetReference):
         raise TypeError("reference 必须是 AnalysisAssetReference")
     info = inspect_safe_analysis_npz(source)
+    _validate_reference_info(info, reference)
+    return info
+
+
+def _validate_reference_info(
+    info: AnalysisAssetFileInfo, reference: AnalysisAssetReference,
+) -> None:
     if info.sha256 != reference.sha256:
         raise ValueError(
             f"分析资产 SHA256 不一致：期望 {reference.sha256}，实际 {info.sha256}"
@@ -197,7 +217,21 @@ def validate_analysis_asset_reference(
         }
         if normalized_expected != actual:
             raise ValueError("分析资产成员描述与项目引用不一致")
-    return info
+
+
+@contextmanager
+def open_verified_analysis_npz(
+    source: str | Path, reference: AnalysisAssetReference,
+) -> Iterator[np.lib.npyio.NpzFile]:
+    """Read the verified file even when a concurrent project save replaces its path."""
+    if not isinstance(reference, AnalysisAssetReference):
+        raise TypeError("reference 必须是 AnalysisAssetReference")
+    path = Path(source)
+    with _open_analysis_file(path) as stream:
+        _validate_reference_info(_inspect_open_npz(path, stream), reference)
+        stream.seek(0)
+        with np.load(stream, allow_pickle=False) as archive:
+            yield archive
 
 
 def copy_verified_analysis_asset(

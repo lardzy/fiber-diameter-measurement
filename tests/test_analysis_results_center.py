@@ -1,18 +1,24 @@
 from __future__ import annotations
 
+import csv
+from io import BytesIO
 import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+import zipfile
 
 import numpy as np
+from openpyxl import load_workbook
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 try:
-    from PySide6.QtCore import QItemSelectionModel
+    from PySide6.QtCore import QItemSelectionModel, Qt
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QComboBox, QScrollArea
 
     from fdm.analysis_artifacts import (
@@ -26,6 +32,7 @@ try:
         AnalysisTable,
     )
     from fdm.services.analysis_asset_io import write_safe_analysis_npz
+    from fdm.services.analysis_export import AnalysisExportService
     from fdm.ui.analysis_results_center import (
         AnalysisActionRequest,
         AnalysisConversionPreview,
@@ -201,7 +208,9 @@ class AnalysisResultsCenterTests(unittest.TestCase):
         self.assertEqual(converted[0].artifact_ids, ("current",))
         self.assertEqual(previews[0].artifact_ids, ("current",))
         self.assertEqual(previews[0].estimated_item_count, 2)
-        self.assertEqual(exported[0].artifact_ids, ("current", "stale"))
+        self.assertEqual(exported[0].artifact_ids, ("current",))
+        self.dialog._filtered_export_action.trigger()
+        self.assertEqual(exported[1].artifact_ids, ("current", "stale"))
         self.assertIsNone(exported[0].selected_table_name)
 
     def test_multi_select_delete_cleanup_clear_and_curve_csv_requests(self) -> None:
@@ -228,9 +237,9 @@ class AnalysisResultsCenterTests(unittest.TestCase):
             {item.id for item in self.dialog.selected_artifacts()},
             {"current", "stale"},
         )
-        self.dialog._delete_button.click()  # noqa: SLF001
-        self.dialog._cleanup_button.click()  # noqa: SLF001
-        self.dialog._clear_button.click()  # noqa: SLF001
+        self.dialog._delete_action.trigger()  # noqa: SLF001
+        self.dialog._cleanup_action.trigger()  # noqa: SLF001
+        self.dialog._clear_action.trigger()  # noqa: SLF001
 
         self.assertEqual(set(deleted[0].artifact_ids), {"current", "stale"})
         self.assertEqual(cleaned[0].artifact_ids, ("stale",))
@@ -334,7 +343,313 @@ class AnalysisResultsCenterTests(unittest.TestCase):
             scroll.horizontalScrollBar().maximum() > 0
             or scroll.verticalScrollBar().maximum() > 0
         )
-        self.assertGreaterEqual(self.dialog._detail_table.rowCount(), 2)  # noqa: SLF001
+        self.assertGreaterEqual(self.dialog._detail_table.model().rowCount(), 2)  # noqa: SLF001
+
+    def test_background_offer_temporary_focus_and_filter_restore(self):
+        dialog = self.dialog
+        dialog._document_filter.setCurrentIndex(
+            dialog._document_filter.findData("doc_1")
+        )
+        dialog._tabs.setCurrentIndex(1)
+        browsing = dialog.browsing_context()
+        dialog.offer_completed_artifact("stale")
+        self.assertEqual(dialog.browsing_context(), browsing)
+        self.assertTrue(dialog._new_result_button.isVisible())
+        dialog._new_result_button.click()
+        self.assertEqual(dialog.current_artifact_id(), "stale")
+        self.assertEqual(dialog._tabs.currentIndex(), 3)
+        self.assertTrue(dialog._return_button.isVisible())
+        self.assertEqual([item.id for item in dialog.filtered_artifacts()], ["current"])
+        exports = []
+        dialog.exportRequested.connect(exports.append)
+        dialog._filtered_export_action.trigger()
+        dialog._export_button.click()
+        dialog._curve_csv_button.click()
+        self.assertEqual(
+            [item.artifact_ids for item in exports],
+            [("current",), ("stale",), ("stale",)],
+        )
+        self.assertEqual(exports[-1].selected_curve_name, "面积分布")
+        dialog._return_button.click()
+        self.assertEqual(dialog.browsing_context(), browsing)
+
+    def test_chart_default_units_hover_and_direction_peak(self):
+        histogram = AnalysisArtifact(
+            id="hist",
+            source_document_id="doc_1",
+            source_pixel_revision=1,
+            tool_id="fdm.histogram",
+            tool_version="1",
+            scalars={"included_pixel_count": 100, "bins": 2},
+            curves=[AnalysisCurve("直方图", (2.5, 7.5), (9, 91), "强度", "频数")],
+            tables=[
+                AnalysisTable(
+                    "直方图明细",
+                    ("下界", "上界", "中心", "原始频数", "显示值"),
+                    ((0, 5, 2.5, 9, 9), (5, 10, 7.5, 91, 91)),
+                )
+            ],
+        )
+        direction = AnalysisArtifact(
+            id="dir",
+            source_document_id="doc_1",
+            source_pixel_revision=1,
+            tool_id="fdm.directionality",
+            tool_version="1",
+            scalars={"concentration": 0.8951234567},
+            curves=[
+                AnalysisCurve(
+                    "轴向方向分布", (10.5, 90.5), (0.05, 0.95), "°", "归一化权重"
+                )
+            ],
+            tables=[
+                AnalysisTable(
+                    "方向峰",
+                    ("角度(°)", "权重", "峰宽(°)"),
+                    ((10.5, 5, 4), (90.5, 95, 3)),
+                )
+            ],
+        )
+        dialog = self.dialog
+        dialog.set_artifacts((histogram, direction))
+        dialog.focus_artifact("hist")
+        self.assertEqual(dialog._tabs.currentIndex(), 3)
+        self.assertIn("未标定", dialog._detail_header.text())
+        canvas = dialog._curve_canvas
+        plot = canvas._plot()
+        mouse_at = plot.center().toPoint()
+        mouse_at.setX(int(plot.left() + 0.75 * plot.width()))
+        QTest.mouseMove(canvas, mouse_at)
+        self.app.processEvents()
+        self.assertIn("原始频数 91", dialog._curve_value.text())
+        dialog.focus_artifact("dir")
+        summary = dialog._key_values.text()
+        self.assertIn("主峰角 90.5°", summary)
+        self.assertIn("峰宽 3°", summary)
+        self.assertIn(".8951234567", dialog._scalar_summary(direction))
+
+    def test_empty_stale_and_numeric_only_rows_do_not_request_geometry(self):
+        dialog = self.dialog
+        points, particles = [], []
+        dialog.resultPointLocateRequested.connect(lambda *args: points.append(args))
+        dialog.particleLocateRequested.connect(lambda *args: particles.append(args))
+        # This legacy particle table has area but no center or reference geometry.
+        dialog.focus_artifact("current")
+        dialog._detail_table.clicked.emit(dialog._detail_model.index(0, 1))
+        stale = AnalysisArtifact(
+            id="stale-points",
+            source_document_id="doc_1",
+            tool_id="fdm.maxima",
+            tool_version="1",
+            source_pixel_revision=1,
+            tables=(AnalysisTable("极值点", ("序号", "X(px)", "Y(px)"), ((1, 5, 8),)),),
+            status=AnalysisArtifactStatus.STALE,
+            stale_reason="像素已替换",
+        )
+        dialog.set_artifacts((stale,))
+        dialog._detail_table.clicked.emit(dialog._detail_model.index(0, 1))
+        self.assertEqual((points, particles), ([], []))
+        dialog.set_artifacts(())
+        self.assertIsNone(dialog.current_artifact())
+        self.assertEqual(dialog._detail_model.rowCount(), 0)
+        self.assertFalse(dialog._export_button.isEnabled())
+
+    def test_large_particle_asset_sort_locate_and_full_csv(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            values = np.zeros((10_000, 9))
+            values[:, 0] = np.arange(1, 10_001)
+            values[:, 1] = 5
+            values[275, 1] = 200
+            values[275, 3:5] = (41.5, 103.0)
+            reference = self._numerical_reference(
+                root,
+                "fdm.particle-table.v1",
+                AnalysisAssetKind.TABLE,
+                {"values": values},
+            )
+            artifact = AnalysisArtifact(
+                id="particles",
+                source_document_id="doc_1",
+                source_pixel_revision=1,
+                tool_id="fdm.particle_analysis",
+                tool_version="2",
+                assets=(reference,),
+                scalars={
+                    "accepted_count": 10000,
+                    "accepted_foreground_pixel_count": 50195,
+                },
+            )
+            dialog = self.dialog
+            dialog.set_asset_locations(asset_root=root, asset_source_paths={})
+            dialog.set_artifacts((artifact,))
+            self.app.processEvents()
+            dialog._data_pool.waitForDone(3000)
+            self.app.processEvents()
+            self.assertIn("50195 px²", dialog._key_values.text())
+            view = dialog._detail_table
+            self.assertEqual(view.model().rowCount(), 10000)
+            view.selectRow(275)
+            view.sortByColumn(1, Qt.SortOrder.DescendingOrder)
+            self.assertEqual(view.selectionModel().selectedRows()[0].data(), 276)
+            index = view.model().index(0, 1)
+            view.scrollTo(index)
+            self.app.processEvents()
+            self.assertEqual(index.data(), 200)
+            located = []
+            dialog.resultPointLocateRequested.connect(
+                lambda art, x, y: located.append((art, x, y))
+            )
+            QTest.mouseClick(
+                view.viewport(),
+                Qt.MouseButton.LeftButton,
+                pos=view.visualRect(index).center(),
+            )
+            self.assertEqual(located, [("particles", 41.5, 103.0)])
+            view.selectRow(333)
+            view.scrollTo(view.model().index(333, 0))
+            self.app.processEvents()
+            before = (dialog.browsing_context(), view.verticalScrollBar().value())
+            dialog.set_artifacts((artifact, self.current))
+            dialog.set_asset_locations(
+                asset_root=root,
+                asset_source_paths={"analysis/other.npz": root / "other.npz"},
+            )
+            self.app.processEvents()
+            self.assertEqual(
+                (dialog.browsing_context(), view.verticalScrollBar().value()), before
+            )
+            exported = []
+            dialog.exportRequested.connect(exported.append)
+            dialog._table_csv_button.click()
+            self.assertEqual(
+                exported[0], AnalysisExportRequest(("particles",), "粒子明细")
+            )
+            target = root / "粒子.csv"
+            result = AnalysisExportService().export_table_csv(
+                artifact, "粒子明细", target, asset_root=root
+            )
+            self.assertTrue(result.success, result.message)
+            with target.open(encoding="utf-8-sig", newline="") as stream:
+                rows = list(csv.reader(stream))
+            self.assertEqual(len(rows), 10001)
+            self.assertEqual(float(rows[276][1]), 200)
+
+            workbook_path = root / "results.xlsx"
+            service = AnalysisExportService()
+            result = service.export_workbook(
+                (artifact,), workbook_path, asset_root=root
+            )
+            self.assertTrue(result.success, result.message)
+            with workbook_path.open("rb") as stream:
+                book = load_workbook(stream, read_only=True)
+                sheet = book["粒子明细"]
+                self.assertEqual(sheet.max_row, 10001)
+                self.assertEqual(
+                    tuple(c.value for c in sheet[277][:3]), ("particles", 276, 200)
+                )
+                book.close()
+
+    def test_package_keeps_external_csv_larger_than_excel_sheet(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference = self._numerical_reference(
+                root,
+                "fdm.intensity-profile.v1",
+                AnalysisAssetKind.CURVE,
+                {"distance": np.arange(12), "value": np.arange(12) / 3},
+            )
+            artifact = AnalysisArtifact(
+                id="profile",
+                source_document_id="doc-1",
+                tool_id="fdm.profile",
+                source_pixel_revision=0,
+                tool_version="1",
+                assets=(reference,),
+            )
+            service = AnalysisExportService()
+            with patch("fdm.services.analysis_export._EXCEL_DATA_ROWS", 10):
+                rejected = service.export_workbook(
+                    (artifact,), root / "test.xlsx", asset_root=root
+                )
+                packaged = service.export_portable_package(
+                    (artifact,), root / "test.zip", asset_root=root
+                )
+            self.assertFalse(rejected.success)
+            self.assertIn("Excel", rejected.message)
+            self.assertTrue(packaged.success, packaged.message)
+            with zipfile.ZipFile(packaged.path) as archive:
+                book = load_workbook(
+                    BytesIO(archive.read("analysis-results.xlsx")), read_only=True
+                )
+                detail = book["强度剖面"]
+                self.assertEqual(
+                    tuple(c.value for c in detail[2][:3]), ("profile", "强度剖面", 12)
+                )
+                path = detail["D2"].value
+                self.assertIn(path, archive.namelist())
+                csv_rows = archive.read(path).decode("utf-8-sig").splitlines()
+                self.assertEqual(len(csv_rows), 13)
+                self.assertEqual(float(csv_rows[-1].split(",")[1]), 11 / 3)
+                book.close()
+
+    def test_long_profile_asset_gaps_and_original_precision_csv(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            distances = np.arange(50001, dtype=float) / 3
+            values = np.sin(distances)
+            values[42] = np.nan
+            reference = self._numerical_reference(
+                root,
+                "fdm.intensity-profile.v1",
+                AnalysisAssetKind.CURVE,
+                {"distance": distances, "distance_px": distances, "value": values},
+            )
+            artifact = AnalysisArtifact(
+                id="profile",
+                source_document_id="doc_1",
+                source_pixel_revision=1,
+                tool_id="fdm.profile",
+                tool_version="1",
+                assets=(reference,),
+            )
+            dialog = self.dialog
+            dialog.set_asset_locations(asset_root=root, asset_source_paths={})
+            dialog.set_artifacts((artifact,))
+            self.app.processEvents()
+            dialog._data_pool.waitForDone(3000)
+            self.app.processEvents()
+            self.assertEqual(dialog._tabs.currentIndex(), 3)
+            self.assertEqual(len(dialog._curve_canvas._valid), 50000)
+            target = root / "剖面.csv"
+            result = AnalysisExportService().export_curve_csv(
+                artifact, "强度剖面", target, asset_root=root
+            )
+            self.assertTrue(result.success, result.message)
+            with target.open(encoding="utf-8-sig", newline="") as stream:
+                rows = list(csv.reader(stream))
+            self.assertEqual(rows[0], ["X (px)", "Y (强度)"])
+            self.assertEqual(rows[43][1], "")
+            self.assertEqual(float(rows[-1][1]), values[-1])
+
+    @staticmethod
+    def _numerical_reference(root, schema, kind, arrays):
+        path = root / "analysis/data.npz"
+        info = write_safe_analysis_npz(path, schema=schema, arrays=arrays)
+        return AnalysisAssetReference(
+            kind=kind,
+            path="analysis/data.npz",
+            sha256=info.sha256,
+            media_type="application/x-npz",
+            metadata={
+                "schema": schema,
+                "allow_pickle": False,
+                "members": {
+                    name: {"dtype": dtype, "shape": list(shape)}
+                    for name, dtype, shape in info.members
+                },
+            },
+        )
 
     def test_session_asset_mapping_precedes_project_root_and_previews_skeleton(
         self,
@@ -377,6 +692,7 @@ class AnalysisResultsCenterTests(unittest.TestCase):
                 asset_source_paths={relative: source},
             )
             dialog.show()
+            dialog._tabs.setCurrentIndex(4)
             self.app.processEvents()
             dialog._preview_thread_pool.waitForDone(3000)  # noqa: SLF001
             for _ in range(5):

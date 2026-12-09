@@ -86,12 +86,21 @@ def test_dialog_displays_only_final_batch_item_results() -> None:
         )
         dialog.show_result(final_result)
         app.processEvents()
-        assert "失败 1 项" in dialog.summary_label.text()
-        assert "测试失败" in dialog.items_table.item(0, 2).text()
+        assert "失败 1 项" in dialog.completed_label.text()
+        assert "测试失败" in dialog.results_table.item(0, 2).text()
+        assert dialog.items_table.item(0, 2).text() == "就绪"
         assert dialog.export_button.isEnabled()
         dialog.export_button.click()
         assert export_spy.count() == 1
         assert export_spy.at(0)[0] is final_result
+        completed_text = dialog.completed_label.text()
+        dialog.set_busy(True)
+        assert not dialog.items_table.isEnabled()
+        assert dialog.export_button.isEnabled()
+        dialog.show_cancelled()
+        assert dialog.completed_label.text() == completed_text
+        dialog.export_button.click()
+        assert export_spy.at(1)[0] is final_result
 
         dialog.items_table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
         assert dialog.selected_item_ids() == ()

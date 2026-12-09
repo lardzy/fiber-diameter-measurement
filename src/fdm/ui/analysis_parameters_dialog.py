@@ -996,7 +996,14 @@ class AnalysisParametersDialog(QDialog):
 
     def accept(self) -> None:
         try:
-            self.parameters()
+            parameters = self.parameters()
+            if self._profile_preview_context is not None:
+                mode = parameters["aggregation"]
+                if not self._profile_preview_context.points_for(mode):
+                    raise ValueError(
+                        "当前采样方式需要选中的线段或折线。" if mode == "line"
+                        else "当前采样方式需要选中的矩形 ROI。"
+                    )
         except (TypeError, ValueError) as exc:
             self._error_label.setText(str(exc))
             return
@@ -1215,6 +1222,13 @@ class AnalysisParametersDialog(QDialog):
             editor = NoWheelComboBox(self)
             for label, option in field.choices:
                 editor.addItem(label, option)
+                if (
+                    field.key == "aggregation" and self._profile_preview_context is not None
+                    and not self._profile_preview_context.points_for(option)
+                ):
+                    item = editor.model().item(editor.count() - 1)
+                    item.setEnabled(False)
+                    item.setToolTip("请先选中线段或折线" if option == "line" else "请先选中矩形 ROI")
             index = editor.findData(value)
             editor.setCurrentIndex(max(0, index))
             return editor

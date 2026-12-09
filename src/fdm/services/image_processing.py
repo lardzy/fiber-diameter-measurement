@@ -462,6 +462,8 @@ def resolve_image_operation_capability(
         ImageOperation.COLOR_BALANCE,
         ImageOperation.BRIGHTNESS_CONTRAST,
         ImageOperation.BINARIZE,
+        ImageOperation.INVERT,
+        ImageOperation.GAMMA,
         ImageOperation.ADD,
         ImageOperation.SUBTRACT,
         ImageOperation.MULTIPLY,
@@ -537,19 +539,6 @@ def resolve_image_operation_capability(
                 ""
                 if explicit_range
                 else "未指定阈值范围时需要扫描整幅图像。"
-            ),
-        )
-    if resolved in {ImageOperation.INVERT, ImageOperation.GAMMA}:
-        explicit_range = "minimum" in params and "maximum" in params
-        return ImageOperationCapability(
-            explicit_range,
-            True,
-            True,
-            requires_full_image_prescan=not explicit_range,
-            reason=(
-                ""
-                if explicit_range
-                else "未指定运算范围时需要扫描整幅图像。"
             ),
         )
     if resolved is ImageOperation.CLAMP:
@@ -5609,9 +5598,11 @@ class ImageRecipeValidationError(ValueError):
         *,
         operation_index: int | None = None,
         operation_id: str | None = None,
+        required_semantic: RasterSemantic | None = None,
     ) -> None:
         self.operation_index = operation_index
         self.operation_id = operation_id
+        self.required_semantic = required_semantic
         prefix = ""
         if operation_index is not None:
             prefix = f"配方步骤 {operation_index + 1}"
@@ -5758,6 +5749,7 @@ def validate_image_operation_spec(
             "请先添加“二值化”“自动阈值”或“局部自适应阈值”。"
             "旧版 v1 配方仍可按原算法只读重放",
             operation_id=operation.operation_id,
+            required_semantic=RasterSemantic.BINARY_MASK,
         )
     if (
         resolved_operation in _VERSIONED_EXPLICIT_FLOAT_RANGE_OPERATIONS
@@ -5989,6 +5981,7 @@ def validate_image_processing_recipe(
                 str(exc),
                 operation_index=index,
                 operation_id=operation.operation_id,
+                required_semantic=exc.required_semantic,
             ) from exc
         step = RecipeValidationStep(
             index=index,

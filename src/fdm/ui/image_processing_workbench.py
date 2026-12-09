@@ -11,8 +11,8 @@ from uuid import uuid4
 
 import numpy as np
 from numpy.typing import NDArray
-from PySide6.QtCore import QObject, QRunnable, QRectF, Qt, QThreadPool, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QCloseEvent, QImage, QPainter, QPen, QPixmap
+from PySide6.QtCore import QObject, QPoint, QRunnable, QRect, QRectF, Qt, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtGui import QColor, QCloseEvent, QImage, QMouseEvent, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -27,11 +27,15 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPushButton,
+    QRubberBand,
     QScrollArea,
     QSizePolicy,
     QSplitter,
+    QTabWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -46,6 +50,7 @@ from fdm.image_processing_models import (
 from fdm.raster import RasterPixelType, RasterPlane
 from fdm.services.image_processing import (
     ImageOperation,
+    ImageRecipeValidationError,
     InterpolationMode,
     RecipeValidationResult,
     auto_threshold,
@@ -93,6 +98,7 @@ class ProcessingPreviewView(QGraphicsView):
     """Zoomable raster preview without resampling the authoritative pixels."""
 
     zoomChanged = Signal(float, bool)
+    samplePicked = Signal(QRectF)
 
     MIN_ZOOM = 0.05
     MAX_ZOOM = 8.0
@@ -102,7 +108,11 @@ class ProcessingPreviewView(QGraphicsView):
         super().__init__(parent)
         self._scene = QGraphicsScene(self)
         self._pixmap_item = self._scene.addPixmap(QPixmap())
+        self._display_image_key: int | None = None
         self._fit_mode = True
+        self._picking_sample = False
+        self._pick_start: QPoint | None = None
+        self._pick_band = QRubberBand(QRubberBand.Shape.Rectangle, self.viewport())
         self.setScene(self._scene)
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -136,6 +146,11 @@ class ProcessingPreviewView(QGraphicsView):
         *,
         force_fit: bool = False,
     ) -> None:
+        if image.cacheKey() == self._display_image_key:
+            if force_fit:
+                self.fit_image()
+            return
+        self._display_image_key = image.cacheKey()
         pixmap = QPixmap.fromImage(image)
         self._pixmap_item.setPixmap(pixmap)
         self._scene.setSceneRect(QRectF(pixmap.rect()))
@@ -172,6 +187,52 @@ class ProcessingPreviewView(QGraphicsView):
 
     def zoom_by(self, multiplier: float) -> None:
         self.set_zoom_factor(self.zoom_factor() * float(multiplier))
+
+    def set_sample_picker(self, enabled: bool) -> None:
+        self._picking_sample = enabled
+        self._pick_start = None
+        self._pick_band.hide()
+        self.setDragMode(
+            QGraphicsView.DragMode.NoDrag if enabled else QGraphicsView.DragMode.ScrollHandDrag
+        )
+        if enabled:
+            self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+        else:
+            self.viewport().unsetCursor()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self._picking_sample and event.button() == Qt.MouseButton.LeftButton:
+            self._pick_start = event.position().toPoint()
+            self._pick_band.setGeometry(QRect(self._pick_start, self._pick_start))
+            self._pick_band.show()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self._pick_start is not None:
+            self._pick_band.setGeometry(QRect(self._pick_start, event.position().toPoint()).normalized())
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self._pick_start is not None and event.button() == Qt.MouseButton.LeftButton:
+            end = event.position().toPoint()
+            start = self._pick_start
+            self._pick_start = None
+            self._pick_band.hide()
+            if (end - start).manhattanLength() < 4:
+                point = self.mapToScene(end)
+                if self.sceneRect().contains(point):
+                    self.samplePicked.emit(QRectF(point, point))
+            else:
+                rect = QRectF(self.mapToScene(start), self.mapToScene(end)).normalized().intersected(self.sceneRect())
+                if not rect.isEmpty():
+                    self.samplePicked.emit(rect)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def resizeEvent(self, event: object) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -264,6 +325,7 @@ def build_processing_preview_snapshot(
     visible_rect: tuple[float, float, float, float] | None = None,
     roi_mask: NDArray[np.bool_] | None = None,
     secondary_images: Mapping[str, RasterPlane] | None = None,
+    halo: tuple[int, int] = (0, 0),
 ) -> ProcessingPreviewSnapshot:
     """Freeze a bounded, non-resampled sample for workbench preview.
 
@@ -317,6 +379,19 @@ def build_processing_preview_snapshot(
             1,
             min(sample_height, int(math.floor(sample_height * scale))),
         )
+    # Reserve real neighbours inside the same read budget, centring the visible
+    # result on the user's field. A full-source snapshot never needs a halo.
+    if (sample_width, sample_height) != (full_width, full_height):
+        # Fit the expanded read first, then subtract both margins. Small
+        # selections already leave room for their neighbours.
+        hx, hy = halo
+        expanded_w = min(PREVIEW_MAX_EDGE, sample_width + 2 * hx)
+        expanded_h = min(PREVIEW_MAX_EDGE, sample_height + 2 * hy)
+        scale = min(1.0, math.sqrt(PREVIEW_MAX_PIXELS / (expanded_w * expanded_h)))
+        sample_width = min(sample_width, int(expanded_w * scale) - 2 * hx)
+        sample_height = min(sample_height, int(expanded_h * scale) - 2 * hy)
+        if min(sample_width, sample_height) < 1:
+            raise ValueError("处理邻域已超过精确局部预览预算，请减小滤波范围或生成完整派生图片。")
     left += max(0, (requested_width - sample_width) // 2)
     top += max(0, (requested_height - sample_height) // 2)
     left = min(left, full_width - sample_width)
@@ -409,7 +484,7 @@ def expand_processing_preview_snapshot_for_halo(
     ):
         raise ValueError(
             "当前视场加上处理邻域后超过 2048×2048 / 4MP 的精确预览上限；"
-            "请缩小画布视场后重新打开工作台。"
+            "请在工作台中重新选取较小的样本。"
         )
     source_array = raster_plane_to_array(full_source)
     expanded_source = array_to_raster_plane(
@@ -501,7 +576,7 @@ def adapt_operations_for_preview(
                 ):
                     raise ValueError(
                         "当前 1:1 预览样本与裁剪区域不相交；"
-                        "请在画布中移动到裁剪区域后重开工作台。"
+                        "请在工作台中重新选取裁剪区域内的样本。"
                     )
                 parameters.update(
                     {
@@ -3516,7 +3591,7 @@ class ImageProcessingWorkbench(QDialog):
         super().__init__(parent)
         self.setWindowTitle("图像处理工作台")
         self.setModal(False)
-        self.setMinimumSize(780, 520)
+        self.setMinimumSize(620, 520)
         self.resize(1080, 720)
 
         self._source = source
@@ -3552,6 +3627,14 @@ class ImageProcessingWorkbench(QDialog):
             tuple[str, bool],
             tuple[float, ...],
         ] = {}
+        self._requested_preview_rect = preview_rect
+        self._sample_halo = (0, 0)
+        self._preview_scope = "final"
+        self._comparison_original = False
+        self._preview_current = False
+        self._preview_status = ""
+        self._local_geometry_preview = False
+        self._step_repair: tuple[int, ImageOperation] | None = None
         self._preview_snapshot = build_processing_preview_snapshot(
             source,
             visible_rect=preview_rect,
@@ -3562,6 +3645,7 @@ class ImageProcessingWorkbench(QDialog):
         self._latest_preview_image = raster_plane_to_display_image(
             self._preview_snapshot.source
         )
+        self._source_sample_image = self._latest_preview_image
         self._latest_preview_raster = self._preview_snapshot.source
         self._processed_overview_image = self._overview_image.copy()
         self._overview_note_text = ""
@@ -3639,6 +3723,8 @@ class ImageProcessingWorkbench(QDialog):
     def make_default_operation_spec(
         self,
         operation_id: ImageOperation | str,
+        *,
+        at_index: int | None = None,
     ) -> ImageOperationSpec:
         """Build a prefix-aware default, including frozen ROI crop bounds.
 
@@ -3652,7 +3738,7 @@ class ImageProcessingWorkbench(QDialog):
             if isinstance(operation_id, ImageOperation)
             else str(operation_id)
         )
-        input_state = self._resolve_prefix_output_state(self._steps)
+        input_state = self._resolve_prefix_output_state(self._steps[:at_index])
         step = default_operation_spec(
             operation_value,
             int(input_state.width or self._source.width),
@@ -3718,15 +3804,61 @@ class ImageProcessingWorkbench(QDialog):
 
         if not isinstance(recipe, ImageProcessingRecipe):
             raise TypeError("recipe 必须是 ImageProcessingRecipe")
-        self.set_operation_steps(recipe.operations)
+        self.set_operation_steps(recipe.operations, validate_complete=True)
+
+    def append_operation(self, operation_id: ImageOperation | str) -> None:
+        self.append_step(self.make_default_operation_spec(operation_id))
+
+    def append_step(self, step: ImageOperationSpec) -> None:
+        self.append_steps((step,))
+
+    def current_output_state(self) -> RasterTypeState:
+        """Resolve the input seen by the next menu command."""
+        return self._resolve_prefix_output_state(self._steps)
+
+    def append_steps(self, operations: tuple[ImageOperationSpec, ...]) -> None:
+        """Append a complete menu command, including type chains, as one edit."""
+        if self._final_in_progress or self._contains_replay_only_steps():
+            raise ValueError("当前配方已锁定，无法追加步骤。")
+        if not operations:
+            return
+        for step in operations:
+            if step.operation_id not in _DEFINITION_BY_ID or _operation_step_is_replay_only(step):
+                raise ValueError("无法追加该处理步骤。")
+        normalized = self._normalize_operations(operations, prefix=self._steps)
+        self._preview_scope = "final"
+        self._comparison_original = False
+        self._commit_steps(normalized, selected_index=len(normalized) - 1)
 
     def generate_derived_image(self) -> None:
         """Start the same validated final task as the visible footer button."""
 
         self._generate_derived_image()
 
-    def set_operation_steps(self, operations: tuple[ImageOperationSpec, ...]) -> None:
-        normalized_operations: list[ImageOperationSpec] = []
+    def set_operation_steps(
+        self, operations: tuple[ImageOperationSpec, ...], *, validate_complete: bool = False,
+    ) -> None:
+        if self._final_in_progress:
+            raise ValueError("正在生成派生图片，请等待生成完成后修改配方。")
+        normalized = self._normalize_operations(operations)
+        if validate_complete:
+            self._resolve_prefix_output_state(normalized)
+            self._validate_active_roi_operations(normalized)
+        if normalized == self._steps:
+            if normalized:
+                self._select_preview_mode("final")
+            return
+        self._preview_scope = "final"
+        self._comparison_original = False
+        self._commit_steps(normalized, selected_index=0 if normalized else -1)
+
+    def _normalize_operations(
+        self,
+        operations: tuple[ImageOperationSpec, ...],
+        *,
+        prefix: tuple[ImageOperationSpec, ...] = (),
+    ) -> tuple[ImageOperationSpec, ...]:
+        normalized_operations = list(prefix)
         for operation in operations:
             if operation.operation_id not in _DEFINITION_BY_ID:
                 raise ValueError(f"工作台不支持操作: {operation.operation_id}")
@@ -3875,8 +4007,19 @@ class ImageProcessingWorkbench(QDialog):
                         "请重新选择参考图像"
                     )
             normalized_operations.append(normalized_operation)
-        normalized = tuple(normalized_operations)
-        self._commit_steps(normalized, selected_index=0 if normalized else -1)
+        return tuple(normalized_operations)
+
+    def _preview_operations(self) -> tuple[ImageOperationSpec, ...]:
+        if self._preview_scope == "step":
+            return self._steps[: self._steps_list.currentRow() + 1]
+        return self._steps
+
+    def _scope_text(self) -> str:
+        if not self._steps or self._comparison_original:
+            return "原图"
+        if self._preview_scope == "step":
+            return f"预览至第 {self._steps_list.currentRow() + 1}/{len(self._steps)} 步"
+        return f"最终结果 · 全部 {len(self._steps)} 步"
 
     def request_preview(self) -> None:
         self._preview_timer.stop()
@@ -3889,12 +4032,13 @@ class ImageProcessingWorkbench(QDialog):
             return
         try:
             prepared_steps = self._prepare_reference_flat_field_steps(
-                self._steps
+                self._preview_operations()
             )
             self._validate_active_roi_operations(prepared_steps)
-            preview_snapshot = self._preview_snapshot
+            self._resolve_prefix_output_state(prepared_steps)
             halo_x = 0
             halo_y = 0
+            global_step = ""
             geometry_operations = {
                 ImageOperation.CROP.value,
                 ImageOperation.RESIZE.value,
@@ -3908,6 +4052,9 @@ class ImageProcessingWorkbench(QDialog):
                 ImageOperation.FLIP_HORIZONTAL.value,
                 ImageOperation.FLIP_VERTICAL.value,
             }
+            self._local_geometry_preview = not self._preview_snapshot.is_full_source and any(
+                step.operation_id in geometry_operations for step in prepared_steps
+            )
             for operation in prepared_steps:
                 capability = resolve_image_operation_capability(
                     operation.operation_id,
@@ -3915,7 +4062,18 @@ class ImageProcessingWorkbench(QDialog):
                 )
                 halo_x += int(capability.halo_x)
                 halo_y += int(capability.halo_y)
-            if (halo_x or halo_y) and any(
+                reference_prepared = (
+                    operation.operation_id == ImageOperation.FLAT_FIELD_CORRECTION.value
+                    and operation.parameters.get("flat_field_source") == "reference"
+                    and bool(operation.parameters.get("reference_levels"))
+                )
+                if (
+                    not capability.tileable
+                    and operation.operation_id not in geometry_operations
+                    and not reference_prepared
+                ):
+                    global_step = _DEFINITION_BY_ID[operation.operation_id].label
+            if not self._preview_snapshot.is_full_source and (halo_x or halo_y) and any(
                 operation.operation_id in geometry_operations
                 for operation in prepared_steps
             ):
@@ -3923,8 +4081,31 @@ class ImageProcessingWorkbench(QDialog):
                     "当前配方同时包含邻域处理和几何变换，无法在有界样本中"
                     "保证边缘完全等价；请拆分为两个派生步骤后预览。"
                 )
-            preview_snapshot, preview_crop = (
-                expand_processing_preview_snapshot_for_halo(
+            # Keep the selected sample registered when switching between the
+            # complete recipe and a prefix with a smaller neighbourhood.
+            reserved = (max(halo_x, self._sample_halo[0]), max(halo_y, self._sample_halo[1]))
+            if reserved != self._sample_halo:
+                self._refresh_sample(reserved)
+            if global_step and not self._preview_snapshot.is_full_source:
+                if (
+                    self._source.width * self._source.height > PREVIEW_MAX_PIXELS
+                    or max(self._source.width, self._source.height) > PREVIEW_MAX_EDGE
+                    or any(
+                        step.operation_id in geometry_operations
+                        or step.operation_id == ImageOperation.COPY.value
+                        for step in prepared_steps
+                    )
+                ):
+                    raise ValueError(f"“{global_step}”需要完整图片，局部样本无法显示精确结果。可生成派生图片核对。")
+                preview_snapshot = ProcessingPreviewSnapshot(
+                    source=self._source, origin=(0, 0),
+                    full_source_size=(self._source.width, self._source.height),
+                    roi_mask=self._roi_mask if self._roi_is_active() else None,
+                    secondary_images=tuple(self._secondary_images.items()),
+                )
+                preview_crop = self._preview_snapshot.bounds
+            else:
+                preview_snapshot, preview_crop = expand_processing_preview_snapshot_for_halo(
                     self._preview_snapshot,
                     full_source=self._source,
                     full_roi_mask=(
@@ -3934,7 +4115,6 @@ class ImageProcessingWorkbench(QDialog):
                     halo_x=halo_x,
                     halo_y=halo_y,
                 )
-            )
             preview_operations = adapt_operations_for_preview(
                 preview_snapshot,
                 prepared_steps,
@@ -3947,13 +4127,14 @@ class ImageProcessingWorkbench(QDialog):
                 raise ValueError(
                     "当前预览步骤预计需要 "
                     f"{estimate.peak_working_set_bytes / float(1 << 20):.1f} MiB，"
-                    "超过 256 MiB 预览上限；请缩小画布视场后重新打开工作台。"
+                    "超过 256 MiB 预览上限；请在工作台中重新选取较小样本。"
                 )
         except (TypeError, ValueError) as exc:
             self._controller.cancel_preview()
+            self._set_preview_pending("预览暂停，显示原图")
             self._status_label.setText(f"自动预览已暂停：{exc}")
             return
-        self._status_label.setText("正在计算 1:1 预览…")
+        self._status_label.setText("正在计算原始像素预览…")
         try:
             request = self._controller.start_preview(
                 source_document_id=self._source_document_id,
@@ -3988,6 +4169,7 @@ class ImageProcessingWorkbench(QDialog):
                     preview_crop
                 )
         except ValueError as exc:
+            self._set_preview_pending("预览暂停，显示原图")
             self._status_label.setText(f"无法开始预览：{exc}")
 
     def cancel_tasks(self) -> None:
@@ -4031,14 +4213,16 @@ class ImageProcessingWorkbench(QDialog):
         source_layout.setContentsMargins(0, 0, 0, 0)
         source_layout.setSpacing(18)
         self._source_label = QLabel(
-            f"<b>源图片：</b>{self._source_name}　"
+            f"源图片　{self._source_name}　"
             f"{self._source.width} × {self._source.height}　"
             f"{self._source.pixel_type.value}",
             source_bar,
         )
-        self._source_label.setTextFormat(Qt.TextFormat.RichText)
-        self._roi_label = QLabel(f"<b>处理范围：</b>{self._roi_summary}", source_bar)
-        self._roi_label.setTextFormat(Qt.TextFormat.RichText)
+        self._source_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._source_label.setWordWrap(True)
+        self._roi_label = QLabel(f"处理范围　{self._roi_summary}", source_bar)
+        self._roi_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._roi_label.setWordWrap(True)
         source_layout.addWidget(self._source_label, 1)
         source_layout.addWidget(self._roi_label, 1)
         self._use_roi_checkbox = QCheckBox("限制在当前 ROI", source_bar)
@@ -4048,16 +4232,19 @@ class ImageProcessingWorkbench(QDialog):
             "关闭后按整张图片处理。改变坐标或通道结构的操作"
             "不允许隐式套用 ROI。"
         )
-        self._use_roi_checkbox.toggled.connect(
-            lambda _checked: self._schedule_preview()
-        )
+        self._use_roi_checkbox.toggled.connect(self._roi_changed)
         source_layout.addWidget(self._use_roi_checkbox)
 
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         splitter.setChildrenCollapsible(False)
-        splitter.addWidget(self._build_steps_panel(splitter))
-        splitter.addWidget(self._build_preview_panel(splitter))
-        splitter.addWidget(self._build_parameters_panel(splitter))
+        self._steps_panel = self._build_steps_panel(splitter)
+        self._preview_panel = self._build_preview_panel(splitter)
+        self._parameters_panel = self._build_parameters_panel(splitter)
+        splitter.addWidget(self._steps_panel)
+        splitter.addWidget(self._preview_panel)
+        splitter.addWidget(self._parameters_panel)
+        self._side_tabs = QTabWidget(self)
+        self._side_tabs.hide()
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setStretchFactor(2, 0)
@@ -4067,9 +4254,12 @@ class ImageProcessingWorkbench(QDialog):
         footer = QWidget(self)
         footer_layout = QHBoxLayout(footer)
         footer_layout.setContentsMargins(0, 0, 0, 0)
-        self._status_label = QLabel("尚未添加处理步骤。", footer)
+        self._status_label = QLabel("尚未添加处理步骤。", self)
         self._status_label.setObjectName("imageProcessingStatus")
-        footer_layout.addWidget(self._status_label, 1)
+        self._status_label.setWordWrap(True)
+        footer_layout.addWidget(self._undo_button)
+        footer_layout.addWidget(self._redo_button)
+        footer_layout.addStretch(1)
         self._save_recipe_button = QPushButton("保存配方…", footer)
         self._save_recipe_button.setToolTip(
             "请求工作区保存当前有序步骤；工作台本身不直接写设置文件。"
@@ -4089,9 +4279,24 @@ class ImageProcessingWorkbench(QDialog):
         self._generate_button.clicked.connect(self._generate_derived_image)
         self._cancel_button = QPushButton("取消", footer)
         self._cancel_button.clicked.connect(self._cancel_and_close)
-        footer_layout.addWidget(self._save_recipe_button)
-        footer_layout.addWidget(self._load_recipe_button)
-        footer_layout.addWidget(self._batch_apply_button)
+        self._recipe_buttons = (
+            self._save_recipe_button, self._load_recipe_button, self._batch_apply_button
+        )
+        self._recipe_menu_button = QToolButton(footer)
+        self._recipe_menu_button.setText("配方与批量")
+        recipe_menu = QMenu(self._recipe_menu_button)
+        for button in self._recipe_buttons:
+            footer_layout.addWidget(button)
+            recipe_menu.addAction(button.text(), button.click)
+        def update_recipe_menu() -> None:
+            for action, button in zip(recipe_menu.actions(), self._recipe_buttons):
+                action.setEnabled(button.isEnabled())
+
+        recipe_menu.aboutToShow.connect(update_recipe_menu)
+        self._recipe_menu_button.setMenu(recipe_menu)
+        self._recipe_menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        footer_layout.addWidget(self._recipe_menu_button)
+        self._recipe_menu_button.hide()
         footer_layout.addWidget(self._generate_button)
         footer_layout.addWidget(self._cancel_button)
 
@@ -4100,7 +4305,37 @@ class ImageProcessingWorkbench(QDialog):
         root.setSpacing(10)
         root.addWidget(source_bar)
         root.addWidget(splitter, 1)
+        root.addWidget(self._status_label)
         root.addWidget(footer)
+
+    def _roi_changed(self, checked: bool) -> None:
+        self._roi_label.setText(f"处理范围　{self._roi_summary if checked else '整张图片'}")
+        self._refresh_parameter_validation()
+        self._schedule_preview()
+
+    def resizeEvent(self, event: object) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if not hasattr(self, "_side_tabs"):
+            return
+        compact_footer = self.width() < 760
+        self._recipe_menu_button.setVisible(compact_footer)
+        for button in self._recipe_buttons:
+            button.setVisible(not compact_footer)
+        narrow = self.width() < 1030
+        if narrow and not self._side_tabs.count():
+            self._side_tabs.addTab(self._steps_panel, "步骤")
+            self._side_tabs.addTab(self._parameters_panel, "参数")
+            self._main_splitter.insertWidget(0, self._side_tabs)
+            self._side_tabs.show()
+            self._main_splitter.setSizes([280, 500])
+        elif not narrow and self._side_tabs.count():
+            self._main_splitter.insertWidget(0, self._steps_panel)
+            self._main_splitter.addWidget(self._parameters_panel)
+            self._side_tabs.hide()
+            self._side_tabs.setParent(self)
+            self._steps_panel.show()
+            self._parameters_panel.show()
+            self._main_splitter.setSizes([255, 530, 285])
 
     def _build_steps_panel(self, parent: QWidget) -> QWidget:
         panel = QGroupBox("处理步骤", parent)
@@ -4124,6 +4359,10 @@ class ImageProcessingWorkbench(QDialog):
         self._steps_list.setAlternatingRowColors(True)
         self._steps_list.currentRowChanged.connect(self._on_step_selected)
         layout.addWidget(self._steps_list, 1)
+        self._repair_button = QPushButton("在此步前添加阈值…", panel)
+        self._repair_button.setVisible(False)
+        self._repair_button.clicked.connect(self._repair_step_input)
+        layout.addWidget(self._repair_button)
 
         row = QHBoxLayout()
         self._move_up_button = QPushButton("上移", panel)
@@ -4145,8 +4384,6 @@ class ImageProcessingWorkbench(QDialog):
         self._undo_button.clicked.connect(self._undo_steps)
         self._redo_button.clicked.connect(self._redo_steps)
         history_row.addWidget(self._reset_steps_button)
-        history_row.addWidget(self._undo_button)
-        history_row.addWidget(self._redo_button)
         layout.addLayout(history_row)
         return panel
 
@@ -4154,28 +4391,27 @@ class ImageProcessingWorkbench(QDialog):
         panel = QGroupBox("预览", parent)
         layout = QVBoxLayout(panel)
 
-        sample_x, sample_y, sample_width, sample_height = (
-            self._preview_snapshot.bounds
-        )
-        sample_description = (
-            "完整图片"
-            if self._preview_snapshot.is_full_source
-            else (
-                f"原始像素样本 x={sample_x}, y={sample_y}, "
-                f"{sample_width} × {sample_height}"
-            )
-        )
-        hint = QLabel(
-            "预览计算始终使用未缩放的原始像素；显示缩放不会改变处理数据。"
-            f"当前使用{sample_description}。"
-            "最终处理始终以完整原始分辨率执行。",
-            panel,
-        )
+        scope_row = QHBoxLayout()
+        self._original_button = QPushButton("原图", panel)
+        self._step_preview_button = QPushButton("查看本步", panel)
+        self._final_preview_button = QPushButton("最终结果", panel)
+        for button, mode in ((self._original_button, "original"), (self._step_preview_button, "step"),
+                             (self._final_preview_button, "final")):
+            button.setCheckable(True)
+            button.clicked.connect(lambda _checked=False, value=mode: self._select_preview_mode(value))
+            scope_row.addWidget(button)
+        scope_row.addStretch(1)
+        layout.addLayout(scope_row)
+        self._preview_state = QLabel("原图", panel)
+        self._preview_state.setWordWrap(True)
+        layout.addWidget(self._preview_state)
+        hint = QLabel(panel)
         self._preview_hint = hint
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
         self._preview_view = ProcessingPreviewView(panel)
+        self._preview_view.samplePicked.connect(self._sample_picked)
         self._preview_view.zoomChanged.connect(
             self._on_preview_zoom_changed
         )
@@ -4191,15 +4427,23 @@ class ImageProcessingWorkbench(QDialog):
         preview_mode_row = QHBoxLayout()
         self._overview_checkbox = QCheckBox("显示近似全图概览", panel)
         self._overview_checkbox.toggled.connect(self._toggle_overview)
-        preview_mode_row.addWidget(self._overview_checkbox)
+        sample_row = QHBoxLayout()
+        sample_row.addWidget(self._overview_checkbox)
+        self._pick_sample_button = QPushButton("重新取样…", panel)
+        self._pick_sample_button.setCheckable(True)
+        self._pick_sample_button.toggled.connect(self._toggle_sample_picker)
+        sample_row.addWidget(self._pick_sample_button)
+        layout.addLayout(sample_row)
         preview_mode_row.addStretch(1)
-        self._fit_preview_button = QPushButton("适合", panel)
+        self._fit_preview_button = QToolButton(panel)
+        self._fit_preview_button.setText("适合")
         self._fit_preview_button.setToolTip("完整显示当前预览")
         self._fit_preview_button.clicked.connect(
             self._preview_view.fit_image
         )
         preview_mode_row.addWidget(self._fit_preview_button)
-        self._actual_preview_button = QPushButton("1:1", panel)
+        self._actual_preview_button = QToolButton(panel)
+        self._actual_preview_button.setText("1:1")
         self._actual_preview_button.setToolTip(
             "一个原始图像像素对应一个界面逻辑像素"
         )
@@ -4207,7 +4451,8 @@ class ImageProcessingWorkbench(QDialog):
             self._preview_view.actual_size
         )
         preview_mode_row.addWidget(self._actual_preview_button)
-        self._zoom_out_button = QPushButton("−", panel)
+        self._zoom_out_button = QToolButton(panel)
+        self._zoom_out_button.setText("−")
         self._zoom_out_button.setToolTip("缩小预览（Ctrl+滚轮向下）")
         self._zoom_out_button.clicked.connect(
             lambda: self._preview_view.zoom_by(
@@ -4221,7 +4466,8 @@ class ImageProcessingWorkbench(QDialog):
         )
         self._preview_zoom_label.setMinimumWidth(54)
         preview_mode_row.addWidget(self._preview_zoom_label)
-        self._zoom_in_button = QPushButton("+", panel)
+        self._zoom_in_button = QToolButton(panel)
+        self._zoom_in_button.setText("+")
         self._zoom_in_button.setToolTip("放大预览（Ctrl+滚轮向上）")
         self._zoom_in_button.clicked.connect(
             lambda: self._preview_view.zoom_by(
@@ -4230,6 +4476,7 @@ class ImageProcessingWorkbench(QDialog):
         )
         preview_mode_row.addWidget(self._zoom_in_button)
         layout.addLayout(preview_mode_row)
+        self._update_sample_hint()
         return panel
 
     def _build_parameters_panel(self, parent: QWidget) -> QWidget:
@@ -4293,8 +4540,21 @@ class ImageProcessingWorkbench(QDialog):
         definition = _DEFINITION_BY_ID.get(operation_id)
         if definition is None:
             return
-        step = self.make_default_operation_spec(operation_id)
-        self._commit_steps(self._steps + (step,), selected_index=len(self._steps))
+        try:
+            self.append_operation(operation_id)
+        except ValueError as exc:
+            self._status_label.setText(f"请先修正已有步骤。{exc}")
+
+    def _repair_step_input(self) -> None:
+        if self._step_repair is None or self._final_in_progress:
+            return
+        row, operation = self._step_repair
+        step = self.make_default_operation_spec(operation, at_index=row)
+        self._comparison_original = False
+        self._preview_scope = "step"
+        self._commit_steps(self._steps[:row] + (step,) + self._steps[row:], selected_index=row)
+        if self._side_tabs.count():
+            self._side_tabs.setCurrentWidget(self._parameters_panel)
 
     def _resolved_default(self, parameter: ParameterField) -> object:
         row = self._steps_list.currentRow()
@@ -4378,6 +4638,7 @@ class ImageProcessingWorkbench(QDialog):
         else:
             self._steps_list.setCurrentRow(-1)
             self._rebuild_parameter_form(-1)
+            self._mark_step_error(None)
         self._update_actions()
 
     def _on_step_selected(self, row: int) -> None:
@@ -4385,9 +4646,9 @@ class ImageProcessingWorkbench(QDialog):
         self._update_actions()
         if (
             0 <= row < len(self._steps)
-            and row != self._parameter_input_step_index
+            and (self._preview_scope == "step" or row != self._parameter_input_step_index)
         ):
-            self._schedule_preview()
+            self._schedule_preview(keep_current=self._preview_scope == "final" and self._preview_current)
 
     def _clear_parameter_form(self) -> None:
         while self._parameter_form.rowCount():
@@ -4408,6 +4669,18 @@ class ImageProcessingWorkbench(QDialog):
         if not 0 <= row < len(self._steps):
             self._parameter_form.addRow(QLabel("请选择一个处理步骤。", self._parameter_content))
             self._updating_parameter_form = False
+            return
+        try:
+            input_state = self._input_state_for_step(row)
+        except ImageRecipeValidationError as exc:
+            # Reordering may put an invalid step before the selected one. Its
+            # output type is then unknown, so no defaults can safely be built.
+            label = QLabel(str(exc), self._parameter_content)
+            label.setWordWrap(True)
+            self._parameter_form.addRow(label)
+            self._updating_parameter_form = False
+            self._parameter_error_message = str(exc)
+            self._mark_step_error(exc)
             return
         step = self._steps[row]
         definition = _DEFINITION_BY_ID[step.operation_id]
@@ -4463,8 +4736,20 @@ class ImageProcessingWorkbench(QDialog):
         help_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
+        help_toggle = QToolButton(self._parameter_content)
+        help_toggle.setText("用途与执行说明")
+        help_toggle.setCheckable(True)
+        help_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        help_toggle.setArrowType(Qt.ArrowType.RightArrow)
+        help_toggle.toggled.connect(help_label.setVisible)
+        help_toggle.toggled.connect(
+            lambda expanded: help_toggle.setArrowType(
+                Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
+            )
+        )
+        self._parameter_form.addRow(help_toggle)
         self._parameter_form.addRow(help_label)
-        input_state = self._input_state_for_step(row)
+        help_label.hide()
         if (
             definition.operation
             in {
@@ -6276,6 +6561,7 @@ class ImageProcessingWorkbench(QDialog):
             return ""
         definition = _DEFINITION_BY_ID[self._steps[row].operation_id]
         message = self._structured_parameter_error_message
+        step_error: ImageRecipeValidationError | None = None
         if not message:
             try:
                 parameters = self._steps[row].parameters
@@ -6322,13 +6608,44 @@ class ImageProcessingWorkbench(QDialog):
                     )
             except (TypeError, ValueError) as exc:
                 message = str(exc)
+                if isinstance(exc, ImageRecipeValidationError):
+                    step_error = exc
         self._parameter_error_message = message
+        self._mark_step_error(step_error, row if message else None, message)
         label = self._parameter_validation_label
         if label is not None:
             label.setText(f"参数需要调整：{message}" if message else "")
             label.setVisible(bool(message))
         self._update_actions()
         return message
+
+    def _mark_step_error(
+        self, error: ImageRecipeValidationError | None, fallback_row: int | None = None,
+        message: str = "",
+    ) -> None:
+        row = error.operation_index if error is not None else fallback_row
+        self._step_repair = None
+        if error is not None and row is not None:
+            if error.required_semantic is RasterSemantic.BINARY_MASK:
+                self._step_repair = (row, ImageOperation.BINARIZE)
+                self._repair_button.setText("在此步前添加阈值…")
+            elif (
+                error.operation_id == ImageOperation.CANNY_EDGES.value
+                and self._input_state_for_step(row).pixel_type in {RasterPixelType.GRAY16, RasterPixelType.GRAY32_FLOAT}
+            ):
+                self._step_repair = (row, ImageOperation.CONVERT_TYPE)
+                self._repair_button.setText("在此步前转换为 8 位…")
+        for index, step in enumerate(self._steps):
+            item = self._steps_list.item(index)
+            if item is None:
+                continue
+            definition = _DEFINITION_BY_ID[step.operation_id]
+            name = f"{index + 1}. {definition.label}"
+            item.setText(name + (" · 需修正" if index == row else ""))
+            item.setToolTip((str(error) if error else message) if index == row else definition.purpose)
+        self._repair_button.setVisible(self._step_repair is not None)
+        if self._step_repair is not None:
+            self._repair_button.setToolTip(f"在第 {row + 1} 步之前插入并编辑转换参数")
 
     def _secondary_image_parameter_error(
         self,
@@ -6441,29 +6758,24 @@ class ImageProcessingWorkbench(QDialog):
         self._steps = tuple(steps)
         self._schedule_preview()
 
-    def _schedule_preview(self) -> None:
+    def _schedule_preview(self, *, keep_current: bool = False) -> None:
         self._controller.cancel_preview()
+        if not keep_current:
+            self._set_preview_pending("正在更新，显示原图" if self._steps else "")
         self._status_label.setText(
             "等待更新预览…" if self._steps else "尚未添加处理步骤。"
         )
         self._preview_timer.start()
         self._update_actions()
 
+    def _set_preview_pending(self, message: str) -> None:
+        self._preview_current = False
+        self._preview_status = message
+        self._update_preview_display()
+
     def _on_preview_ready(self, result: object) -> None:
         if not isinstance(result, WorkbenchTaskResult):
             return
-        if (
-            result.parameter_input_raster is not None
-            and result.parameter_input_step_index
-            == self._steps_list.currentRow()
-        ):
-            self._parameter_input_raster = result.parameter_input_raster
-            self._parameter_input_roi_mask = (
-                result.parameter_input_roi_mask
-            )
-            self._parameter_input_step_index = (
-                result.parameter_input_step_index
-            )
         crop = self._preview_crop_by_request_id.pop(
             result.request_id,
             None,
@@ -6481,26 +6793,28 @@ class ImageProcessingWorkbench(QDialog):
                     "预览结果尺寸与冻结邻域不一致，已拒绝显示。"
                 )
                 return
-            result = WorkbenchTaskResult(
-                kind=result.kind,
-                request_id=result.request_id,
-                generation=result.generation,
-                source_document_id=result.source_document_id,
+            captured = result.parameter_input_raster
+            mask = result.parameter_input_roi_mask
+            if captured is not None and (captured.width, captured.height) == (result.raster.width, result.raster.height):
+                captured = array_to_raster_plane(
+                    raster_plane_to_array(captured)[y:y + height, x:x + width, ...]
+                )
+                if mask is not None:
+                    mask = mask[y:y + height, x:x + width]
+            result = replace(
+                result,
                 raster=array_to_raster_plane(
                     np.ascontiguousarray(
                         array[y : y + height, x : x + width, ...]
                     )
                 ),
-                recipe=result.recipe,
-                output_semantic=result.output_semantic,
-                parameter_input_raster=result.parameter_input_raster,
-                parameter_input_roi_mask=(
-                    result.parameter_input_roi_mask
-                ),
-                parameter_input_step_index=(
-                    result.parameter_input_step_index
-                ),
+                parameter_input_raster=captured,
+                parameter_input_roi_mask=mask,
             )
+        if result.parameter_input_raster is not None and result.parameter_input_step_index == self._steps_list.currentRow():
+            self._parameter_input_raster = result.parameter_input_raster
+            self._parameter_input_roi_mask = result.parameter_input_roi_mask
+            self._parameter_input_step_index = result.parameter_input_step_index
         self._show_preview_raster(result.raster)
         self._update_specialized_parameter_data()
         self._status_label.setText(
@@ -6686,6 +7000,8 @@ class ImageProcessingWorkbench(QDialog):
     def _on_task_failed(self, kind: str, message: str) -> None:
         if kind == WorkbenchTaskKind.FINAL.value:
             self._final_in_progress = False
+        else:
+            self._set_preview_pending("预览失败，显示原图")
         title = "生成派生图片失败" if kind == WorkbenchTaskKind.FINAL.value else "预览失败"
         self._status_label.setText(f"{title}：{message}")
         self._update_actions()
@@ -6715,9 +7031,17 @@ class ImageProcessingWorkbench(QDialog):
     def _update_actions(self) -> None:
         row = self._steps_list.currentRow()
         count = len(self._steps)
-        final_busy = self._controller.is_busy(WorkbenchTaskKind.FINAL)
+        final_busy = self._final_in_progress or self._controller.is_busy(WorkbenchTaskKind.FINAL)
         replay_only = self._contains_replay_only_steps()
-        self._move_up_button.setEnabled(0 < row < count and not replay_only)
+        editable = not final_busy and not replay_only
+        self._steps_panel.setEnabled(not final_busy)
+        self._parameters_panel.setEnabled(not final_busy)
+        self._use_roi_checkbox.setEnabled(not final_busy)
+        self._pick_sample_button.setEnabled(not final_busy)
+        self._step_preview_button.setEnabled(count > 0 and not final_busy)
+        self._final_preview_button.setEnabled(count > 0 and not final_busy)
+        self._generate_button.setText(f"生成派生图片（全部 {count} 步）" if count else "生成派生图片")
+        self._move_up_button.setEnabled(0 < row < count and editable)
         self._move_down_button.setEnabled(
             0 <= row < count - 1 and not replay_only
         )
@@ -6725,8 +7049,8 @@ class ImageProcessingWorkbench(QDialog):
             0 <= row < count and not replay_only
         )
         self._reset_steps_button.setEnabled(bool(self._steps) and not replay_only)
-        self._undo_button.setEnabled(bool(self._undo_stack) and not replay_only)
-        self._redo_button.setEnabled(bool(self._redo_stack) and not replay_only)
+        self._undo_button.setEnabled(bool(self._undo_stack) and editable)
+        self._redo_button.setEnabled(bool(self._redo_stack) and editable)
         parameters_valid = not bool(self._parameter_error_message)
         self._generate_button.setEnabled(
             bool(self._steps) and not final_busy and parameters_valid
@@ -6764,6 +7088,8 @@ class ImageProcessingWorkbench(QDialog):
         self._add_step_button.setEnabled(not final_busy and not replay_only)
 
     def _show_preview_raster(self, raster: RasterPlane) -> None:
+        self._preview_current = True
+        self._preview_status = ""
         image = raster_plane_to_display_image(raster)
         self._latest_preview_raster = raster
         self._latest_preview_image = image
@@ -6781,7 +7107,7 @@ class ImageProcessingWorkbench(QDialog):
             editor is None
             or editor.displayMode() == "bw"
             or not 0 <= row < len(self._steps)
-            or row != len(self._steps) - 1
+            or row != len(self._preview_operations()) - 1
             or row != self._parameter_input_step_index
         ):
             return None
@@ -6917,19 +7243,98 @@ class ImageProcessingWorkbench(QDialog):
         )
         return overview
 
+    def _select_preview_mode(self, mode: str) -> None:
+        if mode != "original" and not self._steps:
+            return
+        self._comparison_original = mode == "original"
+        if mode != "original" and mode != self._preview_scope:
+            self._preview_scope = mode
+            self._schedule_preview()
+        else:
+            self._update_preview_display()
+
+    def _update_sample_hint(self) -> None:
+        x, y, width, height = self._preview_snapshot.bounds
+        self._preview_hint.setText(
+            f"原始像素 · 整图 {width} × {height}" if self._preview_snapshot.is_full_source
+            else f"原始像素样本 · x={x}, y={y} · {width} × {height}"
+        )
+
+    def _refresh_sample(self, halo: tuple[int, int]) -> None:
+        snapshot = build_processing_preview_snapshot(
+            self._source, visible_rect=self._requested_preview_rect, halo=halo,
+            roi_mask=self._roi_mask, secondary_images=self._secondary_images,
+        )
+        self._sample_halo = halo
+        if snapshot.bounds != self._preview_snapshot.bounds:
+            self._preview_snapshot = snapshot
+            self._source_sample_image = raster_plane_to_display_image(snapshot.source)
+            self._parameter_input_step_index = 0
+            self._parameter_input_raster = snapshot.source
+            self._parameter_input_roi_mask = snapshot.roi_mask
+            self._update_sample_hint()
+            self._update_preview_display()
+
+    def _toggle_sample_picker(self, enabled: bool) -> None:
+        if enabled:
+            view = self._preview_view
+            self._view_before_pick = (
+                view.fit_mode, view.zoom_factor(), view.mapToScene(view.viewport().rect().center())
+            )
+        self._preview_view.set_sample_picker(enabled)
+        self._pick_sample_button.setText("取消取样" if enabled else "重新取样…")
+        self._update_preview_display(force_fit=enabled)
+        if not enabled:
+            fit, factor, center = self._view_before_pick
+            if fit:
+                self._preview_view.fit_image()
+            else:
+                self._preview_view.set_zoom_factor(factor)
+                self._preview_view.centerOn(center)
+
+    def _sample_picked(self, rect: QRectF) -> None:
+        scale_x = self._source.width / self._overview_image.width()
+        scale_y = self._source.height / self._overview_image.height()
+        x, y = rect.x() * scale_x, rect.y() * scale_y
+        width, height = rect.width() * scale_x, rect.height() * scale_y
+        if rect.isEmpty():
+            _, _, width, height = self._preview_snapshot.bounds
+            x = max(0, min(self._source.width - width, x - width / 2))
+            y = max(0, min(self._source.height - height, y - height / 2))
+        self._requested_preview_rect = x, y, width, height
+        self._refresh_sample(self._sample_halo)
+        self._overview_checkbox.setChecked(False)
+        self._pick_sample_button.setChecked(False)
+        self._schedule_preview()
+
     def _update_preview_display(self, *, force_fit: bool = False) -> None:
         overview = self._overview_checkbox.isChecked()
-        if overview:
-            image = self._processed_overview_image
+        picking = self._pick_sample_button.isChecked()
+        original = self._comparison_original or not self._steps
+        if picking:
+            image = self._overview_image
+            self._overview_note.setText("在原图概览上拖框选取样本，或单击移动当前样本。")
+        elif overview:
+            image = self._overview_image if original or not self._preview_current else self._processed_overview_image
+            self._overview_note.setText(
+                "原图缩略概览，仅用于定位。"
+                if original or not self._preview_current else self._overview_note_text
+            )
+        elif original or not self._preview_current:
+            image = self._source_sample_image
         else:
             threshold_image = self._threshold_parameter_preview_image()
-            image = (
-                threshold_image
-                if threshold_image is not None
-                else self._latest_preview_image
-            )
-        self._overview_note.setText(self._overview_note_text)
-        self._overview_note.setVisible(overview)
+            image = threshold_image if threshold_image is not None else self._latest_preview_image
+        self._original_button.setChecked(original)
+        self._step_preview_button.setChecked(not original and self._preview_scope == "step")
+        self._final_preview_button.setChecked(not original and self._preview_scope == "final")
+        title = self._scope_text()
+        if self._preview_status and not original:
+            title += f" · {self._preview_status}"
+        elif not original and self._local_geometry_preview:
+            title += " · 局部样本的几何变换"
+        self._preview_state.setText("选取局部样本" if picking else title)
+        self._overview_note.setVisible(overview or picking)
         self._preview_view.set_image(image, force_fit=force_fit)
 
     def _toggle_overview(self, checked: bool) -> None:

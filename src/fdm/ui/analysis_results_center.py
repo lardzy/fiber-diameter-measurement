@@ -4,21 +4,25 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 import math
 from pathlib import Path
 from threading import Event
-from typing import TypeAlias
+from typing import NamedTuple, TypeAlias
 
 import numpy as np
 from numpy.typing import NDArray
-from PySide6.QtCore import QObject, QRectF, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtCore import (
+    QItemSelectionModel,
+    QObject,
+    QRunnable,
+    Qt,
+    QThreadPool,
+    Signal,
+)
 from PySide6.QtGui import (
-    QColor,
     QImage,
-    QPainter,
-    QPainterPath,
     QPalette,
-    QPen,
     QPixmap,
 )
 from PySide6.QtWidgets import (
@@ -37,6 +41,9 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSplitter,
     QTabWidget,
+    QTableView,
+    QToolButton,
+    QMenu,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -48,14 +55,19 @@ from fdm.analysis_artifacts import (
     AnalysisArtifactStatus,
     AnalysisAssetReference,
     AnalysisAssetKind,
-    AnalysisCurve,
     AnalysisObjectKind,
 )
-from fdm.services.analysis_asset_io import validate_analysis_asset_reference
+from fdm.services.analysis_asset_io import open_verified_analysis_npz
 from fdm.services.analysis_profiles import (
     ANALYSIS_OUTPUT_FIELDS_PARAMETER,
     analysis_output_field_schema,
 )
+from fdm.services.analysis_result_data import (
+    analysis_spatial_unit,
+    numerical_assets,
+    read_numerical_asset,
+)
+from fdm.ui.analysis_result_views import CurveCanvas, ResultTableModel
 from fdm.ui.widgets import NoWheelComboBox
 
 
@@ -66,6 +78,8 @@ _PREVIEW_MAX_ELEMENTS = 16_000_000
 _PREVIEW_MAX_SIDE = 640
 _PREVIEW_SCHEMA_MEMBERS = {
     "fdm.skeleton-network.v1": ("skeleton", "skeleton"),
+    "fdm.skeleton-network.v2": ("skeleton", "skeleton"),
+    "fdm.directionality.v2": ("orientation_map_degrees", "heatmap"),
     "fdm.local-thickness.v1": ("thickness_px", "heatmap"),
     "fdm.local-thickness.v2": ("thickness", "heatmap"),
     "fdm.particle-labels.v2": ("labels", "heatmap"),
@@ -76,6 +90,21 @@ _PREVIEW_SCHEMA_MEMBERS = {
     "fdm.intensity-surface.v1": ("z", "heatmap"),
     "fdm.fft-power-spectrum.v1": ("power", "heatmap"),
 }
+
+
+class _BrowsingContext(NamedTuple):
+    artifact_id: str | None
+    selection: tuple[str, ...]
+    tab: int
+    table: str
+    curve: str
+    table_row: int
+    sort_column: int
+    sort_order: Qt.SortOrder
+    filters: tuple
+    vertical_scroll: int
+    horizontal_scroll: int
+    asset_row: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,9 +231,8 @@ def _load_bounded_asset_preview(
     declared_bytes = _declared_asset_bytes(reference)
     if declared_bytes > _PREVIEW_MAX_UNCOMPRESSED_BYTES:
         raise ValueError("分析资产解压后超过 128 MiB 预览上限。")
-    validate_analysis_asset_reference(candidate, reference)
     member_name, render_mode = member_spec
-    with np.load(candidate, allow_pickle=False) as archive:
+    with open_verified_analysis_npz(candidate, reference) as archive:
         if member_name not in archive.files:
             raise ValueError(f"分析资产缺少预览成员：{member_name}")
         source = np.asarray(archive[member_name])
@@ -238,6 +266,7 @@ def _load_bounded_asset_preview(
             "fdm.glcm-matrices.v1": "第一组 GLCM 热力图",
             "fdm.intensity-surface.v1": "二维强度表面热力图",
             "fdm.fft-power-spectrum.v1": "FFT 功率谱热力图",
+            "fdm.directionality.v2": "轴向角度分布图",
         }[schema]
     rgb = np.ascontiguousarray(rgb, dtype=np.uint8)
     rgb.setflags(write=False)
@@ -412,6 +441,10 @@ _FIELD_NAMES = {
     "net_area": "净面积",
     "outer_perimeter": "外轮廓周长",
     "outer_perimeter_px": "外轮廓周长（px）",
+    "concentration": "方向集中度",
+    "range_minimum": "强度下限",
+    "range_maximum": "强度上限",
+    "log_counts": "频数对数显示",
     "peak_count": "方向峰数量",
     "point_group_id": "计数点类别 ID",
     "point_group_label": "计数点类别",
@@ -496,72 +529,27 @@ def _display_field_value(value: object) -> str:
     return str(value)
 
 
-class _CurveCanvas(QWidget):
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._curve: AnalysisCurve | None = None
-        self.setMinimumHeight(180)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+class _NumericalSignals(QObject):
+    finished = Signal(object, object)
 
-    def setCurve(self, curve: AnalysisCurve | None) -> None:
-        self._curve = curve
-        self.update()
 
-    def paintEvent(self, event) -> None:
-        del event
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        plot = QRectF(self.rect()).adjusted(44, 18, -18, -36)
-        palette = self.palette()
-        painter.fillRect(self.rect(), palette.color(QPalette.ColorRole.Base))
-        painter.setPen(QPen(palette.color(QPalette.ColorRole.Mid), 1))
-        painter.drawRect(plot)
-        curve = self._curve
-        valid = (
-            ()
-            if curve is None
-            else tuple(
-                (x_value, y_value)
-                for x_value, y_value in zip(curve.x, curve.y, strict=True)
-                if y_value is not None
-            )
-        )
-        if len(valid) < 2:
-            painter.setPen(palette.color(QPalette.ColorRole.PlaceholderText))
-            painter.drawText(
-                plot.adjusted(12, 12, -12, -12),
-                Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
-                "该结果没有足够的有效数据可绘制。",
-            )
-            return
-        minimum_x = min(point[0] for point in valid)
-        maximum_x = max(point[0] for point in valid)
-        minimum_y = min(point[1] for point in valid)
-        maximum_y = max(point[1] for point in valid)
-        range_x = maximum_x - minimum_x or 1.0
-        range_y = maximum_y - minimum_y or 1.0
-        path = QPainterPath()
-        segment_started = False
-        for x_value, y_value in zip(curve.x, curve.y, strict=True):
-            if y_value is None:
-                segment_started = False
-                continue
-            point_x = plot.left() + ((x_value - minimum_x) / range_x) * plot.width()
-            point_y = plot.bottom() - ((y_value - minimum_y) / range_y) * plot.height()
-            if segment_started:
-                path.lineTo(point_x, point_y)
-            else:
-                path.moveTo(point_x, point_y)
-                segment_started = True
-        accent = QColor("#2A9D8F")
-        painter.setPen(QPen(accent, 1.8))
-        painter.drawPath(path)
-        painter.setPen(palette.color(QPalette.ColorRole.Text))
-        painter.drawText(
-            QRectF(plot.left(), plot.bottom() + 6, plot.width(), 24),
-            Qt.AlignmentFlag.AlignCenter,
-            f"{curve.name} · X：{curve.x_unit or '无单位'} · Y：{curve.y_unit or '无单位'}",
-        )
+class _NumericalTask(QRunnable):
+    def __init__(self, key, path, reference, unit):
+        super().__init__()
+        self.key = key
+        self.path = path
+        self.reference = reference
+        self.unit = unit
+        self.signals = _NumericalSignals()
+
+    def run(self):
+        try:
+            if _declared_asset_bytes(self.reference) > _PREVIEW_MAX_UNCOMPRESSED_BYTES:
+                raise ValueError("该资产超出 128 MiB 交互预览上限，可导出完整 CSV。")
+            data = read_numerical_asset(self.path, self.reference, self.unit)
+        except Exception as exc:  # noqa: BLE001 - report worker failures in the selected page
+            data = str(exc) or type(exc).__name__
+        self.signals.finished.emit(self.key, data)
 
 
 class AnalysisResultsCenter(QDialog):
@@ -575,6 +563,9 @@ class AnalysisResultsCenter(QDialog):
     clearRequested = Signal(object)
     conversionPreviewRequested = Signal(object)
     locateRequested = Signal(object)
+    particleLocateRequested = Signal(str, int)
+    resultPointLocateRequested = Signal(str, float, float)
+    completedArtifactViewed = Signal(str)
     tubenessChainRequested = Signal(object)
 
     def __init__(
@@ -599,6 +590,17 @@ class AnalysisResultsCenter(QDialog):
 
         self._artifacts: tuple[AnalysisArtifact, ...] = ()
         self._filtered_artifacts: tuple[AnalysisArtifact, ...] = ()
+        self._visible_artifacts = ()
+        self._temporary_id = None
+        self._return_selection = None
+        self._pending_table_position = None
+        self._offered_id = None
+        self._displayed_artifact = None
+        self._displayed_selection = ()
+        self._data_pool = QThreadPool(self)
+        self._data_pool.setMaxThreadCount(1)
+        self._data_tasks = {}
+        self._data_cache = {}
         self._document_names = dict(document_names or {})
         self._roi_names = dict(roi_names or {})
         self._measurement_names = dict(measurement_names or {})
@@ -642,6 +644,12 @@ class AnalysisResultsCenter(QDialog):
         )
         header.addWidget(title)
         header.addWidget(self._selection_status, 1)
+        self._new_result_button = QPushButton("分析完成 · 查看结果", self)
+        self._new_result_button.clicked.connect(
+            lambda: self.focus_artifact(self._offered_id)
+        )
+        self._new_result_button.hide()
+        header.addWidget(self._new_result_button)
         root.addLayout(header)
 
         self._content_scroll = QScrollArea(self)
@@ -665,7 +673,9 @@ class AnalysisResultsCenter(QDialog):
         filter_frame.setObjectName("analysisFilterPanel")
         filter_layout = QGridLayout(filter_frame)
         filter_layout.setContentsMargins(8, 8, 8, 8)
-        filter_layout.setHorizontalSpacing(8)
+        filter_layout.setHorizontalSpacing(6)
+        for field_column in (1, 3, 5):
+            filter_layout.setColumnStretch(field_column, 1)
         filter_layout.setVerticalSpacing(6)
         self._document_filter = self._add_filter(
             filter_layout,
@@ -715,13 +725,19 @@ class AnalysisResultsCenter(QDialog):
             combo.currentIndexChanged.connect(self._refresh_filter)
         content_root.addWidget(filter_frame)
 
+        self._return_button = QPushButton(
+            "正在临时查看筛选以外的结果 · 返回原筛选", content
+        )
+        self._return_button.clicked.connect(self._return_to_filter)
+        self._return_button.hide()
+        content_root.addWidget(self._return_button)
         splitter = QSplitter(Qt.Orientation.Horizontal, content)
         splitter.setObjectName("analysisResultsSplitter")
         splitter.setChildrenCollapsible(False)
-        self._artifact_table = QTableWidget(0, 5, splitter)
+        self._artifact_table = QTableWidget(0, 3, splitter)
         self._artifact_table.setObjectName("analysisArtifactTable")
         self._artifact_table.setHorizontalHeaderLabels(
-            ("状态", "分析工具", "来源", "摘要", "生成时间")
+            ("状态", "分析 / 生成时间", "来源图片")
         )
         self._artifact_table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
@@ -736,16 +752,16 @@ class AnalysisResultsCenter(QDialog):
         self._artifact_table.verticalHeader().setVisible(False)
         artifact_header = self._artifact_table.horizontalHeader()
         artifact_header.setMinimumSectionSize(36)
-        for column in (0, 1, 2, 4):
-            artifact_header.setSectionResizeMode(
-                column,
-                QHeaderView.ResizeMode.ResizeToContents,
-            )
-        artifact_header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        artifact_header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        artifact_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        self._artifact_table.setColumnWidth(1, 142)
+        artifact_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self._artifact_table.verticalHeader().setDefaultSectionSize(
+            2 * self.fontMetrics().height() + 10
+        )
         self._artifact_table.setMinimumWidth(270)
         self._artifact_table.itemSelectionChanged.connect(self._show_selection)
         self._artifact_table.itemClicked.connect(self._locate_selection)
-        self._artifact_table.itemDoubleClicked.connect(self._locate_selection)
 
         detail = QWidget(splitter)
         detail_layout = QVBoxLayout(detail)
@@ -754,6 +770,15 @@ class AnalysisResultsCenter(QDialog):
         self._detail_header = QLabel("选择左侧分析结果以查看详情。", detail)
         self._detail_header.setWordWrap(True)
         detail_layout.addWidget(self._detail_header)
+        self._key_values = QLabel("", detail)
+        self._key_values.setWordWrap(True)
+        self._key_values.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        font = self._key_values.font()
+        font.setBold(True)
+        self._key_values.setFont(font)
+        detail_layout.addWidget(self._key_values)
         self._tabs = QTabWidget(detail)
         self._tabs.setDocumentMode(True)
         self._tabs.addTab(self._create_summary_tab(), "分析摘要")
@@ -766,6 +791,7 @@ class AnalysisResultsCenter(QDialog):
             "比较摘要",
         )
         self._tabs.setTabEnabled(self._comparison_tab_index, False)
+        self._tabs.currentChanged.connect(self._load_numeric_page)
         self._last_selection_count = 0
         detail_layout.addWidget(self._tabs, 1)
         splitter.addWidget(self._artifact_table)
@@ -782,25 +808,35 @@ class AnalysisResultsCenter(QDialog):
         self._locate_button = QPushButton("在画布中定位", self)
         self._recalculate_button = QPushButton("重新计算", self)
         self._convert_button = QPushButton("转换为测量", self)
-        self._delete_button = QPushButton("删除所选", self)
-        self._cleanup_button = QPushButton("清理失效", self)
-        self._clear_button = QPushButton("清空全部", self)
-        self._export_button = QPushButton("导出分析结果…", self)
+        manage = QToolButton(self)
+        manage.setText("管理结果")
+        manage.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        manage_menu = QMenu(manage)
+        self._delete_action = manage_menu.addAction("删除所选…")
+        self._cleanup_action = manage_menu.addAction("清理失效…")
+        self._clear_action = manage_menu.addAction("清空全部…")
+        manage.setMenu(manage_menu)
+        self._export_button = QToolButton(self)
+        self._export_button.setPopupMode(
+            QToolButton.ToolButtonPopupMode.MenuButtonPopup
+        )
+        export_menu = QMenu(self._export_button)
+        self._filtered_export_action = export_menu.addAction("")
+        self._filtered_export_action.triggered.connect(self._request_filtered_export)
+        self._export_button.setMenu(export_menu)
         self._close_button = QPushButton("关闭", self)
         self._locate_button.clicked.connect(self._locate_selection)
         self._recalculate_button.clicked.connect(self._request_recalculation)
         self._convert_button.clicked.connect(self._request_conversion)
-        self._delete_button.clicked.connect(self._request_delete)
-        self._cleanup_button.clicked.connect(self._request_cleanup)
-        self._clear_button.clicked.connect(self._request_clear)
+        self._delete_action.triggered.connect(self._request_delete)
+        self._cleanup_action.triggered.connect(self._request_cleanup)
+        self._clear_action.triggered.connect(self._request_clear)
         self._export_button.clicked.connect(self._request_export)
         self._close_button.clicked.connect(self.close)
         footer.addWidget(self._locate_button)
         footer.addWidget(self._recalculate_button)
         footer.addWidget(self._convert_button)
-        footer.addWidget(self._delete_button)
-        footer.addWidget(self._cleanup_button)
-        footer.addWidget(self._clear_button)
+        footer.addWidget(manage)
         footer.addStretch(1)
         footer.addWidget(self._export_button)
         footer.addWidget(self._close_button)
@@ -831,6 +867,13 @@ class AnalysisResultsCenter(QDialog):
         if any(not isinstance(item, AnalysisArtifact) for item in frozen):
             raise TypeError("分析结果中心只接受 AnalysisArtifact")
         previous_id = self.current_artifact_id()
+        selected_ids = tuple(item.id for item in self.selected_artifacts())
+        valid_ids = {item.id for item in frozen}
+        if self._temporary_id not in valid_ids:
+            self._temporary_id = None
+        if self._offered_id not in valid_ids:
+            self._offered_id = None
+            self._new_result_button.hide()
         self._artifacts = frozen
         if document_names is not None:
             self._document_names = dict(document_names)
@@ -841,21 +884,17 @@ class AnalysisResultsCenter(QDialog):
         if tool_names is not None:
             self._tool_names = dict(tool_names)
         self._rebuild_filter_choices()
-        self._refresh_filter(preferred_artifact_id=previous_id)
+        self._refresh_filter(
+            preferred_artifact_id=previous_id, selected_ids=selected_ids
+        )
 
     def set_asset_root(self, path: str | Path | None) -> None:
-        self._asset_root = None if path is None else Path(path)
-        self._show_selection()
+        self.set_asset_locations(
+            asset_root=path, asset_source_paths=self._asset_source_paths
+        )
 
-    def set_asset_source_paths(
-        self,
-        paths: Mapping[str, str | Path] | None,
-    ) -> None:
-        self._asset_source_paths = {
-            str(key): Path(value)
-            for key, value in dict(paths or {}).items()
-        }
-        self._show_selection()
+    def set_asset_source_paths(self, paths: Mapping[str, str | Path] | None) -> None:
+        self.set_asset_locations(asset_root=self._asset_root, asset_source_paths=paths)
 
     def set_asset_locations(
         self,
@@ -863,12 +902,146 @@ class AnalysisResultsCenter(QDialog):
         asset_root: str | Path | None,
         asset_source_paths: Mapping[str, str | Path] | None,
     ) -> None:
-        self._asset_root = None if asset_root is None else Path(asset_root)
-        self._asset_source_paths = {
+        root = None if asset_root is None else Path(asset_root)
+        paths = {
             str(key): Path(value)
             for key, value in dict(asset_source_paths or {}).items()
         }
-        self._show_selection()
+        if self._asset_root == root and self._asset_source_paths == paths:
+            return
+        artifact = self.current_artifact()
+        references = artifact.assets if artifact else ()
+        previous = [self._asset_candidate(ref) for ref in references]
+        self._asset_root = root
+        self._asset_source_paths = paths
+        if previous == [self._asset_candidate(ref) for ref in references]:
+            return
+        self._data_cache.clear()
+        self._load_numeric_page(self._tabs.currentIndex())
+
+    def browsing_context(self) -> _BrowsingContext:
+        """Snapshot the user's location when starting an asynchronous analysis."""
+        return _BrowsingContext(
+            self.current_artifact_id(),
+            tuple(item.id for item in self.selected_artifacts()),
+            self._tabs.currentIndex(),
+            self._table_selector.currentText(),
+            self._curve_selector.currentText(),
+            self._detail_table.currentIndex().row(),
+            self._detail_table.horizontalHeader().sortIndicatorSection(),
+            self._detail_table.horizontalHeader().sortIndicatorOrder(),
+            tuple(
+                combo.currentData()
+                for combo in (
+                    self._document_filter,
+                    self._roi_filter,
+                    self._category_filter,
+                    self._tool_filter,
+                    self._status_filter,
+                )
+            ),
+            self._detail_table.verticalScrollBar().value(),
+            self._detail_table.horizontalScrollBar().value(),
+            self._asset_list.currentRow(),
+        )
+
+    def offer_completed_artifact(self, artifact_id: str) -> None:
+        if any(item.id == artifact_id for item in self._artifacts):
+            self._offered_id = artifact_id
+            self._new_result_button.show()
+
+    def focus_artifact(self, artifact_id: str) -> bool:
+        artifact = next(
+            (item for item in self._artifacts if item.id == artifact_id), None
+        )
+        if artifact is None:
+            return False
+        if artifact not in self._filtered_artifacts:
+            if self._temporary_id is None:
+                self._return_selection = self.browsing_context()
+            self._temporary_id = artifact_id
+        else:
+            self._temporary_id = None
+            self._return_selection = None
+        self._refresh_filter(preferred_artifact_id=artifact_id)
+        self._tabs.setCurrentIndex(self._preferred_tab(artifact))
+        if artifact_id == self._offered_id:
+            self._offered_id = None
+            self._new_result_button.hide()
+            self.completedArtifactViewed.emit(artifact_id)
+        return True
+
+    def _return_to_filter(self):
+        state = self._return_selection
+        self._temporary_id = None
+        self._return_selection = None
+        if not state:
+            self._refresh_filter()
+            return
+        self._refresh_filter(
+            preferred_artifact_id=state.artifact_id, selected_ids=state.selection
+        )
+        if self.current_artifact_id() == state.artifact_id:
+            self._table_selector.setCurrentText(state.table)
+            self._curve_selector.setCurrentText(state.curve)
+            self._asset_list.setCurrentRow(state.asset_row)
+            self._detail_table.sortByColumn(state.sort_column, state.sort_order)
+            self._tabs.setCurrentIndex(state.tab)
+            self._pending_table_position = state
+            self._restore_table_position()
+
+    def _restore_table_position(self):
+        state = self._pending_table_position
+        if state is None:
+            return
+        if (
+            state.artifact_id != self.current_artifact_id()
+            or state.table != self._table_selector.currentText()
+        ):
+            self._pending_table_position = None
+            return
+        if self._detail_model.table is not None:
+            if state.table_row >= 0:
+                self._detail_table.selectRow(state.table_row)
+            self._detail_table.verticalScrollBar().setValue(state.vertical_scroll)
+            self._detail_table.horizontalScrollBar().setValue(state.horizontal_scroll)
+            self._pending_table_position = None
+
+    @staticmethod
+    def _preferred_tab(artifact):
+        tool = artifact.tool_id
+        if tool in {
+            "fdm.histogram",
+            "fdm.directionality",
+            "fdm.profile",
+            "fdm.intensity_profile",
+            "fdm.spatial_distribution",
+        }:
+            if artifact.curves or numerical_assets(artifact, curves=True):
+                return 3
+        if tool in {
+            "fdm.particle_analysis",
+            "fdm.particles",
+            "fdm.glcm",
+            "fdm.maxima",
+            "fdm.maxima_detection",
+        }:
+            if artifact.tables or numerical_assets(artifact):
+                return 2
+        if (
+            tool
+            in {
+                "fdm.fft_power_spectrum",
+                "fdm.skeleton",
+                "fdm.local_thickness",
+                "fdm.surface",
+                "fdm.tubeness",
+                "fdm.tubeness_threshold_mask",
+            }
+            and artifact.assets
+        ):
+            return 4
+        return 0
 
     def filtered_artifacts(self) -> tuple[AnalysisArtifact, ...]:
         return self._filtered_artifacts
@@ -889,7 +1062,11 @@ class AnalysisResultsCenter(QDialog):
         else:
             artifact_id = selected[0].data(Qt.ItemDataRole.UserRole)
         return next(
-            (artifact for artifact in self._filtered_artifacts if artifact.id == artifact_id),
+            (
+                artifact
+                for artifact in self._visible_artifacts
+                if artifact.id == artifact_id
+            ),
             None,
         )
 
@@ -900,7 +1077,7 @@ class AnalysisResultsCenter(QDialog):
         }
         return tuple(
             artifact
-            for artifact in self._filtered_artifacts
+            for artifact in self._visible_artifacts
             if artifact.id in selected_ids
         )
 
@@ -918,7 +1095,7 @@ class AnalysisResultsCenter(QDialog):
     ) -> NoWheelComboBox:
         label_widget = QLabel(label, layout.parentWidget())
         combo = NoWheelComboBox(layout.parentWidget())
-        combo.setMinimumWidth(120)
+        combo.setMinimumWidth(78)
         combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         layout.addWidget(label_widget, row, column)
         layout.addWidget(combo, row, column + 1)
@@ -980,7 +1157,27 @@ class AnalysisResultsCenter(QDialog):
         self._table_selector.currentIndexChanged.connect(self._show_current_table)
         header.addWidget(self._table_selector, 1)
         layout.addLayout(header)
-        self._detail_table = QTableWidget(0, 0, page)
+        self._table_csv_button = QPushButton("导出当前表 CSV…", page)
+        self._table_csv_button.clicked.connect(self._request_table_export)
+        header.addWidget(self._table_csv_button)
+        self._table_note = QLabel("", page)
+        self._table_note.setWordWrap(True)
+        layout.addWidget(self._table_note)
+        self._detail_table = QTableView(page)
+        self._detail_model = ResultTableModel(self._detail_table)
+        self._detail_table.setModel(self._detail_model)
+        self._detail_table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        self._detail_table.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+        self._detail_table.setSortingEnabled(True)
+        self._detail_table.horizontalHeader().setSortIndicator(
+            -1, Qt.SortOrder.AscendingOrder
+        )
+        self._detail_table.clicked.connect(self._locate_detail_object)
+        self._detail_table.activated.connect(self._locate_detail_object)
         self._detail_table.setEditTriggers(
             QAbstractItemView.EditTrigger.NoEditTriggers
         )
@@ -1006,7 +1203,12 @@ class AnalysisResultsCenter(QDialog):
         self._curve_csv_button.clicked.connect(self._request_curve_export)
         header.addWidget(self._curve_csv_button)
         layout.addLayout(header)
-        self._curve_canvas = _CurveCanvas(page)
+        self._curve_value = QLabel("", page)
+        self._curve_value.setWordWrap(True)
+        self._curve_value.setMinimumHeight(self._curve_value.fontMetrics().height())
+        self._curve_canvas = CurveCanvas(page)
+        self._curve_canvas.valueChanged.connect(self._curve_value.setText)
+        layout.addWidget(self._curve_value)
         layout.addWidget(self._curve_canvas, 1)
         return page
 
@@ -1144,7 +1346,11 @@ class AnalysisResultsCenter(QDialog):
         _index: int | None = None,
         *,
         preferred_artifact_id: str | None = None,
+        selected_ids: tuple[str, ...] = (),
     ) -> None:
+        if _index is not None:
+            self._temporary_id = None
+            self._return_selection = None
         document_id = str(self._document_filter.currentData() or "")
         reference_key = str(self._roi_filter.currentData() or "")
         category = str(self._category_filter.currentData() or "")
@@ -1160,44 +1366,66 @@ class AnalysisResultsCenter(QDialog):
             and (not status or artifact.status.value == status)
         )
         self._filtered_artifacts = filtered
+        if self._temporary_id and not any(
+            item.id == self._temporary_id for item in filtered
+        ):
+            visible = tuple(
+                item for item in self._artifacts if item.id == self._temporary_id
+            )
+        else:
+            self._temporary_id = None
+            visible = filtered
+        self._visible_artifacts = visible
+        self._return_button.setVisible(self._temporary_id is not None)
         self._count_label.setText(f"{len(filtered)} 项结果")
         self._artifact_table.blockSignals(True)
-        self._artifact_table.setRowCount(len(filtered))
+        self._artifact_table.clearSelection()
+        self._artifact_table.setRowCount(len(visible))
         selected_row = -1
-        for row, artifact in enumerate(filtered):
+        for row, artifact in enumerate(visible):
             values = (
                 "当前" if artifact.is_current else "已失效",
-                self._tool_label(artifact),
-                self._reference_label(artifact),
-                self._scalar_summary(artifact),
-                self._display_timestamp(artifact.created_at),
+                f"{self._tool_label(artifact)}\n{self._display_timestamp(artifact.created_at)}",
+                self._document_label(artifact),
+            )
+            tooltip = "\n".join(
+                (
+                    self._tool_label(artifact),
+                    self._document_label(artifact),
+                    self._reference_label(artifact),
+                    artifact.created_at,
+                    artifact.stale_reason or self._key_summary(artifact),
+                )
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setData(Qt.ItemDataRole.UserRole, artifact.id)
-                if column == 3:
-                    item.setToolTip(self._scalar_summary(artifact))
-                elif column == 4:
-                    item.setToolTip(artifact.created_at)
+                item.setToolTip(tooltip)
                 if not artifact.is_current:
                     item.setForeground(self.palette().color(QPalette.ColorRole.PlaceholderText))
-                    item.setToolTip(artifact.stale_reason or "分析结果已失效")
                 self._artifact_table.setItem(row, column, item)
             if artifact.id == preferred_artifact_id:
                 selected_row = row
-        self._artifact_table.blockSignals(False)
-        if selected_row >= 0:
+        if visible:
+            if selected_row < 0:
+                selected_row = next(
+                    (i for i, item in enumerate(visible) if item.id in selected_ids), 0
+                )
+            self._artifact_table.setCurrentCell(selected_row, 0)
             self._artifact_table.selectRow(selected_row)
-        elif filtered:
-            self._artifact_table.selectRow(0)
-        else:
-            self._clear_details()
-            return
-        # Replacing the table model while signals are blocked can retain row 0
-        # as the current selection without emitting itemSelectionChanged.
-        # Refresh only action state here; rebuilding all details would enqueue
-        # the same asynchronous asset preview twice.
-        self._set_action_states(self.current_artifact())
+            selection = self._artifact_table.selectionModel()
+            for i, item in enumerate(visible):
+                if item.id in selected_ids:
+                    selection.select(
+                        self._artifact_table.model().index(i, 0),
+                        QItemSelectionModel.SelectionFlag.Select
+                        | QItemSelectionModel.SelectionFlag.Rows,
+                    )
+            self._artifact_table.scrollToItem(
+                self._artifact_table.item(selected_row, 0)
+            )
+        self._artifact_table.blockSignals(False)
+        self._show_selection()
 
     def _show_selection(self) -> None:
         artifact = self.current_artifact()
@@ -1206,7 +1434,12 @@ class AnalysisResultsCenter(QDialog):
             return
         selected = self.selected_artifacts()
         selection_count = len(selected)
-        self._update_comparison(selected)
+        identities = tuple(item.id for item in selected)
+        preserve_page = self._displayed_artifact == artifact
+        if self._displayed_selection != identities:
+            self._update_comparison(selected)
+        self._displayed_selection = identities
+        self._displayed_artifact = artifact
         status_text = "当前" if artifact.is_current else "已失效"
         self._selection_status.setText(
             (
@@ -1219,15 +1452,15 @@ class AnalysisResultsCenter(QDialog):
                 )
             )
         )
+        spatial_unit = analysis_spatial_unit(artifact)
+        scope = self._reference_label(artifact)
+        calibration = f"空间单位 {spatial_unit}" if spatial_unit else "已标定"
+        if not artifact.calibration_signature and spatial_unit == "px":
+            calibration = "未标定 · px"
         self._detail_header.setText(
-            (
-                f"当前详情：{self._tool_label(artifact)} · "
-                f"{self._document_label(artifact)}"
-                if selection_count > 1
-                else f"{self._tool_label(artifact)} · "
-                f"{self._document_label(artifact)}"
-            )
+            f"{self._tool_label(artifact)} · {self._document_label(artifact)} · {scope} · {calibration}"
         )
+        self._key_values.setText(self._key_summary(artifact))
         self._summary_labels["status"].setText(status_text)
         self._summary_labels["document"].setText(self._document_label(artifact))
         self._summary_labels["reference"].setText(self._reference_label(artifact))
@@ -1239,21 +1472,30 @@ class AnalysisResultsCenter(QDialog):
         )
         self._summary_labels["reason"].setText(artifact.stale_reason or "来源数据有效")
         self._summary_labels["scalars"].setText(self._scalar_summary(artifact))
+        if preserve_page:
+            self._set_action_states(artifact)
+            return
+        self._data_cache.clear()
         self._populate_parameters(artifact)
         self._populate_tables(artifact)
         self._populate_curves(artifact)
         self._populate_assets(artifact)
+        if selection_count == 1:
+            self._tabs.setCurrentIndex(self._preferred_tab(artifact))
         self._set_action_states(artifact)
 
     def _clear_details(self) -> None:
+        self._displayed_artifact = None
+        self._displayed_selection = ()
+        self._data_cache.clear()
+        self._key_values.clear()
         self._selection_status.setText("尚未选择分析结果")
         self._detail_header.setText("选择左侧分析结果以查看详情。")
         for label in self._summary_labels.values():
             label.setText("—")
         self._parameters_table.setRowCount(0)
         self._table_selector.clear()
-        self._detail_table.setRowCount(0)
-        self._detail_table.setColumnCount(0)
+        self._detail_model.set_table(None)
         self._curve_selector.clear()
         self._curve_canvas.setCurve(None)
         self._curve_csv_button.setEnabled(False)
@@ -1342,6 +1584,26 @@ class AnalysisResultsCenter(QDialog):
             ("来源", "ROI / 对象", self._reference_label(artifact)),
             ("来源", "标定签名", artifact.calibration_signature or "未标定"),
         ]
+        descriptor = artifact.source_descriptor
+        if descriptor:
+            rows.extend(
+                [
+                    (
+                        "来源",
+                        "像素来源",
+                        "数字切片视窗" if descriptor.viewport_size else "图像像素",
+                    ),
+                    ("来源", "像素 SHA256", descriptor.pixel_sha256),
+                ]
+            )
+            if descriptor.viewport_size and descriptor.origin:
+                rows.extend(
+                    [
+                        ("来源", "视窗左上角 (px)", str(descriptor.origin)),
+                        ("来源", "视窗大小 (px)", str(descriptor.viewport_size)),
+                        ("来源", "焦层", descriptor.focus),
+                    ]
+                )
         for name, value in artifact.parameters.items():
             display_value = _display_field_value(value)
             if name == ANALYSIS_OUTPUT_FIELDS_PARAMETER:
@@ -1360,6 +1622,10 @@ class AnalysisResultsCenter(QDialog):
                     display_value,
                 )
             )
+        rows.extend(
+            ("结果", _display_field_name(name), _display_field_value(value))
+            for name, value in artifact.scalars.items()
+        )
         rows.extend(("提示", "分析提示", warning) for warning in artifact.warnings)
         self._parameters_table.setRowCount(len(rows))
         for row, values in enumerate(rows):
@@ -1370,49 +1636,167 @@ class AnalysisResultsCenter(QDialog):
     def _populate_tables(self, artifact: AnalysisArtifact) -> None:
         self._table_selector.blockSignals(True)
         self._table_selector.clear()
-        for index, table in enumerate(artifact.tables):
-            self._table_selector.addItem(table.name, index)
+        # Large particle/maxima runs store their detail matrix as a verified NPZ.
+        for name in numerical_assets(artifact):
+            self._table_selector.addItem(name)
+        for table in artifact.tables:
+            self._table_selector.addItem(table.name)
         self._table_selector.blockSignals(False)
+        self._detail_table.horizontalHeader().setSortIndicator(
+            -1, Qt.SortOrder.AscendingOrder
+        )
         self._show_current_table()
 
-    def _show_current_table(self, _index: int | None = None) -> None:
-        artifact = self.current_artifact()
-        index = self._table_selector.currentData()
-        if artifact is None or not isinstance(index, int) or not (0 <= index < len(artifact.tables)):
-            self._detail_table.setRowCount(0)
-            self._detail_table.setColumnCount(0)
-            return
-        table = artifact.tables[index]
-        self._detail_table.setColumnCount(len(table.columns))
-        self._detail_table.setHorizontalHeaderLabels(table.columns)
-        self._detail_table.setRowCount(len(table.rows))
-        for row_index, row in enumerate(table.rows):
-            for column_index, value in enumerate(row):
-                item = QTableWidgetItem()
-                item.setData(Qt.ItemDataRole.DisplayRole, value)
-                self._detail_table.setItem(row_index, column_index, item)
-        self._detail_table.resizeColumnsToContents()
+    def _load_numeric_page(self, tab):
+        if tab == 2:
+            self._show_current_table()
+        elif tab == 3:
+            self._show_current_curve()
+        elif tab == 4:
+            self._show_current_asset(self._asset_list.currentRow())
 
-    def _populate_curves(self, artifact: AnalysisArtifact) -> None:
+    def _load_numeric_asset(self, artifact, reference, tab):
+        candidate = self._asset_candidate(reference)
+        if candidate is None or not candidate.is_file():
+            return "明细资产缺失，请检查项目资产目录。"
+        key = (artifact.id, reference.sha256, str(candidate), tab)
+        if key in self._data_cache:
+            return self._data_cache[key]
+        if self._tabs.currentIndex() == tab and key not in self._data_tasks:
+            task = _NumericalTask(
+                key, candidate, reference, analysis_spatial_unit(artifact)
+            )
+            self._data_tasks[key] = task
+            task.signals.finished.connect(self._numeric_ready)
+            self._data_pool.start(task)
+        return "正在读取明细数据…"
+
+    def _numeric_ready(self, key, result):
+        self._data_tasks.pop(key, None)
+        if key[0] == self.current_artifact_id():
+            self._data_cache[key] = result
+            self._load_numeric_page(key[-1])
+
+    def _show_current_table(self, _index=None):
+        artifact = self.current_artifact()
+        name = self._table_selector.currentText()
+        table = (
+            next((t for t in artifact.tables if t.name == name), None)
+            if artifact
+            else None
+        )
+        reference = numerical_assets(artifact).get(name) if artifact else None
+        self._table_csv_button.setEnabled(table is not None or reference is not None)
+        self._table_csv_button.setToolTip(f"导出《{name}》的完整数据")
+        if reference is not None:
+            table = self._load_numeric_asset(artifact, reference, 2)
+        if isinstance(table, str):
+            self._table_note.setText(table)
+            self._table_note.show()
+            self._detail_model.set_table(None)
+            return
+        self._table_note.setText(
+            "此结果没有明细记录" if table is None or not len(table.rows) else ""
+        )
+        self._table_note.setVisible(bool(self._table_note.text()))
+        if table is not self._detail_model.table:
+            self._detail_model.set_table(table)
+            header = self._detail_table.horizontalHeader()
+            if header.sortIndicatorSection() >= 0:
+                self._detail_model.sort(
+                    header.sortIndicatorSection(), header.sortIndicatorOrder()
+                )
+        self._restore_table_position()
+
+    def _locate_detail_object(self, index):
+        artifact = self.current_artifact()
+        table = self._detail_model.table
+        if (
+            artifact is None
+            or not artifact.is_current
+            or table is None
+            or not index.isValid()
+        ):
+            return
+        if (
+            artifact.tool_id in {"fdm.particles", "fdm.particle_analysis"}
+            and table.name == "粒子明细"
+        ):
+            has_contours = any(
+                asset.metadata.get("conversion_schema") == "fdm.particle-conversion.v2"
+                for asset in artifact.assets
+            )
+            if has_contours and "序号" in table.columns:
+                value = self._detail_model.value(
+                    index.row(), table.columns.index("序号")
+                )
+                if (
+                    isinstance(value, (int, float))
+                    and math.isfinite(value)
+                    and value >= 1
+                    and int(value) == value
+                ):
+                    self.particleLocateRequested.emit(artifact.id, int(value))
+                    return
+            coordinates = ("质心X(px)", "质心Y(px)")
+        elif (
+            artifact.tool_id in {"fdm.maxima", "fdm.maxima_detection"}
+            and table.name == "极值点"
+        ):
+            coordinates = ("X(px)", "Y(px)")
+        else:
+            return
+        if all(name in table.columns for name in coordinates):
+            x, y = (
+                self._detail_model.value(index.row(), table.columns.index(name))
+                for name in coordinates
+            )
+            if all(isinstance(v, (int, float)) and math.isfinite(v) for v in (x, y)):
+                self.resultPointLocateRequested.emit(artifact.id, float(x), float(y))
+
+    def _populate_curves(self, artifact):
         self._curve_selector.blockSignals(True)
         self._curve_selector.clear()
-        for index, curve in enumerate(artifact.curves):
-            self._curve_selector.addItem(curve.name, index)
+        for curve in artifact.curves:
+            self._curve_selector.addItem(curve.name)
+        for name in numerical_assets(artifact, curves=True):
+            self._curve_selector.addItem(name)
         self._curve_selector.blockSignals(False)
         self._show_current_curve()
 
-    def _show_current_curve(self, _index: int | None = None) -> None:
+    def _show_current_curve(self, _index=None):
         artifact = self.current_artifact()
-        index = self._curve_selector.currentData()
+        name = self._curve_selector.currentText()
         curve = (
-            artifact.curves[index]
-            if artifact is not None
-            and isinstance(index, int)
-            and 0 <= index < len(artifact.curves)
+            next((c for c in artifact.curves if c.name == name), None)
+            if artifact
             else None
         )
-        self._curve_canvas.setCurve(curve)
-        self._curve_csv_button.setEnabled(curve is not None)
+        reference = (
+            numerical_assets(artifact, curves=True).get(name) if artifact else None
+        )
+        self._curve_csv_button.setEnabled(curve is not None or reference is not None)
+        self._curve_csv_button.setToolTip(f"导出《{name}》的完整数据")
+        if reference is not None:
+            curve = self._load_numeric_asset(artifact, reference, 3)
+        if isinstance(curve, str):
+            self._curve_canvas.setCurve(None)
+            self._curve_value.setText(curve)
+            return
+        histogram = (
+            next(
+                (
+                    t
+                    for t in artifact.tables
+                    if t.name == "直方图明细"
+                    and t.columns == ("下界", "上界", "中心", "原始频数", "显示值")
+                ),
+                None,
+            )
+            if artifact and name == "直方图"
+            else None
+        )
+        self._curve_canvas.setCurve(curve, histogram)
 
     def _populate_assets(self, artifact: AnalysisArtifact) -> None:
         self._asset_list.blockSignals(True)
@@ -1447,9 +1831,19 @@ class AnalysisResultsCenter(QDialog):
             self._asset_preview.setText("没有标签图或分析资产。")
             self._asset_preview_description.clear()
             return
+        if self._tabs.currentIndex() != 4:
+            return
         asset = artifact.assets[row]
         candidate = self._asset_candidate(asset)
-        image = QPixmap(str(candidate)) if candidate is not None and candidate.is_file() else QPixmap()
+        image = (
+            QPixmap(str(candidate))
+            if (
+                asset.media_type.startswith("image/")
+                and candidate is not None
+                and candidate.is_file()
+            )
+            else QPixmap()
+        )
         if not image.isNull():
             available = self._asset_preview.size().boundedTo(image.size())
             self._asset_preview.setPixmap(
@@ -1639,12 +2033,17 @@ class AnalysisResultsCenter(QDialog):
             bool(selected)
             and all(item.is_current and self._is_convertible(item) for item in selected)
         )
-        self._delete_button.setEnabled(bool(selected))
-        self._cleanup_button.setEnabled(
+        self._delete_action.setEnabled(bool(selected))
+        self._cleanup_action.setEnabled(
             any(not item.is_current for item in self._artifacts)
         )
-        self._clear_button.setEnabled(bool(self._artifacts))
-        self._export_button.setEnabled(bool(self._filtered_artifacts))
+        self._clear_action.setEnabled(bool(self._artifacts))
+        self._export_button.setText(f"导出所选结果（{len(selected)} 项）")
+        self._export_button.setEnabled(bool(selected) or bool(self._filtered_artifacts))
+        self._filtered_export_action.setText(
+            f"导出筛选结果（{len(self._filtered_artifacts)} 项）"
+        )
+        self._filtered_export_action.setEnabled(bool(self._filtered_artifacts))
         self._tubeness_chain_button.setEnabled(
             len(selected) == 1
             and selected[0].is_current
@@ -1656,11 +2055,7 @@ class AnalysisResultsCenter(QDialog):
         if _args and isinstance(_args[0], QTableWidgetItem):
             artifact_id = _args[0].data(Qt.ItemDataRole.UserRole)
             artifact = next(
-                (
-                    item
-                    for item in self._filtered_artifacts
-                    if item.id == artifact_id
-                ),
+                (item for item in self._visible_artifacts if item.id == artifact_id),
                 None,
             )
         if artifact is None:
@@ -1692,7 +2087,9 @@ class AnalysisResultsCenter(QDialog):
         ):
             return
         item_count = sum(
-            max((len(table.rows) for table in artifact.tables), default=0)
+            int(artifact.scalars["accepted_count"])
+            if isinstance(artifact.scalars.get("accepted_count"), int)
+            else max((len(table.rows) for table in artifact.tables), default=0)
             for artifact in selected
         )
         preview = AnalysisConversionPreview(
@@ -1749,22 +2146,21 @@ class AnalysisResultsCenter(QDialog):
             )
         )
 
-    def _request_export(self) -> None:
-        artifact_ids = tuple(artifact.id for artifact in self._filtered_artifacts)
-        if not artifact_ids:
-            return
-        table_name = (
-            self._table_selector.currentText().strip()
-            if len(artifact_ids) == 1 and self._table_selector.count()
-            else None
-        )
-        self.exportRequested.emit(
-            AnalysisExportRequest(
-                artifact_ids=artifact_ids,
-                selected_table_name=table_name or None,
-                selected_curve_name=None,
-            )
-        )
+    def _request_table_export(self):
+        artifact = self.current_artifact()
+        name = self._table_selector.currentText()
+        if artifact and name:
+            self.exportRequested.emit(AnalysisExportRequest((artifact.id,), name))
+
+    def _request_export(self):
+        ids = tuple(item.id for item in self.selected_artifacts())
+        if ids:
+            self.exportRequested.emit(AnalysisExportRequest(ids, None))
+
+    def _request_filtered_export(self):
+        ids = tuple(item.id for item in self.filtered_artifacts())
+        if ids:
+            self.exportRequested.emit(AnalysisExportRequest(ids, None))
 
     def _document_label(self, artifact: AnalysisArtifact) -> str:
         return self._document_names.get(
@@ -1775,6 +2171,10 @@ class AnalysisResultsCenter(QDialog):
     def _reference_label(self, artifact: AnalysisArtifact) -> str:
         reference = artifact.source_reference
         if reference is None:
+            descriptor = artifact.source_descriptor
+            if descriptor and descriptor.viewport_size:
+                width, height = descriptor.viewport_size
+                return f"数字切片视窗 {width}×{height} · 焦层 {descriptor.focus}"
             return "整张图片"
         if reference.kind is AnalysisObjectKind.ROI:
             name = self._roi_names.get(reference.object_id, reference.object_id)
@@ -1816,12 +2216,115 @@ class AnalysisResultsCenter(QDialog):
             return "无标量摘要"
         return "；".join(
             f"{_display_field_name(name)}={_display_field_value(value)}"
-            for name, value in tuple(scalars.items())[:4]
+            for name, value in scalars.items()
+        )
+
+    @staticmethod
+    def _key_summary(artifact):
+        scalars = artifact.scalars
+        tool = artifact.tool_id
+
+        def format_value(value):
+            return (
+                f"{value:.6g}"
+                if isinstance(value, float)
+                else _display_field_value(value)
+            )
+
+        def field(name, title=None, unit=""):
+            value = scalars.get(name)
+            if value is None:
+                return ""
+            return f"{title or _display_field_name(name)} {format_value(value)}{unit}"
+
+        preferred = {
+            "fdm.intensity": ("mean", "median", "minimum", "maximum"),
+            "fdm.intensity_statistics": ("mean", "median", "minimum", "maximum"),
+            "fdm.profile": ("valid_sample_count", "sample_count", "channel"),
+            "fdm.intensity_profile": ("valid_sample_count", "sample_count", "channel"),
+            "fdm.maxima": (
+                "accepted_count",
+                "candidate_plateau_count",
+                "suppressed_count",
+            ),
+            "fdm.maxima_detection": (
+                "accepted_count",
+                "candidate_plateau_count",
+                "suppressed_count",
+            ),
+            "fdm.fft_power_spectrum": ("minimum", "maximum", "mean", "window"),
+            "fdm.tubeness": ("maximum_response", "scale_count"),
+            "fdm.local_thickness": ("mean_thickness", "maximum_thickness", "unit"),
+            "fdm.surface": ("z_minimum", "z_maximum", "intensity_unit"),
+            "fdm.glcm": ("levels", "valid_pixel_count"),
+            "fdm.spatial_distribution": (
+                "point_count",
+                "mean_nearest_neighbor_distance",
+                "unit",
+            ),
+            "fdm.tubeness_threshold_mask": ("foreground_pixel_count", "area_fraction"),
+        }
+        unit = analysis_spatial_unit(artifact)
+        spatial_suffix = f" {unit}" if unit else ""
+        if tool in {"fdm.shape", "fdm.shape_analysis"}:
+            values = [
+                field("area", "净面积", f" {unit}²" if unit else ""),
+                field("total_perimeter", "总边界周长", spatial_suffix),
+                field("hole_count"),
+            ]
+        elif tool == "fdm.skeleton":
+            values = [
+                field("total_length", unit=spatial_suffix),
+                field("endpoint_count"),
+                field("branchpoint_count"),
+            ]
+        elif tool == "fdm.directionality":
+            peaks = next((t for t in artifact.tables if t.name == "方向峰"), None)
+            values = []
+            if peaks and peaks.rows and "权重" in peaks.columns:
+                peak = max(peaks.rows, key=lambda r: r[peaks.columns.index("权重")])
+                for key, name in (("角度(°)", "主峰角"), ("峰宽(°)", "峰宽")):
+                    if (
+                        key in peaks.columns
+                        and peak[peaks.columns.index(key)] is not None
+                    ):
+                        values.append(
+                            f"{name} {format_value(peak[peaks.columns.index(key)])}°"
+                        )
+            values += [field("concentration", "集中度"), field("peak_count")]
+        elif tool in {"fdm.particle_analysis", "fdm.particles"}:
+            values = [
+                field("accepted_count", "粒子数"),
+                field("accepted_foreground_pixel_count", "总面积", " px²"),
+            ]
+        elif tool == "fdm.histogram":
+            values = [
+                field("included_pixel_count", "纳入像素"),
+                field("bins", "分箱数"),
+            ]
+            if (
+                scalars.get("range_minimum") is not None
+                and scalars.get("range_maximum") is not None
+            ):
+                values.append(
+                    f"强度范围 {format_value(scalars['range_minimum'])} 至 {format_value(scalars['range_maximum'])}"
+                )
+        else:
+            values = [field(name) for name in preferred.get(tool, ())]
+        return (
+            "  ·  ".join(item for item in values if item)
+            or "  ·  ".join(
+                field(name) for name in tuple(scalars)[:3] if scalars[name] is not None
+            )
+            or "无标量结果"
         )
 
     @staticmethod
     def _display_timestamp(value: str) -> str:
-        return str(value).replace("T", " ")[:16]
+        try:
+            return datetime.fromisoformat(value).astimezone().strftime("%m-%d %H:%M:%S")
+        except ValueError:
+            return value
 
     @staticmethod
     def _is_convertible(artifact: AnalysisArtifact) -> bool:

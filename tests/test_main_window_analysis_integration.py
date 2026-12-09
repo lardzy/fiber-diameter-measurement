@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import os
+import csv
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -13,6 +15,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import numpy as np
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox
 
 from fdm.analysis_artifacts import (
@@ -88,6 +92,12 @@ class MainWindowAnalysisIntegrationTests(unittest.TestCase):
     def _process_events(self, turns: int = 4) -> None:
         for _ in range(turns):
             self.app.processEvents()
+
+    def _wait_for(self, condition) -> None:
+        end = time.monotonic() + 10
+        while not condition() and time.monotonic() < end:
+            QTest.qWait(10)
+        self.assertTrue(condition())
 
     def _window(self) -> tuple[MainWindow, Path]:
         session = TemporaryDirectory()
@@ -899,6 +909,111 @@ class MainWindowAnalysisIntegrationTests(unittest.TestCase):
             window._session_analysis_assets[artifact.assets[0].path],
             asset_path,
         )
+
+    def test_menu_results_follow_new_id_and_background_completion_preserves_browsing(self) -> None:
+        window, _ = self._window()
+        first = self._mount_document(window)
+        second = self._mount_document(window, plane=self._plane(value=120))
+        window._set_current_document(first.id)
+        run = window._analysis_actions[AnalysisTool.HISTOGRAM]
+        with patch.object(window, "_prompt_analysis_parameters", return_value={"bins": 16}):
+            run.trigger()
+            self._wait_for(lambda: len(window.project.analysis_artifacts) == 1)
+            center = window._analysis_results_center
+            self.assertEqual(center.current_artifact_id(), window.project.analysis_artifacts[-1].id)
+            run.trigger()
+            self._wait_for(lambda: len(window.project.analysis_artifacts) == 2)
+            viewed = window.project.analysis_artifacts[-1].id
+            self.assertEqual(center.current_artifact_id(), viewed)
+            run.trigger()
+            window._set_current_document(second.id)
+            self._wait_for(lambda: len(window.project.analysis_artifacts) == 3)
+        background = window.project.analysis_artifacts[-1]
+        self.assertEqual(background.source_document_id, first.id)
+        self.assertEqual(window.current_document().id, second.id)
+        self.assertEqual(center.current_artifact_id(), viewed)
+        self.assertTrue(window._analysis_completed_button.isVisible())
+        window._analysis_completed_button.click()
+        self.assertEqual(center.current_artifact_id(), background.id)
+        self.assertTrue(window._analysis_completed_button.isHidden())
+
+    def test_saved_particle_geometry_highlight_has_no_measurement_or_dirty_effect(self) -> None:
+        window, root = self._window()
+        doc = self._mount_document(window)
+        artifact, _ = self._install_particle_artifact(
+            window, doc, artifact_id="particle-geometry", asset_root=root,
+            viewport_origin=(2, 1), local_x=1.0,
+        )
+        canvas = window.current_canvas()
+        doc.mark_session_saved()
+        before = doc.to_dict()
+        window._locate_analysis_particle(artifact.id, 1)
+        bounds = canvas._analysis_highlight.boundingRect()
+        self.assertEqual(bounds.getRect(), (3.0, 3.0, 4.0, 3.0))
+        self.assertFalse(canvas.grab().isNull())
+        self.assertEqual(doc.to_dict(), before)
+        self.assertEqual(doc.measurements, [])
+        canvas.clear_analysis_highlight()
+        self.assertTrue(canvas._analysis_highlight.isEmpty())
+
+    def test_missing_profile_or_shape_geometry_is_explained_before_parameters(self) -> None:
+        window, _ = self._window()
+        self._mount_document(window)
+        with (
+            patch.object(window, "_guide_analysis_selection") as guide,
+            patch("fdm.ui.main_window.AnalysisParametersDialog") as parameters,
+        ):
+            for tool in (AnalysisTool.PROFILE, AnalysisTool.SHAPE):
+                window._analysis_actions[tool].trigger()
+                self.assertEqual(guide.call_args.args[0], tool)
+            parameters.assert_not_called()
+            parameters.return_value.exec.return_value = 0
+            window._analysis_actions[AnalysisTool.HISTOGRAM].trigger()
+            parameters.assert_called_once()
+
+    def test_particle_menu_sort_locate_and_export_current_table(self) -> None:
+        window, root = self._window()
+        pixels = np.zeros((64, 64), np.uint8)
+        pixels[4:14, 6:16] = 255
+        pixels[30:40, 25:45] = 255
+        doc = self._mount_document(window, plane=RasterPlane(64, 64, RasterPixelType.GRAY8, pixels.tobytes()))
+        QTimer.singleShot(0, lambda: QApplication.activeModalWidget().accept())
+        window._analysis_actions[AnalysisTool.PARTICLES].trigger()
+        self._wait_for(lambda: len(window.project.analysis_artifacts) == 1)
+        center = window._analysis_results_center
+        self.assertIn("300 px²", center._key_values.text())
+        self.assertIn("粒子数 2", center._key_values.text())
+        table = center._detail_table
+        self.assertTrue(table.isVisible())
+        table.sortByColumn(1, Qt.SortOrder.DescendingOrder)
+        index = table.model().index(0, 1)
+        self.assertEqual(float(index.data()), 200)
+        QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=table.visualRect(index).center())
+        highlight = window.current_canvas()._analysis_highlight.boundingRect()
+        self.assertTrue(highlight.contains(35, 35))
+        self.assertFalse(highlight.contains(10, 10))
+        self.assertEqual(len(doc.measurements), 0)
+        with patch("fdm.ui.main_window.QFileDialog.getSaveFileName",
+                   return_value=(str(root / "particles.csv"), "CSV 表格 (*.csv)")) as choose:
+            center._table_csv_button.click()
+        self.assertNotIn("xlsx", choose.call_args.args[3])
+        with (root / "particles.csv").open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.reader(stream))
+        self.assertEqual(sorted(float(row[1]) for row in rows[1:]), [100.0, 200.0])
+
+    def test_directionality_menu_shows_angle_and_width_on_open(self) -> None:
+        window, _ = self._window()
+        pixels = np.zeros((96, 96), np.uint8)
+        for x in (12, 30, 52, 76):
+            pixels[12:84, x:x + 4] = 255
+        self._mount_document(window, plane=RasterPlane(96, 96, RasterPixelType.GRAY8, pixels.tobytes()))
+        QTimer.singleShot(0, lambda: QApplication.activeModalWidget().accept())
+        window._analysis_actions[AnalysisTool.DIRECTIONALITY].trigger()
+        self._wait_for(lambda: len(window.project.analysis_artifacts) == 1)
+        center = window._analysis_results_center
+        self.assertIn("90.5°", center._key_values.text())
+        self.assertIn("峰宽 3°", center._key_values.text())
+        self.assertTrue(center._key_values.isVisible())
 
     def test_ready_result_is_discarded_when_frozen_dependency_changed(
         self,

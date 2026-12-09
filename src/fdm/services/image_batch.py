@@ -252,6 +252,7 @@ class BatchItemResourceEstimate:
     estimated_peak_bytes: int
     allowed: bool
     reason: str = ""
+    incompatible: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -406,10 +407,11 @@ def preflight_batch_recipe(
         )
     else:
         item_estimates = tuple(
-            _estimate_item_resources(item, request.recipe, limits)
-            for item in request.inputs
+            _preflight_item(item, request.recipe, limits) for item in request.inputs
         )
-    output_bytes = sum(item.estimated_output_bytes for item in item_estimates)
+    output_bytes = sum(
+        item.estimated_output_bytes for item in item_estimates if item.allowed
+    )
     available = (
         request.available_disk_bytes
         if request.available_disk_bytes is not None
@@ -456,8 +458,8 @@ def execute_batch_recipe(
             message="正在检查内存、磁盘空间和处理配方。",
         ),
     )
-    validation_errors = _validate_batch_inputs(request)
     preflight = preflight_batch_recipe(request, limits=limits)
+    item_estimates = {item.document_id: item for item in preflight.items}
     if not preflight.disk_allowed:
         _emit_progress(
             progress_callback,
@@ -479,19 +481,16 @@ def execute_batch_recipe(
                     item.display_name,
                     (
                         BatchItemStatus.FAILED
-                        if item.document_id in validation_errors
+                        if item_estimates[item.document_id].incompatible
                         else BatchItemStatus.RESOURCE_BLOCKED
                     ),
-                    validation_errors.get(item.document_id, preflight.reason),
+                    item_estimates[item.document_id].reason or preflight.reason,
                 )
                 for item in request.inputs
             ),
             preflight=preflight,
         )
 
-    item_estimates = {
-        item.document_id: item for item in preflight.items
-    }
     results: list[BatchItemResult] = []
     cancelled = False
     stale = False
@@ -516,24 +515,14 @@ def execute_batch_recipe(
                 )
             )
             break
-        validation_error = validation_errors.get(item.document_id)
-        if validation_error is not None:
-            results.append(
-                BatchItemResult(
-                    item.document_id,
-                    item.display_name,
-                    BatchItemStatus.FAILED,
-                    validation_error,
-                )
-            )
-            continue
         estimate = item_estimates[item.document_id]
         if not estimate.allowed:
             results.append(
                 BatchItemResult(
                     item.document_id,
                     item.display_name,
-                    BatchItemStatus.RESOURCE_BLOCKED,
+                    BatchItemStatus.FAILED
+                    if estimate.incompatible else BatchItemStatus.RESOURCE_BLOCKED,
                     estimate.reason,
                 )
             )
@@ -855,25 +844,27 @@ def _execute_item(
     )
 
 
-def _validate_batch_inputs(
-    request: BatchRecipeRequest,
-) -> dict[str, str]:
-    errors: dict[str, str] = {}
-    for item in request.inputs:
-        try:
-            _validate_batch_operation_sequence(
-                item.raster,
-                request.recipe.operations,
-                source_semantic=item.semantic,
-                roi_requested=item.roi_mask is not None,
-                secondary_raster=item.secondary_raster,
-                secondary_semantic=item.secondary_semantic,
-            )
-        except (TypeError, ValueError) as exc:
-            errors[item.document_id] = (
-                f"处理配方与图片像素类型不兼容：{exc}"
-            )
-    return errors
+def _preflight_item(
+    item: BatchRasterInput,
+    recipe: ImageProcessingRecipe,
+    limits: BatchExecutionLimits,
+) -> BatchItemResourceEstimate:
+    try:
+        _validate_batch_operation_sequence(
+            item.raster,
+            recipe.operations,
+            source_semantic=item.semantic,
+            roi_requested=item.roi_mask is not None,
+            secondary_raster=item.secondary_raster,
+            secondary_semantic=item.secondary_semantic,
+        )
+    except (TypeError, ValueError) as exc:
+        reason = str(exc)
+        return BatchItemResourceEstimate(
+            item.document_id, item.raster.byte_count, 0, 0,
+            allowed=False, reason=reason, incompatible=True,
+        )
+    return _estimate_item_resources(item, recipe, limits)
 
 
 def _validate_batch_operation_sequence(
