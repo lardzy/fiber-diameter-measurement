@@ -271,6 +271,81 @@ def test_latest_focus_wins_during_decode_and_all_sql_reads_stay_on_one_thread(sl
     assert renderer.stats().memory_bytes == 0
 
 
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("changes", [{}, {"focus_index": 3}, {"blend_width": 4},
+                                     {"source_rect": (150., 90., 200., 160.)}])
+def test_interrupted_combined_pan_can_only_feed_same_plane_cache(slide, monkeypatch, changes, native):
+    results = Queue()
+    renderer = renderer_for(slide, results)
+    first = request(focus_direction=1, velocity_px_per_second=(200., 150.))
+    if native:
+        first = replace(first, purpose="native", browse=False, force_lod=0,
+                        source_rect=(100., 80., 100., 80.), output_size_px=(100, 80))
+    moved = replace(first, request_id=2, generation=2, source_rect=(108., 86., *first.source_rect[2:]))
+    moved = replace(moved, **changes)
+    entered, resume = Event(), Event()
+    render = renderer._render
+
+    def delay(store, req):
+        if req is first:
+            entered.set()
+            assert resume.wait(4)
+        return render(store, req)
+
+    monkeypatch.setattr(renderer, "_render", delay)
+    try:
+        renderer.submit(first)
+        assert entered.wait(4)
+        renderer.submit(moved)
+        resume.set()
+        frame = results.get(timeout=4)
+        assert (frame.request_id, frame.generation, frame.focus_index) == (2, 2, moved.focus_index)
+        assert results.empty()
+        if changes:
+            assert not renderer.browse_regions(first, exact_only=True)
+        elif native:
+            assert renderer.cached_native_frame(first).source_rect == first.source_rect
+            assert frame.pixel_exact and frame.source_rect == moved.source_rect
+        else:
+            assert renderer.browse_regions(first, exact_only=True)
+            assert renderer.stats().reused_pixels >= 200 * 160
+    finally:
+        resume.set()
+        renderer.close()
+
+
+@pytest.mark.parametrize("has_overview", [True, False])
+def test_edge_preview_stays_on_displayed_z_across_camera_generations(slide, monkeypatch, has_overview):
+    if has_overview:
+        slide.write_focus_overviews({1: solid(100, 80, "red")})
+    reads = []
+    read = DigitalSlideStore.read_focus_overview
+
+    def tracked(store, z, **kwargs):
+        reads.append((get_ident(), z))
+        return read(store, z, **kwargs)
+
+    monkeypatch.setattr(DigitalSlideStore, "read_focus_overview", tracked)
+    results = Queue()
+    renderer = renderer_for(slide, results)
+    try:
+        assert renderer.edge_preview(1, prepare=True) is None
+        for generation in (1, 2):
+            renderer.submit(request(request_id=generation, generation=generation, focus_index=2,
+                                    source_rect=(100. + generation, 80., 200., 160.)))
+            assert results.get(timeout=4).focus_index == 2
+            assert renderer.edge_preview(2, prepare=False) is None
+            edge = renderer.edge_preview(1, prepare=True)
+            if has_overview:
+                assert edge.pixelColor(10, 10).red() > 245
+            else:
+                assert edge is None
+        assert len(reads) == 1 and reads[0][0] != get_ident() and reads[0][1] == 1
+        assert results.empty()
+    finally:
+        renderer.close()
+
+
 def test_tiny_explicit_budget_and_corrupt_tile_never_publish_a_false_final(slide, monkeypatch):
     results = Queue()
     renderer = renderer_for(slide, results, cap=1024)

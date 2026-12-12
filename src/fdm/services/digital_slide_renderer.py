@@ -17,7 +17,7 @@ from PySide6.QtCore import QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QRegion
 
 from fdm.services.digital_slide_cache import is_network_file_path
-from fdm.services.slide_working_set import SlideCacheBudget, adjacent_regions
+from fdm.services.slide_working_set import SlideCacheBudget, adjacent_regions, leading_regions
 from fdm.services.digital_slide_store import (
     DigitalSlideManifest,
     DigitalSlideStore,
@@ -563,6 +563,8 @@ class DigitalSlideRenderer:
         self._memory_cache_limit = self._budget.limit
         self._region_lock = Lock()
         self._regions: OrderedDict[tuple, DigitalSlideRenderFrame] = OrderedDict()
+        self._edge_preview: tuple[int, QImage] | None = None
+        self._edge_focus: int | None = None
         self._unused: set[tuple] = set()
         self._region_bytes = 0
         self._region_hits = 0
@@ -658,6 +660,35 @@ class DigitalSlideRenderer:
                 return
             self._advance_generation_locked(int(generation))
             self._condition.notify_all()
+
+    def edge_preview(self, focus: int, *, prepare: bool) -> QImage | None:
+        """Supply a missing pan edge from the displayed Z on the next tick.
+
+        Keep one small source overview, including a negative result for older
+        slides. Unlike viewport requests, it remains valid across XY changes.
+        """
+        with self._region_lock:
+            cached = self._edge_preview
+            if cached is not None and cached[0] == focus:
+                return None if cached[1].isNull() else cached[1]
+            if prepare:
+                self._edge_focus = focus
+        return None
+
+    def _prepare_edge_preview(self, store: DigitalSlideStore) -> None:
+        with self._region_lock:
+            focus, self._edge_focus = self._edge_focus, None
+            if focus is None or (self._edge_preview is not None and self._edge_preview[0] == focus):
+                return
+        if self._budget.pressure or self._budget.limit < 16 * 1024**2:
+            return
+        try:
+            image = store.read_focus_overview(focus)
+        except Exception:
+            self._preload_failures += 1
+            image = QImage()
+        with self._region_lock:
+            self._edge_preview = (focus, image)
 
     def _advance_generation_locked(self, generation: int) -> None:
         if generation <= self._latest_generation:
@@ -820,6 +851,8 @@ class DigitalSlideRenderer:
                     self._finish_request(request)
                     self._warm_regions(store, request)
                     continue
+                if request.uses_regions:
+                    self._prepare_edge_preview(store)
                 try:
                     frame = self._render(store, request)
                 except Exception as exc:  # noqa: BLE001 - publish worker failure
@@ -844,6 +877,12 @@ class DigitalSlideRenderer:
                 if not self._is_current(request):
                     with self._condition:
                         self._stale_dropped += 1
+                        reuse = self._nearby_pan_pending()
+                    if reuse:
+                        # Never publish the superseded camera. Its real slide
+                        # coordinates and front strips can serve the next paint.
+                        self._remember_region(frame, request, preload=True)
+                        self._warm_regions(store, replace(request, force_lod=frame.lod))
                     self._finish_request(request)
                     continue
                 with self._condition:
@@ -891,6 +930,7 @@ class DigitalSlideRenderer:
             self._memory_cache.clear()
             self._memory_cache_bytes = 0
             self._trim_regions(0)
+            self._edge_preview = None
             self._pool.shutdown(cancel_futures=True)
             self._budget.close()
 
@@ -915,6 +955,25 @@ class DigitalSlideRenderer:
             return self._latest_overview
         return self._latest_display
 
+    def _nearby_pan_pending(self) -> bool:
+        """Keep one useful in-flight field during fast XY/Z input. Caller holds the condition."""
+        active = self._active_request
+        if (active is None or not active.uses_regions or self._budget.pressure
+                or not active.focus_direction or not any(active.velocity_px_per_second)):
+            return False
+        latest = self._pending_for_purpose(active.purpose)
+        if (latest is None or latest.generation <= active.generation
+                or active.browse != latest.browse
+                or active.focus_index != latest.focus_index
+                or active.output_size_px != latest.output_size_px
+                or active.device_pixel_ratio != latest.device_pixel_ratio
+                or active.force_lod != latest.force_lod
+                or active.blend_width != latest.blend_width):
+            return False
+        x, y, w, h = active.source_rect
+        return (latest.source_rect[2:] == (w, h) and abs(latest.source_rect[0] - x) <= w / 8
+                and abs(latest.source_rect[1] - y) <= h / 8)
+
     def _should_cancel(
         self,
         request: DigitalSlideRenderRequest,
@@ -930,7 +989,7 @@ class DigitalSlideRenderer:
                     and self._region_key(request) == self._region_key(self._latest_native)):
                 return False
             if request.generation < self._latest_generation:
-                return True
+                return not self._nearby_pan_pending()
             if request.purpose == "warm" or self._warming:
                 return any((self._latest_probe, self._latest_coarse, self._latest_display,
                             self._latest_native, self._latest_warm))
@@ -1816,13 +1875,32 @@ class DigitalSlideRenderer:
             else:
                 self._front_anchor = request.source_rect[:2]
             self._last_motion_at = now
+            combined = request.focus_direction and any(request.velocity_px_per_second)
+            if combined:
+                # Protect the edges of the plane just published while the next
+                # focus is loading. A whole Z stack at this XY would become
+                # obsolete on the next pan tick and compete with foreground IO.
+                for rect, size in leading_regions(
+                    request.source_rect, request.output_size_px,
+                    (self.manifest.width, self.manifest.height), request.velocity_px_per_second,
+                ):
+                    if self._should_cancel(request) or self._budget.pressure:
+                        return
+                    if 4 * math.prod(size) > self._budget.limit // 8:
+                        continue
+                    target = replace(request, source_rect=rect, output_size_px=size)
+                    frame = self._render(store, target)
+                    if frame is not None and not self._should_cancel(request):
+                        self._remember_region(frame, target, preload=True)
+                if not self._is_current(request):
+                    return
             # Replenish the Z window during the wheel gesture itself. Wait
             # for a pause before spending bandwidth on a new XY neighbourhood.
             focusing = bool(request.focus_direction and not request.browse)
-            if not focusing:
+            if not focusing or combined:
                 with self._condition:
                     if self._condition.wait_for(
-                        lambda: self._should_cancel(request), timeout=.032 if moving else .012
+                        lambda: self._should_cancel(request), timeout=.032 if moving or combined else .012
                     ):
                         return
             # Limit work per generation even if neighbouring layers are

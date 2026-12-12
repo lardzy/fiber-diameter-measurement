@@ -76,6 +76,33 @@ class SlideCacheBudget:
 Rect = tuple[float, float, float, float]
 
 
+def leading_regions(
+    rect: Rect, output: tuple[int, int], slide: tuple[int, int], velocity: tuple[float, float],
+) -> Iterator[tuple[Rect, tuple[int, int]]]:
+    """Small strips for the next few pans while Z is changing, on the current pixel grid."""
+    x, y, w, h = rect
+    ow, oh = output
+    sx, sy = w / ow, h / oh
+    vx, vy = velocity
+
+    def extent(v: float, pitch: float, length: int, space: float) -> int:
+        if not v or space <= 0:
+            return 0
+        # Allow for a first tick without reliable velocity. Limit speculative
+        # work to 1/6 of the view on either axis even at accelerated speeds.
+        ahead = max(length / 24, abs(v) * .080 / pitch)
+        return ceil(min(space / pitch, length / 6, ahead))
+
+    mx = extent(vx, sx, ow, x if vx < 0 else slide[0] - x - w)
+    my = extent(vy, sy, oh, y if vy < 0 else slide[1] - y - h)
+    if mx:
+        yield (x - mx*sx if vx < 0 else x + w, y, mx*sx, h), (mx, oh)
+    if my:
+        # Include the diagonal corner once, without resampling either strip.
+        left = x - mx*sx if vx < 0 else x
+        yield (left, y - my*sy if vy < 0 else y + h, (ow + mx)*sx, my*sy), (ow + mx, my)
+
+
 def adjacent_regions(
     rect: Rect, output: tuple[int, int], field: tuple[int, int],
     slide: tuple[int, int], velocity: tuple[float, float], *, native: bool = False,
