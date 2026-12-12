@@ -129,6 +129,10 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._browse_view_restored = False
         self._view_generation = 0
         self._render_frame: DigitalSlideRenderFrame | None = None
+        self._spatial_frames: tuple[DigitalSlideRenderFrame, ...] = ()
+        self._spatial_coverage_complete = False
+        self._after_paint_request: DigitalSlideRenderRequest | None = None
+        self._painted_display: DigitalSlideRenderFrame | None = None
         self._previous_render_frame: DigitalSlideRenderFrame | None = None
         self._coarse_render_frame: DigitalSlideRenderFrame | None = None
         self._presentation_preview_frame: DigitalSlideRenderFrame | None = None
@@ -265,7 +269,10 @@ class DigitalSlideCanvas(DocumentCanvas):
         self.overviewImageChanged.emit(QImage())
         self._slide_store = store
         self._slide_manifest = store.read_manifest()
-        self._start_professional_source_revision(document, store, self._slide_manifest)
+        if defer_rendering:
+            document.professional_source_revision = None
+        else:
+            self._start_professional_source_revision(document, store, self._slide_manifest)
         self._native_frame_ever_ready = False
         document.image_size = (self._slide_manifest.width, self._slide_manifest.height)
         slide_meta = dict(document.metadata.get("digital_slide", {})) if isinstance(document.metadata.get("digital_slide"), dict) else {}
@@ -406,8 +413,6 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._overview_focus_index = -1
         self._overview_cache.clear()
         self._overview_failed_focuses.clear()
-        self._render_frame = None
-        self._previous_render_frame = None
         self._coarse_render_frame = None
         self._presentation_preview_frame = None
         self._presentation_preview_cache.clear()
@@ -435,6 +440,10 @@ class DigitalSlideCanvas(DocumentCanvas):
 
     def _start_professional_source_revision(self, document, store, manifest) -> None:
         document.professional_source_revision = None
+        if not getattr(store, "path", None):
+            document.professional_source_revision_pending = False
+            document.professional_source_revision_error = "切片来源路径不可用"
+            return
         document.professional_source_revision_pending = True
         document.professional_source_revision_error = None
         self._professional_source_document = document
@@ -482,6 +491,12 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._latest_overview_request_id += 1
         self._overview_pending = False
         self._stop_renderer()
+        self._clear_display_frame_cache()
+        self._clear_focus_preview_cache()
+        self._presentation_preview_cache.clear()
+        self._spatial_frames = ()
+        self._previous_render_frame = None
+        self._painted_display = None
         self._view_generation += 1
         self._latest_preview_request_id += 1
         self._latest_focus_preview_request_id += 1
@@ -998,6 +1013,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._hovered_construction_handle = None
         self._set_active_snap_candidate(None)
         self._zoom = requested
+        self._navigation_velocity = Point(0.0, 0.0)
         self._zoom_mode = mode
         self._browse_center = Point(float(center.x), float(center.y))
         self._focus_direction = 0
@@ -1093,6 +1109,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         return str(document.absolute_path or document.path or "") or None
 
     def _stop_renderer(self) -> None:
+        self._after_paint_request = None
         renderer = self._renderer
         self._renderer = None
         self._latest_preview_request_id = 0
@@ -1123,6 +1140,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._navigation_transition_target = None
 
     def _advance_view_generation(self) -> None:
+        self._after_paint_request = None
         self._view_generation += 1
         advance_generation = getattr(self._renderer, "advance_generation", None)
         if callable(advance_generation):
@@ -1147,9 +1165,11 @@ class DigitalSlideCanvas(DocumentCanvas):
             )
             self._render_frame = None
         self._coarse_render_frame = None
-        self._focus_transition_frame = None
-        self._focus_transition_image = None
-        self._focus_transition_native_rect = None
+        self._spatial_frames = ()
+        if not self.large_area_browse_active():
+            self._focus_transition_frame = None
+            self._focus_transition_image = None
+            self._focus_transition_native_rect = None
         self._clear_navigation_transition()
         self._native_frame_pending_key = None
 
@@ -1164,14 +1184,8 @@ class DigitalSlideCanvas(DocumentCanvas):
             self.update()
             return
         if self.large_area_browse_active():
-            self._request_coarse_frame()
-            # Do not restart the settle timer at every 16 ms navigation tick.
-            # Let it expire periodically during continuous motion so current
-            # display-quality work gets a chance to replace the proxy before
-            # the user releases the key or mouse.
-            if not self._final_render_timer.isActive():
-                self._final_render_timer.setInterval(_NAVIGATION_SETTLE_MS)
-                self._final_render_timer.start()
+            self._final_render_timer.stop()
+            self._request_display_frame()
             return
         # Ordinary native-field motion requests only the canonical LOD0 frame:
         # a continuously moving proxy would create the soft double-image that
@@ -1193,23 +1207,22 @@ class DigitalSlideCanvas(DocumentCanvas):
             self.update()
             return
         if self.large_area_browse_active():
-            self._request_presentation_preview()
-            self._request_coarse_frame()
-            self._final_render_timer.setInterval(_NAVIGATION_SETTLE_MS)
-        else:
-            preview_hit = self._request_native_focus_preview()
-            self._final_render_timer.setInterval(
-                _FOCUS_SETTLE_PREVIEW_HIT_MS
-                if preview_hit
-                else _FOCUS_SETTLE_COLD_MS
-            )
+            # The renderer cancels superseded generations between tiles. A
+            # single wheel tick should never pay the rapid-scroll debounce.
+            self._final_render_timer.stop()
+            self._request_display_frame()
+            return
+        preview_hit = self._request_native_focus_preview()
+        self._final_render_timer.setInterval(
+            _FOCUS_SETTLE_PREVIEW_HIT_MS if preview_hit else _FOCUS_SETTLE_COLD_MS
+        )
         # Rapid wheel input restarts this timer, so intermediate focus planes
         # never launch full LOD0 work.  Unlike the old native-scale policy, the
         # target plane can still replace the handoff with one complete LOD
         # preview while input continues.
         self._final_render_timer.start()
 
-    def _request_presentation_preview(self) -> None:
+    def _request_presentation_preview(self, *, idle: bool = False) -> None:
         if self._slide_manifest is None or not self.isVisible():
             return
         cached = self._presentation_preview_cache.get(int(self._focus_index))
@@ -1256,6 +1269,7 @@ class DigitalSlideCanvas(DocumentCanvas):
                 quality="coarse",
                 preview_max_edge=_PRESENTATION_PREVIEW_MAX_EDGE,
                 priority=0,
+                browse=idle,
             )
         )
 
@@ -1478,32 +1492,92 @@ class DigitalSlideCanvas(DocumentCanvas):
         )
         self._render_request_id += 1
         self._latest_display_request_id = self._render_request_id
-        renderer.submit(
-            DigitalSlideRenderRequest(
-                request_id=self._render_request_id,
-                purpose="display",
-                source_rect=(source.x(), source.y(), source.width(), source.height()),
-                output_size_px=(
-                    max(1, int(round(content.width() * dpr))),
-                    max(1, int(round(content.height() * dpr))),
-                ),
-                focus_index=int(self._focus_index),
-                device_pixel_ratio=dpr,
-                blend_width=self._blend_width(),
-                velocity_px_per_second=(
-                    float(self._navigation_velocity.x),
-                    float(self._navigation_velocity.y),
-                ),
-                generation=int(self._view_generation),
-                quality="final",
-                preview_max_edge=(
-                    _PRESENTATION_PREVIEW_MAX_EDGE
-                    if contains_whole_slide
-                    else 0
-                ),
-                priority=2,
-            )
+        request = DigitalSlideRenderRequest(
+            request_id=self._render_request_id,
+            purpose="display",
+            source_rect=(source.x(), source.y(), source.width(), source.height()),
+            output_size_px=(
+                max(1, int(round(content.width() * dpr))),
+                max(1, int(round(content.height() * dpr))),
+            ),
+            focus_index=int(self._focus_index),
+            device_pixel_ratio=dpr,
+            blend_width=self._blend_width(),
+            velocity_px_per_second=(
+                float(self._navigation_velocity.x),
+                float(self._navigation_velocity.y),
+            ),
+            generation=int(self._view_generation),
+            quality="final",
+            preview_max_edge=(
+                _PRESENTATION_PREVIEW_MAX_EDGE
+                if contains_whole_slide
+                else 0
+            ),
+            priority=2,
+            browse=True,
+            focus_direction=self._focus_direction,
+            focus_step=self._focus_wheel_step(),
         )
+        lookup = getattr(renderer, "browse_regions", None)
+        regions = lookup(request) if callable(lookup) else ()
+        if (len(regions) == 1 and regions[0].source_rect == request.source_rect
+                and regions[0].output_size_px == request.output_size_px):
+            frame = replace(regions[0], purpose="display", request_id=request.request_id,
+                            generation=request.generation, elapsed_ms=0., decoded_tiles=0,
+                            cache_hits=1)
+            self._on_render_frame_ready(frame)
+            renderer.submit(replace(request, purpose="warm", force_lod=frame.lod))
+            return
+        if self._waiting_for_focus():
+            # When XY and Z change together, back the handoff with matching
+            # old-layer neighbours until the target layer can replace it all.
+            visible = self._focus_transition_frame
+            if callable(lookup) and visible is not None:
+                self._spatial_frames = lookup(replace(request, focus_index=visible.focus_index))
+                self._spatial_coverage_complete = self._regions_cover_display(request, self._spatial_frames)
+        else:
+            self._spatial_frames = regions
+            self._spatial_coverage_complete = self._regions_cover_display(request, regions)
+            preview = self._presentation_preview_frame
+            if self._spatial_coverage_complete:
+                # The target is already sharp. Avoid competing for CPU and
+                # bandwidth with the first paint by deferring consolidation.
+                self._after_paint_request = request
+                self.update()
+                return
+            if (
+                preview is None or preview.focus_index != self._focus_index
+                or preview.quality == "placeholder"
+            ):
+                if self._previous_render_frame is None and not regions:
+                    self._request_coarse_frame()
+                elif not self._latest_preview_request_id or preview is None:
+                    self._request_presentation_preview()
+        renderer.submit(request)
+
+    @staticmethod
+    def _regions_cover_display(
+        request: DigitalSlideRenderRequest, regions: tuple[DigitalSlideRenderFrame, ...],
+    ) -> bool:
+        if not regions:
+            return False
+        x, y, w, h = request.source_rect
+        ow, oh = request.output_size_px
+        missing = QRegion(QRect(0, 0, ow, oh))
+        for region in regions:
+            left, top, width, height = region.source_rect
+            rect = QRectF((left-x)*ow/w, (top-y)*oh/h, width*ow/w, height*oh/h)
+            missing -= QRegion(rect.toRect())
+        return missing.isEmpty()
+
+    def _focus_wheel_step(self) -> int:
+        return max(1, int(getattr(self._settings, "digital_slide_focus_wheel_step", 1) or 1))
+
+    def _waiting_for_focus(self) -> bool:
+        return bool(self.large_area_browse_active()
+                    and self._focus_transition_frame is not None
+                    and self._focus_transition_frame.focus_index != self._focus_index)
 
     def _request_native_frame(self) -> None:
         if (
@@ -1518,7 +1592,11 @@ class DigitalSlideCanvas(DocumentCanvas):
             self._native_frame_pending_key = None
             return
         key = self._native_request_key()
-        if self._native_frame_key == key or self._native_frame_pending_key == key:
+        if self._native_frame_pending_key == key:
+            return
+        if (self._native_frame_key == key and self._render_frame is not None
+                and self._render_frame.purpose == "native"
+                and self._render_frame.generation == self._view_generation):
             return
         self._start_renderer()
         renderer = self._renderer
@@ -1644,6 +1722,16 @@ class DigitalSlideCanvas(DocumentCanvas):
         else:
             self._latest_display_request_id = restored.request_id
         self._on_render_frame_ready(restored)
+        if restored.purpose == "display" and hasattr(self._renderer, "browse_regions"):
+            self._renderer.submit(DigitalSlideRenderRequest(
+                request_id=restored.request_id, purpose="warm", browse=True,
+                source_rect=restored.source_rect, output_size_px=restored.output_size_px,
+                focus_index=restored.focus_index, device_pixel_ratio=restored.device_pixel_ratio,
+                blend_width=self._blend_width(), generation=restored.generation,
+                focus_direction=self._focus_direction, focus_step=self._focus_wheel_step(),
+                velocity_px_per_second=(self._navigation_velocity.x, self._navigation_velocity.y),
+                force_lod=restored.lod,
+            ))
         return True
 
     def _remember_display_frame(self, frame: DigitalSlideRenderFrame) -> None:
@@ -1899,13 +1987,14 @@ class DigitalSlideCanvas(DocumentCanvas):
                 self._presentation_preview_cache.move_to_end(int(frame.focus_index))
                 while len(self._presentation_preview_cache) > _OVERVIEW_CACHE_LIMIT:
                     self._presentation_preview_cache.popitem(last=False)
-                if self.large_area_browse_active():
+                if self.large_area_browse_active() and not self._waiting_for_focus():
                     # A source/derived preview is an appropriate handoff only
                     # while the camera is intentionally displaying an LOD.
                     self._focus_transition_frame = None
                     self._focus_transition_image = None
                     self._focus_transition_native_rect = None
-            self.update()
+            if self._render_frame is None:
+                self.update()
             return
         if (
             frame.focus_index != self._focus_index
@@ -1940,7 +2029,7 @@ class DigitalSlideCanvas(DocumentCanvas):
             self.update()
             return
         if frame.purpose == "coarse":
-            if frame.request_id != self._latest_coarse_request_id:
+            if self._waiting_for_focus() or frame.request_id != self._latest_coarse_request_id:
                 return
             if (
                 self._render_frame is not None
@@ -1976,8 +2065,10 @@ class DigitalSlideCanvas(DocumentCanvas):
             self.update()
             return
         if frame.purpose == "display":
-            if frame.request_id != self._latest_display_request_id:
+            if (frame.request_id != self._latest_display_request_id or not frame.complete
+                    or frame.quality != "final" or frame.image.isNull()):
                 return
+            self._spatial_frames = ()
             self._previous_render_frame = self._history_frame(
                 self._render_frame
             )
@@ -2002,6 +2093,10 @@ class DigitalSlideCanvas(DocumentCanvas):
             self._clear_navigation_transition()
             self._viewport_buffer_error_blocked = False
             self._viewport_buffer_last_error = ""
+            if self._presentation_preview_frame is None and hasattr(self._renderer, "browse_regions"):
+                # Prepare a same-Z overview during idle time. A later jump can
+                # paint it immediately without a synchronous read or Z change.
+                self._request_presentation_preview(idle=True)
             self.update()
             return
         if frame.request_id != self._latest_native_request_id:
@@ -2032,6 +2127,8 @@ class DigitalSlideCanvas(DocumentCanvas):
         self.update()
 
     def _on_render_frame_failed(self, failure: DigitalSlideRenderFailure) -> None:
+        if failure.generation is not None and failure.generation != self._view_generation:
+            return
         if failure.purpose == "overview":
             if failure.focus_index != self._overview_target_focus_index():
                 return
@@ -2086,6 +2183,9 @@ class DigitalSlideCanvas(DocumentCanvas):
         )
         self.viewportBufferFailed.emit(failure.message)
         self._update_pixel_work_state()
+        if self._waiting_for_focus():
+            self._notify_displayed_focus()
+            self.update()
 
     def _update_pixel_work_state(self) -> None:
         if self._slide_manifest is None:
@@ -2231,6 +2331,18 @@ class DigitalSlideCanvas(DocumentCanvas):
 
     def dynamic_focus_overview_enabled(self) -> bool:
         return self._dynamic_focus_overview_enabled
+
+    def focus_label(self) -> str:
+        target = self._focus_label(self._focus_index)
+        visible = self._painted_display or self._focus_transition_frame
+        if (self.large_area_browse_active() and visible is not None
+                and visible.focus_index != self._focus_index):
+            state = "加载失败" if self._viewport_buffer_error_blocked else "正在加载"
+            return f"{self._focus_label(visible.focus_index)}（{state} {target}）"
+        return target
+
+    def _focus_label(self, index: int) -> str:
+        return f"焦层={index + 1}"
 
     def _overview_target_focus_index(self) -> int:
         if self._dynamic_focus_overview_enabled or self._slide_manifest is None:
@@ -2442,7 +2554,10 @@ class DigitalSlideCanvas(DocumentCanvas):
         # paints.  The handoff remains paint-only and therefore cannot satisfy
         # either vector coverage or exact pixel-work checks.
         handoff_candidates = (
+            self._painted_display if self.large_area_browse_active() else None,
             self._render_frame,
+            self._focus_transition_frame,
+            self._previous_render_frame if self.large_area_browse_active() else None,
             (
                 self._coarse_render_frame
                 if self._coarse_render_frame is not None
@@ -2455,7 +2570,6 @@ class DigitalSlideCanvas(DocumentCanvas):
                 and self._presentation_preview_frame.quality != "placeholder"
                 else None
             ),
-            self._focus_transition_frame,
             self._coarse_render_frame,
         )
         handoff_frame = next(
@@ -2605,6 +2719,7 @@ class DigitalSlideCanvas(DocumentCanvas):
             self._coarse_render_frame,
             self._presentation_preview_frame,
             self._focus_transition_frame,
+            *self._spatial_frames,
         )
         scale_visible = bool(getattr(self, "_scale_overlay_preview", None) and self._document
                              and self._scale_overlay_preview.is_visible(self._document))
@@ -2642,6 +2757,13 @@ class DigitalSlideCanvas(DocumentCanvas):
             ),
         )
 
+    def _notify_displayed_focus(self) -> None:
+        if self._slide_manifest is not None and self.isVisible():
+            self.viewportChanged.emit(
+                round(self._viewport_origin.x), round(self._viewport_origin.y), self._focus_index
+            )
+            self._publish_view_transform()
+
     def _draw_base_image(self, painter: QPainter) -> QRectF:
         content = self._content_rect()
         if self._slide_manifest is None or content.isEmpty():
@@ -2658,7 +2780,9 @@ class DigitalSlideCanvas(DocumentCanvas):
         # A target-focus loading surface prevents white slide content from
         # flashing through the dark application workspace while the first real
         # low-resolution frame is being decoded.  It is never measurement-valid.
-        painter.fillRect(full_target.intersected(content), QColor("#E6E6E6"))
+        spatially_ready = bool(self._spatial_frames and self._spatial_coverage_complete)
+        if not spatially_ready and self._render_frame is None:
+            painter.fillRect(full_target.intersected(content), QColor("#E6E6E6"))
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         target = QRectF()
 
@@ -2731,115 +2855,133 @@ class DigitalSlideCanvas(DocumentCanvas):
                 draw_image(frame_target, frame.image)
             target = frame_target
 
-        # A discontinuous navigation step keeps the previous screen
-        # presentation fixed until one complete target-position preview is
-        # available.  It is paint-only and cannot enable measurement or pixel
-        # algorithms.
-        transition_active = False
-        if (
-            self._navigation_transition_image is not None
-            and not self._navigation_transition_image.isNull()
-            and self._navigation_transition_target is not None
-            and self._navigation_transition_target.intersects(content)
-        ):
-            draw_image(
-                self._navigation_transition_target,
-                self._navigation_transition_image,
-            )
-            target = self._navigation_transition_target
-            transition_active = True
-
-        # Focus changes retain the last real presentation until the requested
-        # focus has produced real pixels.  This is also paint-only.
-        if self._focus_transition_frame is not None:
-            draw_frame(
-                self._focus_transition_frame,
-                allow_other_focus=True,
-            )
-            transition_active = True
-        elif (
-            self._focus_transition_image is not None
-            and not self._focus_transition_image.isNull()
-            and self._focus_transition_native_rect is not None
-        ):
-            native = self._focus_transition_native_rect
-            top_left = self.image_to_widget(Point(native.x(), native.y()))
-            transition_target = QRectF(
-                top_left.x(),
-                top_left.y(),
-                native.width() * self._zoom,
-                native.height() * self._zoom,
-            )
-            if transition_target.intersects(content):
-                draw_image(
-                    transition_target,
-                    self._focus_transition_image,
-                )
-                target = transition_target
-            transition_active = True
-
         large_area = self.large_area_browse_active()
-        sharp_visual_active = bool(
-            transition_active
-            or (
-                self._previous_render_frame is not None
-                and self._previous_render_frame.focus_index == self._focus_index
-                and self._previous_render_frame.quality == "final"
-            )
-            or (
-                self._render_frame is not None
-                and self._render_frame.focus_index == self._focus_index
-                and self._render_frame.quality == "final"
-            )
-        )
-        preview = self._presentation_preview_frame
-        if (
-            (large_area or not sharp_visual_active)
-            and preview is not None
-            and preview.focus_index == self._focus_index
-            and preview.quality != "placeholder"
-        ):
-            draw_image(full_target, preview.image)
-            target = full_target
-        elif (
-            (large_area or not sharp_visual_active)
-            and not self._overview_image.isNull()
-            and self._overview_focus_index == self._focus_index
-        ):
-            draw_image(full_target, self._overview_image)
-            target = full_target
+        current = self._render_frame
+        if (large_area and current is not None and current.purpose == "display"
+                and current.generation == self._view_generation and current.complete
+                and current.focus_index == self._focus_index):
+            # The display frame includes the complete viewport. Avoid drawing
+            # and adjusting brightness for images it will entirely cover.
+            draw_frame(current)
+            previous = self._painted_display
+            self._painted_display = current
+            if previous is not None and previous.focus_index != current.focus_index:
+                QTimer.singleShot(0, self, self._notify_displayed_focus)
+        elif self._waiting_for_focus():
+            # Atomic Z handoff, including when the camera moves between ticks.
+            for region in self._spatial_frames:
+                if region.focus_index == self._focus_transition_frame.focus_index:
+                    draw_frame(region, allow_other_focus=True)
+            draw_frame(self._focus_transition_frame, allow_other_focus=True)
+        else:
+            # A discontinuous navigation step keeps the previous screen
+            # presentation fixed until one complete target-position preview is
+            # available.  It is paint-only and cannot enable measurement or pixel
+            # algorithms.
+            transition_active = False
+            if (
+                self._navigation_transition_image is not None
+                and not self._navigation_transition_image.isNull()
+                and self._navigation_transition_target is not None
+                and self._navigation_transition_target.intersects(content)
+            ):
+                draw_image(
+                    self._navigation_transition_target,
+                    self._navigation_transition_image,
+                )
+                target = self._navigation_transition_target
+                transition_active = True
 
-        # The current coarse frame fills newly exposed source regions first.
-        # Existing final frames are then painted above it at their true global
-        # coordinates, so continuous large-area motion cannot blur content that
-        # has already reached final display quality.
-        atomic_native_preview_active = bool(
-            self._coarse_render_frame is not None
-            and self._coarse_render_frame.purpose == "focus_preview"
-            and self._coarse_render_frame.complete
-            and self._coarse_render_frame.generation == self._view_generation
-        )
-        if large_area or not sharp_visual_active or atomic_native_preview_active:
-            draw_frame(
-                self._coarse_render_frame,
-                coverage_only=bool(
-                    transition_active
-                    and self._coarse_render_frame is not None
-                    and not self._coarse_render_frame.complete
-                ),
+            # Focus changes retain the last real presentation until the requested
+            # focus has produced real pixels.  This is also paint-only.
+            if self._focus_transition_frame is not None:
+                draw_frame(
+                    self._focus_transition_frame,
+                    allow_other_focus=True,
+                )
+                transition_active = True
+            elif (
+                self._focus_transition_image is not None
+                and not self._focus_transition_image.isNull()
+                and self._focus_transition_native_rect is not None
+            ):
+                native = self._focus_transition_native_rect
+                top_left = self.image_to_widget(Point(native.x(), native.y()))
+                transition_target = QRectF(
+                    top_left.x(),
+                    top_left.y(),
+                    native.width() * self._zoom,
+                    native.height() * self._zoom,
+                )
+                if transition_target.intersects(content):
+                    draw_image(
+                        transition_target,
+                        self._focus_transition_image,
+                    )
+                    target = transition_target
+                transition_active = True
+
+            sharp_visual_active = bool(
+                transition_active
+                or (
+                    self._previous_render_frame is not None
+                    and self._previous_render_frame.focus_index == self._focus_index
+                    and self._previous_render_frame.quality == "final"
+                )
+                or (
+                    self._render_frame is not None
+                    and self._render_frame.focus_index == self._focus_index
+                    and self._render_frame.quality == "final"
+                )
             )
-        # Historical frames retain their true slide coordinates; they are not
-        # stretched to impersonate a destination that has not loaded yet.
-        draw_frame(self._previous_render_frame)
-        if (
-            self._render_frame is not None
-            and self._render_frame.generation != self._view_generation
-        ):
-            draw_frame(self._render_frame)
-        if (
-            self._render_frame is not None
-            and self._render_frame.generation == self._view_generation
-        ):
+            # A warm pan needs no full-slide enlargement, even on the first
+            # movement after changing to a layer without a cached thumbnail.
+            need_preview = (large_area or not sharp_visual_active) and not spatially_ready
+            preview = self._presentation_preview_frame
+            if (
+                need_preview
+                and preview is not None
+                and preview.focus_index == self._focus_index
+                and preview.quality != "placeholder"
+            ):
+                draw_image(full_target, preview.image)
+                target = full_target
+            elif (
+                need_preview
+                and not self._overview_image.isNull()
+                and self._overview_focus_index == self._focus_index
+            ):
+                draw_image(full_target, self._overview_image)
+                target = full_target
+
+            # The current coarse frame fills newly exposed source regions first.
+            # Existing final frames are then painted above it at their true global
+            # coordinates, so continuous large-area motion cannot blur content that
+            # has already reached final display quality.
+            atomic_native_preview_active = bool(
+                self._coarse_render_frame is not None
+                and self._coarse_render_frame.purpose == "focus_preview"
+                and self._coarse_render_frame.complete
+                and self._coarse_render_frame.generation == self._view_generation
+            )
+            if large_area or not sharp_visual_active or atomic_native_preview_active:
+                draw_frame(
+                    self._coarse_render_frame,
+                    coverage_only=bool(
+                        transition_active
+                        and self._coarse_render_frame is not None
+                        and not self._coarse_render_frame.complete
+                    ),
+                )
+            # Historical frames retain their true slide coordinates; they are not
+            # stretched to impersonate a destination that has not loaded yet.
+            previous = self._previous_render_frame
+            if not spatially_ready and previous is not None and not any(
+                r.image.cacheKey() == previous.image.cacheKey() for r in self._spatial_frames
+            ):
+                draw_frame(previous)
+            for region in self._spatial_frames:
+                draw_frame(region)
             draw_frame(self._render_frame)
         scale_preview = getattr(self, "_scale_overlay_preview", None)
         if scale_preview is not None and self._document and scale_preview.is_visible(self._document):
@@ -2867,6 +3009,11 @@ class DigitalSlideCanvas(DocumentCanvas):
         super().paintEvent(event)
         if self._slide_manifest is None:
             return
+        pending, self._after_paint_request = self._after_paint_request, None
+        if (pending is not None and self._renderer is not None
+                and pending.generation == self._view_generation
+                and pending.request_id == self._latest_display_request_id):
+            self._renderer.submit(pending)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         self._paint_boundary_feedback(painter)
@@ -2885,10 +3032,14 @@ class DigitalSlideCanvas(DocumentCanvas):
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(native_target)
+        if not self.large_area_browse_active():
+            self._painted_display = None
         if self._pixel_work_enabled or not self.large_area_browse_active():
             painter.end()
             return
-        message = self._pixel_work_reason or "放大到单视场后可测量"
+        message = self.focus_label() if self._waiting_for_focus() else (
+            self._pixel_work_reason or "放大到单视场后可测量"
+        )
         metrics = painter.fontMetrics()
         text_rect = metrics.boundingRect(message).adjusted(-10, -6, 10, 6)
         text_rect.moveCenter(
@@ -2924,6 +3075,8 @@ class DigitalSlideCanvas(DocumentCanvas):
         self.update()
 
     def _viewport_focus_index(self) -> int | None:
+        if self._waiting_for_focus() and self._focus_transition_frame is not None:
+            return self._focus_transition_frame.focus_index
         return int(self._focus_index)
 
     def fit_to_view(self) -> None:
@@ -3017,7 +3170,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         effective_delta = delta_y if delta_y != 0 else delta_x
         if effective_delta == 0:
             return
-        wheel_step = max(1, int(getattr(self._settings, "digital_slide_focus_wheel_step", 1) or 1))
+        wheel_step = self._focus_wheel_step()
         self.set_focus_index(self._focus_index + (wheel_step if effective_delta > 0 else -wheel_step))
         event.accept()
 
@@ -3230,7 +3383,8 @@ class DigitalSlideCanvas(DocumentCanvas):
         if was_panning and not self._panning:
             self._navigation_velocity = Point(0.0, 0.0)
             self._publish_viewport_state(throttled=False)
-            self._final_render_timer.start()
+            if not self.large_area_browse_active():
+                self._final_render_timer.start()
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         # Double-click completes paths, but padding must not contribute a new
@@ -3486,10 +3640,13 @@ class DigitalSlideCanvas(DocumentCanvas):
         )
 
     def _invalidate_viewport_buffer(self) -> None:
+        self._after_paint_request = None
         self._latest_display_request_id += 1
         self._latest_native_request_id += 1
         self._latest_focus_preview_request_id += 1
         self._render_frame = None
+        self._spatial_frames = ()
+        self._painted_display = None
         self._previous_render_frame = None
         self._focus_transition_frame = None
         self._focus_transition_image = None

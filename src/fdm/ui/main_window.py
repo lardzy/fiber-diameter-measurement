@@ -1949,7 +1949,7 @@ class MainWindow(QMainWindow):
         self._fullscreen_hint_timer.timeout.connect(self._fade_fullscreen_hint)
         self._navigator_center_timer = QTimer(self)
         self._navigator_center_timer.setSingleShot(True)
-        self._navigator_center_timer.setInterval(75)
+        self._navigator_center_timer.setInterval(16)
         self._navigator_center_timer.timeout.connect(
             self._apply_pending_navigator_center
         )
@@ -14066,7 +14066,7 @@ class MainWindow(QMainWindow):
             if isinstance(canvas, DigitalSlideCanvas):
                 origin = canvas.viewport_origin()
                 view_text = (
-                    f"    |    视场: X={int(origin.x)}, Y={int(origin.y)}, 焦层={canvas.focus_index() + 1}"
+                    f"    |    视场: X={int(origin.x)}, Y={int(origin.y)}, {canvas.focus_label()}"
                     f"    |    移动: {canvas.navigation_mode_label()}"
                 )
             self._image_resolution_label.setText(f"数字化切片: {width_px} x {height_px} px{view_text}")
@@ -21444,12 +21444,12 @@ class MainWindow(QMainWindow):
         if canvas is None:
             return
         if isinstance(canvas, DigitalSlideCanvas):
-            # Navigator drag events can arrive much faster than SQLite can
-            # compose a viewport. Debounce to the latest requested point so a
-            # drag performs one final exact load instead of blocking on every
-            # mouse-move event.
+            # Move immediately, then coalesce a drag to the most recent point
+            # per frame. The renderer discards superseded camera generations.
             self._pending_navigator_center = (document_id, point)
-            self._navigator_center_timer.start()
+            if not self._navigator_center_timer.isActive():
+                self._navigator_center_timer.start()
+                self._apply_pending_navigator_center()
             return
         canvas.center_on_image_point(point)
 

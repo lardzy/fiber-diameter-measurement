@@ -335,6 +335,36 @@ def image_bytes_to_qimage(payload: bytes, *, codec: str | None = None) -> QImage
         return image
 
 
+def decode_display_tile(
+    payload: bytes, codec: str, *, size: tuple[int, int] | None,
+) -> QImage:
+    """Pure decode. No shared reader, connection or mutable image cache."""
+    if size is None:
+        return image_bytes_to_qimage(payload, codec=codec)
+    width, height = size
+    image_format = (
+        b"JPG" if codec == DIGITAL_SLIDE_TILE_CODEC_JPEG else b"PNG"
+    )
+    with _native_image_input(payload) as buffer:
+        reader = QImageReader(buffer, image_format)
+        reader.setAutoTransform(True)
+        reader.setScaledSize(
+            QSize(max(1, int(width)), max(1, int(height)))
+        )
+        image = reader.read()
+        if not image.isNull():
+            return image
+    image = image_bytes_to_qimage(payload, codec=codec)
+    if image.isNull():
+        return image
+    return image.scaled(
+        max(1, int(width)),
+        max(1, int(height)),
+        Qt.AspectRatioMode.IgnoreAspectRatio,
+        Qt.TransformationMode.SmoothTransformation,
+    )
+
+
 def png_bytes_to_qimage(payload: bytes) -> QImage:
     return image_bytes_to_qimage(payload, codec=DIGITAL_SLIDE_TILE_CODEC_PNG)
 
@@ -652,6 +682,13 @@ class DigitalSlideStore:
     ) -> QImage:
         """Decode a display-only tile near its requested LOD dimensions."""
 
+        packet = self.read_tile_payload(tile_id)
+        if packet is None:
+            return QImage()
+        return decode_display_tile(*packet, size=(width, height))
+
+    def read_tile_payload(self, tile_id: int) -> tuple[bytes, str] | None:
+        """Detach encoded bytes on the SQLite owner thread before decoding."""
         conn = self._connection()
         self._initialize_schema()
         row = conn.execute(
@@ -659,31 +696,9 @@ class DigitalSlideStore:
             (int(tile_id),),
         ).fetchone()
         if row is None:
-            return QImage()
-        payload = bytes(row["image_png"])
-        codec = normalize_tile_codec(
+            return None
+        return bytes(row["image_png"]), normalize_tile_codec(
             str(row["codec"] or DIGITAL_SLIDE_TILE_CODEC_PNG)
-        )
-        image_format = (
-            b"JPG" if codec == DIGITAL_SLIDE_TILE_CODEC_JPEG else b"PNG"
-        )
-        with _native_image_input(payload) as buffer:
-            reader = QImageReader(buffer, image_format)
-            reader.setAutoTransform(True)
-            reader.setScaledSize(
-                QSize(max(1, int(width)), max(1, int(height)))
-            )
-            image = reader.read()
-            if not image.isNull():
-                return image
-        image = image_bytes_to_qimage(payload, codec=codec)
-        if image.isNull():
-            return image
-        return image.scaled(
-            max(1, int(width)),
-            max(1, int(height)),
-            Qt.AspectRatioMode.IgnoreAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
         )
 
     def update_status(self, status: str) -> None:

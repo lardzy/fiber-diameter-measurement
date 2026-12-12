@@ -21,6 +21,7 @@ dependencies = [
   "zlib-ng==1.0.0",
   "tifffile>=2025.5.10",
   "pyserial>=3.5",
+  "psutil>=6.1",
 ]
 
 [project.optional-dependencies]

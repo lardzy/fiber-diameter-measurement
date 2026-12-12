@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
 import math
@@ -15,15 +16,17 @@ from time import monotonic
 from PySide6.QtCore import QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QRegion
 
+from fdm.services.digital_slide_cache import is_network_file_path
+from fdm.services.slide_working_set import SlideCacheBudget, adjacent_regions
 from fdm.services.digital_slide_store import (
     DigitalSlideManifest,
     DigitalSlideStore,
     DigitalSlideTileDescriptor,
+    decode_display_tile,
 )
 
 
 _RENDER_CACHE_VERSION = 2
-_DEFAULT_MEMORY_CACHE_BYTES = 256 * 1024 * 1024
 _MIN_CACHE_FREE_RESERVE_BYTES = 512 * 1024 * 1024
 _DERIVED_CACHE_REGISTRY_LOCK = Lock()
 
@@ -63,6 +66,8 @@ class DigitalSlideRenderRequest:
     preview_max_edge: int = 0
     priority: int = 0
     focus_direction: int = 0
+    browse: bool = False
+    focus_step: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +96,7 @@ class DigitalSlideRenderFailure:
     purpose: str
     focus_index: int
     message: str
+    generation: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +122,14 @@ class DigitalSlideRendererStats:
     last_coarse_ms: float = 0.0
     last_final_ms: float = 0.0
     late_frames: int = 0
+    memory_limit_bytes: int = 0
+    region_bytes: int = 0
+    region_hits: int = 0
+    preloaded_bytes: int = 0
+    unused_preload_bytes: int = 0
+    preload_failures: int = 0
+    decode_workers: int = 1
+    reused_pixels: int = 0
 
 
 class DigitalSlideDerivedCache:
@@ -517,7 +531,7 @@ class DigitalSlideRenderer:
         disk_cache_bytes: int,
         result_callback: Callable[[DigitalSlideRenderFrame], None],
         failure_callback: Callable[[DigitalSlideRenderFailure], None],
-        memory_cache_bytes: int = _DEFAULT_MEMORY_CACHE_BYTES,
+        memory_cache_bytes: int | None = None,
     ) -> None:
         self.source_path = Path(source_path)
         self.manifest = manifest
@@ -537,11 +551,34 @@ class DigitalSlideRenderer:
             self._derived_cache,
             self._fingerprint,
         )
-        self._memory_cache_limit = max(1, int(memory_cache_bytes))
+        self._local_jpeg = (
+            str((manifest.metadata or {}).get("tile_codec")).lower() in {"jpeg", "jpg"}
+            and not is_network_file_path(self.source_path)
+        )
+        self._budget = SlideCacheBudget(memory_cache_bytes)
+        self._memory_cache_limit = self._budget.limit
+        self._region_lock = Lock()
+        self._regions: OrderedDict[tuple, DigitalSlideRenderFrame] = OrderedDict()
+        self._unused: set[tuple] = set()
+        self._region_bytes = 0
+        self._region_hits = 0
+        self._preloaded_bytes = 0
+        self._unused_preload_bytes = 0
+        self._preload_failures = 0
+        self._last_hits = 0
+        self._requested_region_hits = 0
+        self._warming = False
+        self._last_motion_at = 0.
+        self._front_anchor = (0., 0.)
+        self._workers = max(1, min(6, (os.cpu_count() or 2) - 1))
+        self._pool = ThreadPoolExecutor(self._workers, thread_name_prefix="fdm-tile")
+        self._reused_pixels = 0
         self._memory_cache: OrderedDict[tuple[int, int, int], QImage] = OrderedDict()
         self._memory_cache_bytes = 0
         self._last_lod: dict[tuple[str, int], int] = {}
         self._condition = Condition()
+        self._latest_warm: DigitalSlideRenderRequest | None = None
+        self._idle_preview: DigitalSlideRenderRequest | None = None
         self._latest_probe: DigitalSlideRenderRequest | None = None
         self._latest_coarse: DigitalSlideRenderRequest | None = None
         self._latest_display: DigitalSlideRenderRequest | None = None
@@ -583,8 +620,19 @@ class DigitalSlideRenderer:
         with self._condition:
             if self._closed:
                 return
+            if request.generation < self._latest_generation:
+                return
             self._advance_generation_locked(int(request.generation))
-            if request.purpose == "preview":
+            if request.purpose == "warm":
+                self._latest_warm = request
+                self._condition.notify()
+                return
+            if request.purpose == "preview" and request.browse:
+                # A spare same-plane jump preview must not interrupt visible
+                # work or neighbour preloading.
+                self._idle_preview = request
+            elif request.purpose == "preview":
+                self._idle_preview = None
                 self._latest_probe = request
             elif request.purpose in {"coarse", "focus_preview"}:
                 self._latest_coarse = request
@@ -611,6 +659,8 @@ class DigitalSlideRenderer:
             return
         self._latest_generation = generation
         for name in (
+            "_latest_warm",
+            "_idle_preview",
             "_latest_probe",
             "_latest_coarse",
             "_latest_display",
@@ -624,6 +674,8 @@ class DigitalSlideRenderer:
     def close(self, *, timeout: float = 2.0) -> None:
         with self._condition:
             self._closed = True
+            self._latest_warm = None
+            self._idle_preview = None
             self._latest_probe = None
             self._latest_coarse = None
             self._latest_display = None
@@ -665,7 +717,7 @@ class DigitalSlideRenderer:
                 self._latest_display is not None
             ) + int(
                 self._latest_native is not None
-            ) + int(self._latest_overview is not None)
+            ) + int(self._latest_overview is not None) + int(self._idle_preview is not None)
             return DigitalSlideRendererStats(
                 submitted=self._submitted,
                 completed=self._completed,
@@ -674,7 +726,15 @@ class DigitalSlideRenderer:
                 decoded_tiles=self._decoded_tiles,
                 memory_hits=self._memory_hits,
                 disk_hits=self._disk_hits,
-                memory_bytes=self._memory_cache_bytes,
+                memory_bytes=self._memory_cache_bytes + self._region_bytes,
+                memory_limit_bytes=self._budget.limit,
+                region_bytes=self._region_bytes,
+                region_hits=self._region_hits,
+                preloaded_bytes=self._preloaded_bytes,
+                unused_preload_bytes=self._unused_preload_bytes,
+                preload_failures=self._preload_failures,
+                decode_workers=self._workers,
+                reused_pixels=self._reused_pixels,
                 pending_requests=pending,
                 descriptor_queries=self._descriptor_queries,
                 scaled_decodes=self._scaled_decodes,
@@ -691,37 +751,22 @@ class DigitalSlideRenderer:
             )
 
     def _take_request(self) -> DigitalSlideRenderRequest | None:
-        with self._condition:
-            while (
-                not self._closed
-                and self._latest_probe is None
-                and self._latest_coarse is None
-                and self._latest_display is None
-                and self._latest_native is None
-                and self._latest_overview is None
-            ):
-                self._condition.wait()
-            if self._closed:
-                return None
-            request = (
-                self._latest_probe
-                or self._latest_coarse
-                or self._latest_display
-                or self._latest_native
-                or self._latest_overview
-            )
-            if request is self._latest_probe:
-                self._latest_probe = None
-            elif request is self._latest_coarse:
-                self._latest_coarse = None
-            elif request is self._latest_display:
-                self._latest_display = None
-            elif request is self._latest_native:
-                self._latest_native = None
-            else:
-                self._latest_overview = None
-            self._active_request = request
-            return request
+        order = ("_latest_probe", "_latest_coarse", "_latest_display", "_latest_native",
+                 "_latest_overview", "_latest_warm", "_idle_preview")
+        while True:
+            with self._condition:
+                if self._closed:
+                    return None
+                for name in order:
+                    request = getattr(self, name)
+                    if request is not None:
+                        setattr(self, name, None)
+                        self._active_request = request
+                        return request
+                if self._condition.wait(timeout=2.):
+                    continue
+            # Sampling and releasing large images must not block GUI submit().
+            self._resize_caches(active=False)
 
     def _finish_request(self, request: DigitalSlideRenderRequest) -> None:
         with self._condition:
@@ -747,6 +792,8 @@ class DigitalSlideRenderer:
             while True:
                 failed_request = self._take_request()
                 if failed_request is None:
+                    self._pool.shutdown(cancel_futures=True)
+                    self._budget.close()
                     return
                 self._finish_request(failed_request)
                 self._failure_callback(
@@ -755,6 +802,7 @@ class DigitalSlideRenderer:
                         purpose=failed_request.purpose,
                         focus_index=failed_request.focus_index,
                         message=message,
+                        generation=failed_request.generation,
                     )
                 )
         try:
@@ -762,6 +810,11 @@ class DigitalSlideRenderer:
                 request = self._take_request()
                 if request is None:
                     return
+                self._resize_caches(active=True)
+                if request.purpose == "warm":
+                    self._finish_request(request)
+                    self._warm_regions(store, request)
+                    continue
                 try:
                     frame = self._render(store, request)
                 except Exception as exc:  # noqa: BLE001 - publish worker failure
@@ -774,6 +827,7 @@ class DigitalSlideRenderer:
                                 purpose=request.purpose,
                                 focus_index=request.focus_index,
                                 message=f"{type(exc).__name__}: {exc}",
+                                generation=request.generation,
                             )
                         )
                     continue
@@ -796,6 +850,8 @@ class DigitalSlideRenderer:
                     else:
                         self._last_final_ms = float(frame.elapsed_ms)
                 self._finish_request(request)
+                if request.browse and request.purpose == "display":
+                    self._remember_region(frame, request.blend_width, preload=False)
                 self._result_callback(frame)
                 if (
                     request.purpose in {"coarse", "display"}
@@ -813,7 +869,9 @@ class DigitalSlideRenderer:
                             focus_index=request.focus_index,
                             maximum_edge=int(request.preview_max_edge),
                         )
-                if request.purpose in {"display", "native"}:
+                if request.browse and request.purpose == "display":
+                    self._warm_regions(store, replace(request, force_lod=frame.lod))
+                elif request.purpose in {"display", "native"}:
                     try:
                         if (
                             request.purpose == "native"
@@ -842,6 +900,9 @@ class DigitalSlideRenderer:
                 pass
             self._memory_cache.clear()
             self._memory_cache_bytes = 0
+            self._trim_regions(0)
+            self._pool.shutdown(cancel_futures=True)
+            self._budget.close()
 
     def _is_current(self, request: DigitalSlideRenderRequest) -> bool:
         with self._condition:
@@ -871,6 +932,9 @@ class DigitalSlideRenderer:
         with self._condition:
             if self._closed or request.generation < self._latest_generation:
                 return True
+            if request.purpose == "warm":
+                return any((self._latest_probe, self._latest_coarse, self._latest_display,
+                            self._latest_native, self._latest_warm))
             if request.purpose == "overview" and (
                 self._latest_probe is not None
                 or self._latest_coarse is not None
@@ -1066,6 +1130,21 @@ class DigitalSlideRenderer:
                 request.source_rect,
             )
         )
+        if request.browse and request.purpose == "display":
+            missing = self._copy_regions(painter, request, lod, output.rect())
+            if missing != QRegion(output.rect()):
+                painter.setClipRegion(missing)
+                needed = []
+                for descriptor in descriptors:
+                    target = QRectF((descriptor.x - x) * scale_x, (descriptor.y - y) * scale_y,
+                                    descriptor.width * scale_x, descriptor.height * scale_y)
+                    if missing.intersects(target.toAlignedRect()):
+                        needed.append(descriptor)
+                    else:
+                        part = _descriptor_source_intersection(descriptor, request.source_rect)
+                        if part is not None:
+                            coverage_rects.append(part)
+                descriptors = needed
         if request.purpose == "coarse":
             descriptors.sort(key=_progressive_descriptor_key)
             painter.setPen(Qt.PenStyle.NoPen)
@@ -1095,13 +1174,13 @@ class DigitalSlideRenderer:
                     painter.drawLine(target_int.topRight(), target_int.bottomLeft())
         last_progressive_publish = monotonic()
         try:
-            for descriptor_index, descriptor in enumerate(descriptors):
-                if self._should_cancel(request):
-                    return None
-                image = self._tile_image(store, descriptor, lod)
+            images = self._ordered_tiles(store, request, descriptors, lod)
+            for descriptor_index, (descriptor, image) in enumerate(images):
                 if self._should_cancel(request):
                     return None
                 if image.isNull():
+                    if request.browse:
+                        raise ValueError(f"Cannot decode slide tile {descriptor.tile_id}")
                     continue
                 target = QRectF(
                     (descriptor.x - x) * scale_x,
@@ -1129,25 +1208,28 @@ class DigitalSlideRenderer:
                     else:
                         edge_x = max(1, int(round(request.blend_width * scale_x)))
                         edge_y = max(1, int(round(request.blend_width * scale_y)))
+                        # Local strips must blend at acquisition tile edges,
+                        # never at an arbitrary edge of a clipped strip.
+                        bounds = target.toAlignedRect() if request.browse else target_int
                         edge = QRegion(
-                            QRect(target_int.left(), target_int.top(), edge_x, target_int.height())
+                            QRect(bounds.left(), bounds.top(), edge_x, bounds.height())
                         )
                         edge = edge.united(
                             QRegion(
                                 QRect(
-                                    target_int.right() - edge_x + 1,
-                                    target_int.top(),
+                                    bounds.right() - edge_x + 1,
+                                    bounds.top(),
                                     edge_x,
-                                    target_int.height(),
+                                    bounds.height(),
                                 )
                             )
                         )
                         edge = edge.united(
                             QRegion(
                                 QRect(
-                                    target_int.left(),
-                                    target_int.top(),
-                                    target_int.width(),
+                                    bounds.left(),
+                                    bounds.top(),
+                                    bounds.width(),
                                     edge_y,
                                 )
                             )
@@ -1155,9 +1237,9 @@ class DigitalSlideRenderer:
                         edge = edge.united(
                             QRegion(
                                 QRect(
-                                    target_int.left(),
-                                    target_int.bottom() - edge_y + 1,
-                                    target_int.width(),
+                                    bounds.left(),
+                                    bounds.bottom() - edge_y + 1,
+                                    bounds.width(),
                                     edge_y,
                                 )
                             )
@@ -1166,12 +1248,12 @@ class DigitalSlideRenderer:
                         opaque = QRegion(target_int).subtracted(blend)
                         if not opaque.isEmpty():
                             painter.save()
-                            painter.setClipRegion(opaque)
+                            painter.setClipRegion(opaque, Qt.ClipOperation.IntersectClip)
                             painter.drawImage(target, image)
                             painter.restore()
                         if not blend.isEmpty():
                             painter.save()
-                            painter.setClipRegion(blend)
+                            painter.setClipRegion(blend, Qt.ClipOperation.IntersectClip)
                             painter.setOpacity(0.5)
                             painter.drawImage(target, image)
                             painter.restore()
@@ -1212,6 +1294,8 @@ class DigitalSlideRenderer:
                         True,
                     )
                     last_progressive_publish = now
+            if self._should_cancel(request):
+                return None
         finally:
             painter.end()
         return DigitalSlideRenderFrame(
@@ -1258,7 +1342,7 @@ class DigitalSlideRenderer:
             transition = float(1 << candidate)
             if ratio < transition * 1.15:
                 candidate = previous
-        elif previous is not None and candidate == previous - 1:
+        elif not request.browse and previous is not None and candidate == previous - 1:
             transition = float(1 << previous)
             if ratio > transition / 1.15:
                 candidate = previous
@@ -1266,85 +1350,124 @@ class DigitalSlideRenderer:
         self._last_lod[key] = candidate
         return candidate
 
-    def _tile_image(
-        self,
-        store: DigitalSlideStore,
-        descriptor: DigitalSlideTileDescriptor,
-        lod: int,
-    ) -> QImage:
-        key = (int(descriptor.z_index), int(descriptor.tile_id), int(lod))
-        cached = self._memory_cache.get(key)
-        if cached is not None:
-            self._memory_cache.move_to_end(key)
+    @staticmethod
+    def _tile_size(descriptor: DigitalSlideTileDescriptor, lod: int) -> tuple[int, int]:
+        return (max(1, math.ceil(descriptor.width / (1 << lod))),
+                max(1, math.ceil(descriptor.height / (1 << lod))))
+
+    def _use_disk_tile(self, lod: int) -> bool:
+        if lod <= 0 or not self._derived_cache.byte_limit:
+            return False
+        # Local half-size JPEG decoding runs in parallel and is much cheaper
+        # than serially inflating the corresponding large PNG derivatives.
+        browse = self._warming or (self._active_request and self._active_request.browse)
+        return not (self._local_jpeg and lod == 1 and browse)
+
+    def _cached_tile(self, descriptor: DigitalSlideTileDescriptor, lod: int) -> QImage | None:
+        key = (descriptor.z_index, descriptor.tile_id, lod)
+        # Prefer memory to decompressing the derived PNG on disk.
+        for level in range(lod, -1, -1):
+            source = (descriptor.z_index, descriptor.tile_id, level)
+            image = self._memory_cache.get(source)
+            if image is None:
+                continue
+            self._memory_cache.move_to_end(source)
             self._memory_hits += 1
-            return cached
-        if lod > 0:
+            if level != lod:
+                image = image.scaled(*self._tile_size(descriptor, lod),
+                                     Qt.AspectRatioMode.IgnoreAspectRatio,
+                                     Qt.TransformationMode.SmoothTransformation)
+                self._remember_tile(key, image)
+            return image
+        if self._use_disk_tile(lod):
             cached = self._derived_cache.load(
-                self._fingerprint,
-                focus_index=descriptor.z_index,
-                tile_id=descriptor.tile_id,
-                lod=lod,
+                self._fingerprint, focus_index=descriptor.z_index,
+                tile_id=descriptor.tile_id, lod=lod,
             )
             if not cached.isNull():
                 self._disk_hits += 1
                 self._remember_tile(key, cached)
                 return cached
-        source_image: QImage | None = None
-        if lod > 0:
-            # Reuse the closest sharper in-memory level when zooming farther
-            # out.  This avoids decoding the same SQLite BLOB once per LOD.
-            for source_lod in range(lod - 1, -1, -1):
-                source_key = (
-                    int(descriptor.z_index),
-                    int(descriptor.tile_id),
-                    int(source_lod),
-                )
-                source_image = self._memory_cache.get(source_key)
-                if source_image is not None:
-                    self._memory_cache.move_to_end(source_key)
-                    self._memory_hits += 1
-                    break
-        image: QImage | None = None
-        if source_image is None and lod > 0:
-            divisor = 1 << lod
-            image = store.read_tile_image_scaled(
-                descriptor.tile_id,
-                width=max(1, int(math.ceil(descriptor.width / divisor))),
-                height=max(1, int(math.ceil(descriptor.height / divisor))),
-            )
-            if image.isNull():
-                return image
-            self._decoded_tiles += 1
-            self._scaled_decodes += 1
-        if source_image is None and image is None:
-            source_image = store.read_tile_image(descriptor.tile_id)
-            if source_image.isNull():
-                return source_image
-            self._decoded_tiles += 1
-            self._remember_tile(
-                (int(descriptor.z_index), int(descriptor.tile_id), 0),
-                source_image,
-            )
-        if image is None:
-            assert source_image is not None
-            image = source_image
-            if lod > 0:
-                divisor = 1 << lod
-                image = source_image.scaled(
-                    max(1, int(math.ceil(descriptor.width / divisor))),
-                    max(1, int(math.ceil(descriptor.height / divisor))),
-                    Qt.AspectRatioMode.IgnoreAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-        self._remember_tile(key, image)
-        if lod > 0 and self._derived_cache.byte_limit > 0:
-            self._cache_writer.submit_tile(
-                image,
-                focus_index=descriptor.z_index,
-                tile_id=descriptor.tile_id,
-                lod=lod,
-            )
+        return None
+
+    def _ordered_tiles(
+        self, store: DigitalSlideStore, request: DigitalSlideRenderRequest,
+        descriptors: list[DigitalSlideTileDescriptor], lod: int,
+    ) -> Iterator[tuple[DigitalSlideTileDescriptor, QImage]]:
+        """Bound the decode window and preserve SQLite order for blending."""
+        workers = self._workers if request.browse and not self._budget.pressure else 1
+        if descriptors:
+            largest = max(math.prod(self._tile_size(d, lod)) for d in descriptors)
+            workers = min(workers, max(1, self._budget.limit // max(1, largest * 32)))
+        if workers == 1 or len(descriptors) < 2:
+            for descriptor in descriptors:
+                if self._should_cancel(request):
+                    return
+                yield descriptor, self._tile_image(store, descriptor, lod)
+            return
+
+        pending: OrderedDict[DigitalSlideTileDescriptor, Future[QImage] | QImage] = OrderedDict()
+        remaining = iter(descriptors)
+        try:
+            while True:
+                while len(pending) < workers:
+                    if self._should_cancel(request):
+                        return
+                    descriptor = next(remaining, None)
+                    if descriptor is None:
+                        break
+                    cached = self._cached_tile(descriptor, lod)
+                    if cached is not None:
+                        pending[descriptor] = cached
+                    else:
+                        packet = store.read_tile_payload(descriptor.tile_id)
+                        if packet is None:
+                            raise ValueError(f"Missing slide tile {descriptor.tile_id}")
+                        pending[descriptor] = self._pool.submit(
+                            decode_display_tile, *packet,
+                            size=self._tile_size(descriptor, lod) if lod else None,
+                        )
+                if not pending:
+                    return
+                descriptor, value = pending.popitem(last=False)
+                if isinstance(value, Future):
+                    value = value.result()
+                    self._accept_decode(descriptor, lod, value)
+                yield descriptor, value
+        finally:
+            # Running decodes are still reusable after camera motion. Wait
+            # at most one small batch, never drain a queue of obsolete views.
+            for descriptor, future in pending.items():
+                if isinstance(future, Future) and not future.cancel() and future.exception() is None:
+                    self._accept_decode(descriptor, lod, future.result(), persist=False)
+
+    def _tile_image(
+        self, store: DigitalSlideStore, descriptor: DigitalSlideTileDescriptor, lod: int,
+    ) -> QImage:
+        image = self._cached_tile(descriptor, lod)
+        if image is not None:
+            return image
+        if lod:
+            width, height = self._tile_size(descriptor, lod)
+            image = store.read_tile_image_scaled(descriptor.tile_id, width=width, height=height)
+        else:
+            image = store.read_tile_image(descriptor.tile_id)
+        self._accept_decode(descriptor, lod, image)
         return image
+
+    def _accept_decode(
+        self, descriptor: DigitalSlideTileDescriptor, lod: int, image: QImage,
+        *, persist: bool = True,
+    ) -> None:
+        if image.isNull():
+            return
+        self._decoded_tiles += 1
+        self._scaled_decodes += int(lod > 0)
+        self._remember_tile((descriptor.z_index, descriptor.tile_id, lod), image)
+        if persist and not self._warming and self._use_disk_tile(lod):
+            self._cache_writer.submit_tile(
+                image, focus_index=descriptor.z_index, tile_id=descriptor.tile_id, lod=lod,
+            )
 
     def _remember_tile(self, key: tuple[int, int, int], image: QImage) -> None:
         if image.isNull():
@@ -1354,12 +1477,262 @@ class DigitalSlideRenderer:
             self._memory_cache_bytes -= max(0, int(previous.sizeInBytes()))
         self._memory_cache[key] = image
         self._memory_cache_bytes += max(0, int(image.sizeInBytes()))
+        self._trim_tiles()
+
+    def _trim_tiles(self) -> None:
         while self._memory_cache and self._memory_cache_bytes > self._memory_cache_limit:
             _removed_key, removed = self._memory_cache.popitem(last=False)
             self._memory_cache_bytes = max(
                 0,
                 self._memory_cache_bytes - max(0, int(removed.sizeInBytes())),
             )
+
+    def _resize_caches(self, *, active: bool) -> None:
+        # Size up only after successful GUI reuse. A prefetch task hitting
+        # its own raw tiles is not evidence that a larger cache is useful.
+        hits = self._requested_region_hits + self._display_frame_hits
+        limit = self._budget.refresh(
+            self._memory_cache_bytes + self._region_bytes,
+            active=active, reuse=hits > self._last_hits,
+        )
+        self._last_hits = hits
+        if self._budget.pressure:
+            # Speculative neighbourhoods go first. Visible GUI images are
+            # independently referenced until replaced by a correct frame.
+            self._trim_regions(0)
+        else:
+            self._trim_regions(limit // 3)
+        self._memory_cache_limit = limit - self._region_bytes
+        self._trim_tiles()
+
+    def _trim_regions(self, limit: int) -> None:
+        # Drop the final QImage references after the GUI can read the index.
+        retired = []
+        with self._region_lock:
+            while self._regions and (self._region_bytes > limit or len(self._regions) > 384):
+                key, frame = self._regions.popitem(last=False)
+                self._region_bytes -= frame.image.sizeInBytes()
+                self._unused.discard(key)
+                retired.append(frame)
+
+    @staticmethod
+    def _region_key(frame: DigitalSlideRenderRequest | DigitalSlideRenderFrame, blend: int) -> tuple:
+        return (frame.focus_index, frame.source_rect, frame.output_size_px,
+                frame.device_pixel_ratio, blend)
+
+    def _remember_region(
+        self, frame: DigitalSlideRenderFrame, blend: int, *, preload: bool,
+    ) -> None:
+        size = frame.image.sizeInBytes()
+        limit = self._budget.limit // 3
+        if not size or size > limit or not frame.complete or frame.quality != "final":
+            return
+        key = self._region_key(frame, blend)
+        with self._region_lock:
+            if key in self._regions:
+                self._regions.move_to_end(key)
+                return
+        self._trim_regions(limit - size)
+        self._memory_cache_limit = self._budget.limit - self._region_bytes - size
+        self._trim_tiles()
+        with self._region_lock:
+            self._regions[key] = frame
+            self._region_bytes += size
+            if preload:
+                self._unused.add(key)
+                self._preloaded_bytes += size
+                self._unused_preload_bytes += size
+
+    def browse_regions(
+        self, request: DigitalSlideRenderRequest, *, for_copy: bool = False,
+    ) -> tuple[DigitalSlideRenderFrame, ...]:
+        """Read immutable images only. No SQLite, resizing or decoding on the GUI thread."""
+        key = self._region_key(request, request.blend_width)
+        x, y, w, h = request.source_rect
+        ow, oh = request.output_size_px
+        max_lod = _lod_for_scale(w, h, ow, oh)
+        with self._region_lock:
+            exact = self._regions.get(key)
+            if exact is not None and exact.lod <= max_lod:
+                keys = [key]
+            else:
+                # Prefer the most recent images and don't draw the same pixels
+                # dozens of times during a long series of tiny translations.
+                remaining = QRegion(QRect(0, 0, ow, oh))
+                keys = []
+                for k, frame in reversed(self._regions.items()):
+                    if k[0] != key[0] or k[3:] != key[3:] or frame.lod > max_lod:
+                        continue
+                    left, top, width, height = frame.source_rect
+                    fw, fh = frame.output_size_px
+                    if (not _rects_intersect(frame.source_rect, request.source_rect)
+                            or not math.isclose(width / fw, w / ow, rel_tol=1.e-6)
+                            or not math.isclose(height / fh, h / oh, rel_tol=1.e-6)):
+                        continue
+                    rect = QRect(round((left-x)*ow/w), round((top-y)*oh/h), fw, fh)
+                    if remaining.intersects(rect):
+                        keys.append(k)
+                        remaining = remaining.subtracted(QRegion(rect))
+                        if remaining.isEmpty() or len(keys) >= 12:
+                            break
+                keys.reverse()
+            frames = []
+            for k in keys:
+                frame = self._regions[k]
+                self._regions.move_to_end(k)
+                if k in self._unused:
+                    self._unused.remove(k)
+                    self._unused_preload_bytes -= frame.image.sizeInBytes()
+                frames.append(frame)
+            self._region_hits += len(frames)
+            if not for_copy:
+                self._requested_region_hits += len(frames)
+            return tuple(frames)
+
+    def _copy_regions(
+        self, painter: QPainter, request: DigitalSlideRenderRequest, lod: int, output: QRect,
+    ) -> QRegion:
+        """Copy only grid-aligned pixels. Fractional pans recompose from tiles."""
+        missing = QRegion(output)
+        x, y, width, height = request.source_rect
+        sx, sy = output.width() / width, output.height() / height
+        for frame in reversed(self.browse_regions(request, for_copy=True)):
+            left, top, w, h = frame.source_rect
+            dx, dy = (left - x) * sx, (top - y) * sy
+            if frame.lod != lod or any(abs(v - round(v)) > 1.e-6 for v in (dx, dy)):
+                continue
+            if abs(w*sx - frame.image.width()) > 1.e-6 or abs(h*sy - frame.image.height()) > 1.e-6:
+                continue
+            target = frame.image.rect().translated(round(dx), round(dy))
+            if missing.intersects(target):
+                painter.drawImage(target.topLeft(), frame.image)
+                missing = missing.subtracted(QRegion(target))
+                if missing.isEmpty():
+                    break
+        self._reused_pixels += output.width() * output.height() - sum(
+            rect.width() * rect.height() for rect in missing
+        )
+        return missing
+
+    def _warm_targets(
+        self, request: DigitalSlideRenderRequest,
+    ) -> Iterator[DigitalSlideRenderRequest]:
+        manifest = self.manifest
+        direction = -1 if request.focus_direction < 0 else 1
+        step = max(1, request.focus_step)
+        count = len(manifest.focus_levels)
+        offsets = (direction * step, -direction * step)
+        focus = [replace(request, focus_index=request.focus_index + delta)
+                 for delta in offsets if 0 <= request.focus_index + delta < count]
+        sides = [replace(request, source_rect=rect, output_size_px=size)
+                 for rect, size in adjacent_regions(
+                     request.source_rect, request.output_size_px,
+                     (manifest.viewport_width, manifest.viewport_height),
+                     (manifest.width, manifest.height), request.velocity_px_per_second)]
+        if request.focus_direction:
+            yield from focus
+        yield from sides[:4]
+        if not request.focus_direction:
+            yield from focus
+        yield from sides[4:]
+        # Deeper look-ahead only while actually moving through Z.
+        if request.focus_direction:
+            for depth in range(2, 5):
+                z = request.focus_index + direction * step * depth
+                if 0 <= z < count:
+                    yield replace(request, focus_index=z)
+
+    def _advance_front(
+        self, store: DigitalSlideStore, request: DigitalSlideRenderRequest,
+    ) -> None:
+        """Replenish one leading edge at a time during sustained movement."""
+        x, y, w, h = request.source_rect
+        ow, oh = request.output_size_px
+        sx, sy = w / ow, h / oh
+        ax, ay = self._front_anchor
+        dx = (x - ax) / self.manifest.viewport_width
+        dy = (y - ay) / self.manifest.viewport_height
+        if max(abs(dx), abs(dy)) < .4:
+            return
+        # Advance the axis that has consumed the most of its existing guard.
+        # Include the diagonal corner in the direction of travel.
+        vx, vy = request.velocity_px_per_second
+        mx = math.ceil(self.manifest.viewport_width / sx)
+        my = math.ceil(self.manifest.viewport_height / sy)
+        if abs(dx) >= abs(dy):
+            lead = min(my, max(-my, round(vy * .18 / sy)))
+            left, top = (ow if dx > 0 else -mx), min(0, lead)
+            width, height = mx, oh + abs(lead)
+            next_anchor = (x, ay)
+        else:
+            lead = min(mx, max(-mx, round(vx * .18 / sx)))
+            left, top = min(0, lead), (oh if dy > 0 else -my)
+            width, height = ow + abs(lead), my
+            next_anchor = (ax, y)
+        right = min(left + width, math.ceil((self.manifest.width - x) / sx))
+        bottom = min(top + height, math.ceil((self.manifest.height - y) / sy))
+        left = max(left, math.floor(-x / sx))
+        top = max(top, math.floor(-y / sy))
+        width, height = right - left, bottom - top
+        if width <= 0 or height <= 0 or width * height * 4 > self._budget.limit // 8:
+            return
+        target = replace(request, source_rect=(x+left*sx, y+top*sy, width*sx, height*sy),
+                         output_size_px=(width, height))
+        frame = self._render(store, target)
+        if frame is not None and not self._should_cancel(target):
+            self._remember_region(frame, target.blend_width, preload=True)
+            self._front_anchor = next_anchor
+
+    def _warm_regions(
+        self, store: DigitalSlideStore, request: DigitalSlideRenderRequest,
+    ) -> None:
+        self._warming = True
+        try:
+            request = replace(request, purpose="warm", preview_max_edge=0)
+            moving = any(request.velocity_px_per_second) and not request.focus_direction
+            now = monotonic()
+            if (moving and now - self._last_motion_at < .08
+                    and not self._budget.pressure and not self._should_cancel(request)):
+                self._advance_front(store, request)
+            else:
+                self._front_anchor = request.source_rect[:2]
+            self._last_motion_at = now
+            # Do not fill a new neighbourhood for every 16 ms drag/wheel tick.
+            # The condition wakes immediately on input, including cache hits.
+            with self._condition:
+                if self._condition.wait_for(
+                    lambda: self._should_cancel(request), timeout=.032 if moving else .012
+                ):
+                    return
+            # Limit work per generation even if neighbouring layers are
+            # already cached. Never publish background output as a visible frame.
+            allowance = self._budget.limit // 3 - 4 * math.prod(request.output_size_px)
+            for index, target in enumerate(self._warm_targets(request)):
+                if index == 1 and moving:
+                    with self._condition:
+                        if self._condition.wait_for(lambda: self._should_cancel(request), timeout=.035):
+                            break
+                if self._should_cancel(target) or self._budget.pressure:
+                    break
+                size = 4 * math.prod(target.output_size_px)
+                if size > allowance:
+                    continue
+                allowance -= size
+                key = self._region_key(target, target.blend_width)
+                with self._region_lock:
+                    if key in self._regions:
+                        self._regions.move_to_end(key)
+                        continue
+                frame = self._render(store, target)
+                if frame is None or self._should_cancel(target):
+                    break
+                self._remember_region(frame, target.blend_width, preload=True)
+                self._resize_caches(active=False)
+        except Exception:
+            # A failed speculative read must not abort foreground rendering.
+            self._preload_failures += 1
+        finally:
+            self._warming = False
 
     def _prefetch(
         self,
@@ -1417,6 +1790,7 @@ class DigitalSlideRenderer:
                     or self._latest_display is not None
                     or self._latest_native is not None
                     or self._closed
+                    or request.generation < self._latest_generation
                 )
             if interrupted:
                 return
@@ -1479,6 +1853,7 @@ class DigitalSlideRenderer:
                             or self._latest_display is not None
                             or self._latest_native is not None
                             or self._closed
+                            or request.generation < self._latest_generation
                         )
                     if interrupted:
                         return
