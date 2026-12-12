@@ -1,4 +1,4 @@
-"""Pixel and lifecycle regressions for multi-field slide browsing."""
+"""Pixel and lifecycle regressions for native and multi-field slide browsing."""
 from dataclasses import replace
 from queue import Queue
 from threading import Event, get_ident
@@ -7,8 +7,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from PySide6.QtCore import QRect, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QRegion
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt
+from PySide6.QtGui import QColor, QImage, QPainter, QRegion, QWheelEvent
 from PySide6.QtWidgets import QApplication
 
 from fdm.geometry import Point
@@ -189,6 +189,26 @@ def test_motion_refreshes_leading_edge_and_respects_slide_bounds(slide):
         renderer.close()
 
 
+def test_native_front_guards_both_turns_and_follows_the_stationary_axis(slide):
+    renderer = renderer_for(slide, Queue())
+    try:
+        renderer._front_anchor = (70., 100.)
+        right = request(purpose="warm", browse=False, source_rect=(120., 120., 100., 80.),
+                        output_size_px=(100, 80), velocity_px_per_second=(300., 0.))
+        renderer._advance_front(slide, right)
+        front = next(reversed(renderer._regions.values()))
+        assert front.source_rect == (220., 72., 100., 176.)
+        assert renderer._front_anchor == (120., 120.)
+        renderer._advance_front(slide, replace(
+            right, source_rect=(120., 88., 100., 80.), velocity_px_per_second=(0., -300.),
+        ))
+        front = next(reversed(renderer._regions.values()))
+        assert front.source_rect == (60., 8., 220., 80.)
+        assert renderer._front_anchor == (120., 88.)
+    finally:
+        renderer.close()
+
+
 def test_local_jpeg_half_lod_skips_derived_png_without_affecting_other_levels(slide):
     manifest = slide.read_manifest()
     manifest.metadata["tile_codec"] = "jpeg"
@@ -267,12 +287,290 @@ def test_tiny_explicit_budget_and_corrupt_tile_never_publish_a_false_final(slide
         renderer.close()
 
 
-def paint(canvas):
-    image = solid(canvas.width(), canvas.height(), "black")
+def paint(canvas, dpr=1):
+    image = solid(canvas.width()*dpr, canvas.height()*dpr, "black")
+    image.setDevicePixelRatio(dpr)
     painter = QPainter(image)
     canvas._draw_base_image(painter)
     painter.end()
     return image
+
+
+def test_native_preloads_use_a_separate_grid_and_exact_adjacent_planes(slide):
+    results = Queue()
+    renderer = renderer_for(slide, results)
+    first = request(purpose="native", browse=False, force_lod=0, focus_step=2,
+                    source_rect=(150., 120., 100., 80.), output_size_px=(100, 80))
+    try:
+        renderer.submit(first)
+        assert results.get(timeout=4).pixel_exact
+        wait_until(lambda: len(renderer._regions) == 11)
+        assert results.empty()
+        for change in (dict(browse=True, purpose="display"), dict(focus_index=1),
+                       dict(blend_width=0), dict(device_pixel_ratio=2.)):
+            assert not renderer.browse_regions(replace(first, **change))
+        for x, y in ((50, 120), (250, 120), (150, 40), (150, 200), (250, 200)):
+            view = replace(first, source_rect=(x, y, 100, 80))
+            regions = renderer.browse_regions(view)
+            assert DigitalSlideCanvas._regions_cover_display(view, regions)
+            assert all(r.complete and r.lod == 0 and not r.pixel_exact for r in regions)
+
+        for z in (0, 4):
+            cached, = renderer.browse_regions(replace(first, focus_index=z))
+            renderer.submit(replace(first, purpose="focus_preview", focus_index=z,
+                                    request_id=2+z, quality="coarse", output_size_px=(50, 40)))
+            preview = results.get(timeout=4)
+            assert preview.purpose == "focus_preview" and preview.focus_index == z
+            assert not preview.pixel_exact and preview.lod == 0
+            assert preview.image == cached.image and preview.decoded_tiles == 0
+
+        moved_request = replace(first, request_id=9, generation=2,
+                                source_rect=(159., 113., 100., 80.))
+        renderer.submit(moved_request)
+        moved = results.get(timeout=4)
+        assert moved.pixel_exact and moved.decoded_tiles == 0
+        # Compare against the same camera without prefetch or parallel decode.
+        cold = renderer_for(slide, results, cap=1024)
+        try:
+            cold.submit(moved_request)
+            reference = results.get(timeout=4)
+            assert reference.decoded_tiles > 0 and moved.image == reference.image
+        finally:
+            cold.close()
+        assert renderer.stats().preload_failures == 0
+    finally:
+        renderer.close()
+
+
+def test_wheel_preload_priorities_follow_step_direction_bounds_and_budget(slide):
+    renderer = renderer_for(slide, Queue())
+    first = request(purpose="warm", browse=False, force_lod=0, focus_step=3,
+                    source_rect=(150., 120., 100., 80.), output_size_px=(100, 80))
+    try:
+        def order(**changes):
+            return [t.focus_index for t in renderer._native_focus_targets(replace(first, **changes))]
+
+        assert order() == [4, 0]  # both endpoints require a shorter last step
+        renderer.manifest = replace(renderer.manifest, focus_levels=list(range(41)))
+        assert order(focus_index=20, focus_direction=1)[:6] == [23, 17, 26, 29, 32, 14]
+        reverse = order(focus_index=20, focus_direction=-1)
+        assert reverse[:6] == [17, 23, 14, 11, 8, 26]
+        assert 0 in reverse and 40 in reverse and len(reverse) == len(set(reverse))
+        renderer._budget.limit = 1024**2
+        assert order(focus_index=20, focus_direction=1) == [23, 17]
+        renderer._budget.limit = 1024
+        assert not order(focus_index=20)
+    finally:
+        renderer.close()
+
+
+def test_foreground_adopts_matching_inflight_field_without_a_second_decode(slide, monkeypatch):
+    results = Queue()
+    renderer = renderer_for(slide, results)
+    entered, resume = Event(), Event()
+    render = renderer._render
+    first = request(purpose="native", browse=False, force_lod=0, focus_direction=1,
+                    source_rect=(150., 120., 100., 80.), output_size_px=(100, 80))
+
+    def delay(store, req):
+        if renderer._warming and req.purpose == "native" and req.focus_index == 3:
+            entered.set()
+            assert resume.wait(4)
+        return render(store, req)
+
+    monkeypatch.setattr(renderer, "_render", delay)
+    try:
+        renderer.submit(first)
+        assert results.get(timeout=4).focus_index == 2
+        assert entered.wait(4)
+        target = replace(first, request_id=2, generation=2, focus_index=3)
+        renderer.submit(target)
+        resume.set()
+        frame = results.get(timeout=4)
+        assert (frame.request_id, frame.generation, frame.focus_index) == (2, 2, 3)
+        assert frame.pixel_exact and frame.cache_hits == 1 and frame.decoded_tiles == 0
+        assert frame.image.cacheKey() == renderer.cached_native_frame(target).image.cacheKey()
+        assert results.empty()
+    finally:
+        resume.set()
+        renderer.close()
+
+
+@pytest.fixture
+def native_canvas(app, slide):
+    c = DigitalSlideCanvas()
+    c.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    c.resize(440, 360)
+    c.set_settings(AppSettings(digital_slide_render_cache_gib=0))
+    doc = ImageDocument(id="native", path=str(slide.path), image_size=(400, 320),
+                        document_kind="digital_slide")
+
+    def ready():
+        app.processEvents()
+        return c.pixel_work_enabled() and c._render_frame is not None
+
+    try:
+        c.set_slide_document(doc, slide)
+        c.show()
+        c.fit_native_viewport()
+        c.center_on_image_point(Point(200., 160.))
+        wait_until(ready)
+        yield c, ready
+    finally:
+        c.clear_document()
+        c.close()
+
+
+def wheel(c, direction):
+    event = QWheelEvent(QPointF(210, 175), QPointF(210, 175), QPoint(), QPoint(0, 120*direction),
+                        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                        Qt.ScrollPhase.ScrollUpdate, False)
+    c.wheelEvent(event)
+    assert event.isAccepted()
+
+
+@pytest.mark.parametrize("step", [1, 2])
+def test_wheel_mounts_only_complete_native_preloads_synchronously(native_canvas, slide, step):
+    c, _ = native_canvas
+    c.set_settings(AppSettings(digital_slide_render_cache_gib=0, digital_slide_focus_wheel_step=step))
+    renderer = c._renderer
+    req = c._native_render_request()
+    assert req.focus_index == 2 and req.focus_step == step
+    wait_until(lambda: all(renderer.cached_native_frame(replace(req, focus_index=z)) is not None
+                           for z in range(5)))
+    assert not renderer.cached_native_frame(replace(req, blend_width=3))
+    assert not renderer.cached_native_frame(replace(req, source_rect=(151., 120., 100., 80.)))
+    assert not renderer.cached_native_frame(replace(req, purpose="display", browse=True))
+    assert not renderer.cached_native_frame(replace(req, force_lod=1))
+    signals = []
+    c.focusChanged.connect(lambda z: signals.append((z, c.pixel_work_enabled(), c._native_frame_key)))
+    c._clear_display_frame_cache()
+    with patch.object(renderer, "submit", wraps=renderer.submit) as submit:
+        z = 2
+        for direction in [1, 1, -1, -1, -1, -1, 1, 1] if step == 1 else [1, -1, -1, 1]:
+            z += direction*step
+            wheel(c, direction)
+            # No event pumping. The next paint and pixel work already have the
+            # correct plane, with no resized preview or settle timer.
+            assert signals[-1] == (z, True, (150, 120, z))
+            assert c._render_frame.focus_index == z and c.presentation_state().pixel_exact
+            assert c._render_frame.generation == c._view_generation
+            assert not c._final_render_timer.isActive() and c._coarse_render_frame is None
+            assert c._image == slide.render_viewport(x=150, y=120, width=100, height=80, z_index=z)
+        assert not any(call.args[0].purpose in {"focus_preview", "native"}
+                       for call in submit.call_args_list)
+
+
+@pytest.mark.parametrize("keep_scrolling", [False, True])
+def test_cold_wheel_prioritizes_the_last_requested_layer(native_canvas, app, keep_scrolling):
+    c, ready = native_canvas
+    c.set_focus_index(0)
+    wait_until(ready)
+    old = c._render_frame
+    c._clear_display_frame_cache()
+    submitted = []
+    signals = []
+    c.focusChanged.connect(lambda z: signals.append((z, c.pixel_work_enabled())))
+    with (patch.object(c._renderer, "cached_native_frame", return_value=None),
+          patch.object(c._renderer, "submit", side_effect=submitted.append),
+          patch("fdm.ui.digital_slide_canvas.perf_counter", return_value=1.) as clock):
+        wheel(c, 1)
+        first = submitted[-1]
+        assert first.purpose == "native" and first.focus_index == 1
+        clock.return_value += .008
+        wheel(c, 1)
+        assert c._final_render_timer.isActive() and submitted[-1].purpose == "warm"
+        assert signals == [(1, False), (2, False)]
+        if keep_scrolling:
+            clock.return_value += .008
+            wheel(c, 1)
+        target = 3 if keep_scrolling else 2
+        assert c.focus_index() == target
+
+        def requested():
+            app.processEvents()
+            return submitted[-1].purpose == "native"
+
+        wait_until(requested)
+        latest = submitted[-1]
+        assert latest.focus_index == target and latest.generation == c._view_generation
+        assert [r.focus_index for r in submitted if r.purpose == "native"] == [1, target]
+        stale = replace(old, request_id=first.request_id, generation=first.generation, focus_index=1)
+        c._on_render_frame_ready(stale)
+        assert c._render_frame is None and not c.pixel_work_enabled()
+        assert c._focus_transition_frame is old
+        c._on_render_frame_ready(replace(old, request_id=latest.request_id,
+                                         generation=latest.generation, focus_index=target))
+        assert c.pixel_work_enabled() and c._native_frame_key == c._native_request_key()
+        assert not c._final_render_timer.isActive()
+        c._on_render_frame_ready(stale)
+        assert c._render_frame.focus_index == target
+
+
+@pytest.mark.parametrize("dpr", [1, 2])
+def test_native_fractional_pan_paints_all_eight_edges_before_exact_frame(native_canvas, dpr):
+    c, ready = native_canvas
+    center = Point(200., 160.)
+    full = request(purpose="native", browse=False, focus_index=c.focus_index(),
+                   blend_width=0, source_rect=(140., 110., 120., 100.), output_size_px=(120, 100))
+    wait_until(lambda: c._regions_cover_display(full, c._renderer.browse_regions(full)))
+    for x, y in [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, 1), (-1, -1), (1, -1)]:
+        old_key = c._image.cacheKey()
+        c.move_viewport_by(x*8.375, y*7.375, throttled=True)
+        # Paint synchronously, before a worker callback can mount the field.
+        assert c._spatial_coverage_complete and c._spatial_frames
+        assert c._image.cacheKey() == old_key and not c.pixel_work_enabled()
+        first = paint(c, dpr)
+        wait_until(ready)
+        final = paint(c, dpr)
+        assert c._render_frame.pixel_exact and c._native_frame_key == c._native_request_key()
+        assert c.browse_view().center_px == Point(200.+x*8.375, 160.+y*7.375)
+        for px in (20*dpr, 223*dpr, 420*dpr-1):
+            for py in (20*dpr, 177*dpr, 340*dpr-1):
+                assert first.pixelColor(px, py) not in (QColor("#E6E6E6"), QColor("black"))
+                assert final.pixelColor(px, py) not in (QColor("#E6E6E6"), QColor("black"))
+        # Well inside the newly exposed strip, the first paint is already
+        # sampled from the correct full-resolution tiles.
+        px, py = (220 + 185*x)*dpr, (180 + 145*y)*dpr
+        assert first.pixelColor(px, py) == final.pixelColor(px, py)
+        c.center_on_image_point(center)
+        wait_until(ready)
+
+
+def test_cold_native_pan_uses_same_focus_preview_only_under_new_edge(native_canvas):
+    c, ready = native_canvas
+    original = paint(c)
+    c._presentation_preview_frame = replace(
+        c._render_frame, purpose="preview", quality="coarse", pixel_exact=False,
+        source_rect=(0., 0., 400., 320.), image=solid(50, 40, "magenta"),
+    )
+    with patch.object(c._renderer, "browse_regions", return_value=()):
+        c.move_viewport_by(10.375, 0., throttled=True)
+        first = paint(c)
+        assert not c.pixel_work_enabled()
+        assert first.pixelColor(410, 182) == QColor("magenta")
+        assert first.pixelColor(220, 182) == original.pixelColor(262, 182)
+        wait_until(ready)
+        final = paint(c)
+        assert final.pixelColor(419, 182) not in (QColor("black"), QColor("magenta"))
+        assert c._render_frame.pixel_exact
+
+
+def test_no_neighbour_or_matching_thumbnail_keeps_an_intact_paint_only_handoff(native_canvas):
+    c, ready = native_canvas
+    original = paint(c)
+    c._presentation_preview_frame = replace(
+        c._render_frame, purpose="preview", quality="coarse", pixel_exact=False,
+        focus_index=c.focus_index()+1, image=solid(50, 40, "magenta"),
+    )
+    c._overview_image = QImage()
+    with patch.object(c._renderer, "browse_regions", return_value=()):
+        c.move_viewport_by(12, 0, throttled=True)
+        assert not c.pixel_work_enabled() and not c.vector_measurement_available()
+        assert paint(c) == original
+        wait_until(ready)
+        assert paint(c) != original
+        assert c._navigation_transition_image is None
 
 
 def test_slow_and_reversing_focus_keep_one_layer_until_paint_then_restore_native():

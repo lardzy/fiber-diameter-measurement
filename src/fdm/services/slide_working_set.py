@@ -78,7 +78,7 @@ Rect = tuple[float, float, float, float]
 
 def adjacent_regions(
     rect: Rect, output: tuple[int, int], field: tuple[int, int],
-    slide: tuple[int, int], velocity: tuple[float, float],
+    slide: tuple[int, int], velocity: tuple[float, float], *, native: bool = False,
 ) -> Iterator[tuple[Rect, tuple[int, int]]]:
     """Four strips, then corners. Keep the same sampling grid as the viewport."""
     x, y, w, h = rect
@@ -110,4 +110,16 @@ def adjacent_regions(
             if width and height:
                 left = x - width*sx if i < 0 else x + i*w
                 top = y - height*sy if j < 0 else y + j*h
+                if native:
+                    # The mounted field rounds its origin, while the visible
+                    # camera can extend half a pixel farther on either side.
+                    # Side strips must cover the fringe before corners load.
+                    if not i:
+                        pad = int(left >= sx)
+                        width += pad + int(left + (width + 1)*sx <= slide[0])
+                        left -= pad*sx
+                    if not j:
+                        pad = int(top >= sy)
+                        height += pad + int(top + (height + 1)*sy <= slide[1])
+                        top -= pad*sy
                 yield (left, top, width*sx, height*sy), (width, height)

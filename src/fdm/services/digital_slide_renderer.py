@@ -69,6 +69,10 @@ class DigitalSlideRenderRequest:
     browse: bool = False
     focus_step: int = 1
 
+    @property
+    def uses_regions(self) -> bool:
+        return self.purpose == "native" or (self.browse and self.purpose == "display")
+
 
 @dataclass(frozen=True, slots=True)
 class DigitalSlideRenderFrame:
@@ -570,6 +574,7 @@ class DigitalSlideRenderer:
         self._warming = False
         self._last_motion_at = 0.
         self._front_anchor = (0., 0.)
+        self._native_anchor_key: tuple | None = None
         self._workers = max(1, min(6, (os.cpu_count() or 2) - 1))
         self._pool = ThreadPoolExecutor(self._workers, thread_name_prefix="fdm-tile")
         self._reused_pixels = 0
@@ -850,8 +855,8 @@ class DigitalSlideRenderer:
                     else:
                         self._last_final_ms = float(frame.elapsed_ms)
                 self._finish_request(request)
-                if request.browse and request.purpose == "display":
-                    self._remember_region(frame, request.blend_width, preload=False)
+                if request.uses_regions:
+                    self._remember_region(frame, request, preload=False)
                 self._result_callback(frame)
                 if (
                     request.purpose in {"coarse", "display"}
@@ -869,29 +874,14 @@ class DigitalSlideRenderer:
                             focus_index=request.focus_index,
                             maximum_edge=int(request.preview_max_edge),
                         )
-                if request.browse and request.purpose == "display":
+                if request.uses_regions:
                     self._warm_regions(store, replace(request, force_lod=frame.lod))
-                elif request.purpose in {"display", "native"}:
+                elif request.purpose == "display":
                     try:
-                        if (
-                            request.purpose == "native"
-                            and request.focus_direction != 0
-                        ):
-                            self._prefetch_adjacent_focuses(store, request)
-                        self._prefetch(
-                            store,
-                            request,
-                            frame.lod,
-                        )
-                        if (
-                            request.purpose == "native"
-                            and request.focus_direction == 0
-                        ):
-                            self._prefetch_adjacent_focuses(store, request)
+                        self._prefetch(store, request, frame.lod)
                     except Exception:
-                        # Prefetch is opportunistic and must never terminate the
-                        # renderer that services visible/native requests.
-                        pass
+                        # Speculative reads must never terminate the renderer.
+                        self._preload_failures += 1
         finally:
             try:
                 if store is not None:
@@ -930,9 +920,18 @@ class DigitalSlideRenderer:
         request: DigitalSlideRenderRequest,
     ) -> bool:
         with self._condition:
-            if self._closed or request.generation < self._latest_generation:
+            if self._closed:
                 return True
-            if request.purpose == "warm":
+            # The wheel can catch a field while it is decoding. Finish just
+            # that identical field, then let the foreground request pick it
+            # up under its own id. A different XY, Z or blend still cancels.
+            if (self._warming and request.purpose == "native"
+                    and self._latest_native is not None
+                    and self._region_key(request) == self._region_key(self._latest_native)):
+                return False
+            if request.generation < self._latest_generation:
+                return True
+            if request.purpose == "warm" or self._warming:
                 return any((self._latest_probe, self._latest_coarse, self._latest_display,
                             self._latest_native, self._latest_warm))
             if request.purpose == "overview" and (
@@ -989,6 +988,23 @@ class DigitalSlideRenderer:
         x, y, width, height = request.source_rect
         output_width = max(1, int(request.output_size_px[0]))
         output_height = max(1, int(request.output_size_px[1]))
+        if request.purpose == "native" and not self._warming and request.force_lod == 0:
+            cached = self.cached_native_frame(request)
+            if cached is not None:
+                return replace(cached, request_id=request.request_id, generation=request.generation,
+                               elapsed_ms=0., decoded_tiles=0, cache_hits=1)
+        if request.purpose == "focus_preview":
+            # Adjacent native planes are prepared at full resolution. Use a
+            # complete hit for the atomic handoff without downsampling it or
+            # promoting speculative pixels to the mounted measurement field.
+            full = replace(request, output_size_px=(round(width), round(height)))
+            ready = self.browse_regions(full, exact_only=True)
+            if ready:
+                return replace(
+                    ready[0], request_id=request.request_id, generation=request.generation,
+                    purpose=request.purpose, quality=request.quality, pixel_exact=False,
+                    elapsed_ms=0., decoded_tiles=0, cache_hits=1,
+                )
         if request.purpose in {"preview", "overview"}:
             preview_edge = max(
                 1,
@@ -1179,7 +1195,7 @@ class DigitalSlideRenderer:
                 if self._should_cancel(request):
                     return None
                 if image.isNull():
-                    if request.browse:
+                    if request.browse or request.purpose in {"native", "warm"}:
                         raise ValueError(f"Cannot decode slide tile {descriptor.tile_id}")
                     continue
                 target = QRectF(
@@ -1395,7 +1411,8 @@ class DigitalSlideRenderer:
         descriptors: list[DigitalSlideTileDescriptor], lod: int,
     ) -> Iterator[tuple[DigitalSlideTileDescriptor, QImage]]:
         """Bound the decode window and preserve SQLite order for blending."""
-        workers = self._workers if request.browse and not self._budget.pressure else 1
+        parallel = request.browse or request.purpose in {"native", "warm"}
+        workers = self._workers if parallel and not self._budget.pressure else 1
         if descriptors:
             largest = max(math.prod(self._tile_size(d, lod)) for d in descriptors)
             workers = min(workers, max(1, self._budget.limit // max(1, largest * 32)))
@@ -1406,16 +1423,25 @@ class DigitalSlideRenderer:
                 yield descriptor, self._tile_image(store, descriptor, lod)
             return
 
+        # A field often spans four tiles on a machine with three decode
+        # workers. The renderer can decode the last tile instead of blocking
+        # on the pool, without increasing concurrency for large-area views.
+        inline_last = (request.purpose == "native" and len(descriptors) == workers + 1
+                       and workers == self._workers and workers < 6
+                       and (workers + 1) * largest * 32 <= self._budget.limit)
         pending: OrderedDict[DigitalSlideTileDescriptor, Future[QImage] | QImage] = OrderedDict()
         remaining = iter(descriptors)
         try:
             while True:
-                while len(pending) < workers:
+                while len(pending) < workers + int(inline_last):
                     if self._should_cancel(request):
                         return
                     descriptor = next(remaining, None)
                     if descriptor is None:
                         break
+                    if len(pending) == workers:
+                        pending[descriptor] = self._tile_image(store, descriptor, lod)
+                        continue
                     cached = self._cached_tile(descriptor, lod)
                     if cached is not None:
                         pending[descriptor] = cached
@@ -1516,22 +1542,40 @@ class DigitalSlideRenderer:
                 retired.append(frame)
 
     @staticmethod
-    def _region_key(frame: DigitalSlideRenderRequest | DigitalSlideRenderFrame, blend: int) -> tuple:
-        return (frame.focus_index, frame.source_rect, frame.output_size_px,
-                frame.device_pixel_ratio, blend)
+    def _region_key(request: DigitalSlideRenderRequest) -> tuple:
+        # Native and display composition use different seam rules, even at 1:1.
+        # A warm request preserves the originating camera's browse flag.
+        return (request.focus_index, request.source_rect, request.output_size_px,
+                request.device_pixel_ratio, request.blend_width, request.browse)
 
     def _remember_region(
-        self, frame: DigitalSlideRenderFrame, blend: int, *, preload: bool,
+        self, frame: DigitalSlideRenderFrame, request: DigitalSlideRenderRequest, *, preload: bool,
     ) -> None:
         size = frame.image.sizeInBytes()
         limit = self._budget.limit // 3
         if not size or size > limit or not frame.complete or frame.quality != "final":
             return
-        key = self._region_key(frame, blend)
+        key = self._region_key(request)
         with self._region_lock:
-            if key in self._regions:
+            previous = self._regions.get(key)
+            if previous is not None:
+                # A pan strip can coincide with an entire field near a slide
+                # boundary. Only a true native render can upgrade that entry.
+                if frame.pixel_exact and not previous.pixel_exact:
+                    self._regions[key] = frame
                 self._regions.move_to_end(key)
                 return
+            if request.purpose == "native" and not preload:
+                # The canvas retains the latest exact field. Holding another
+                # full field for every tiny pan would evict its neighbours.
+                anchor = self._native_anchor_key
+                if (anchor is not None and anchor in self._regions
+                        and anchor[0] == key[0] and anchor[2:] == key[2:]):
+                    x, y, w, h = request.source_rect
+                    ax, ay = anchor[1][:2]
+                    if abs(x - ax) < .4 * w and abs(y - ay) < .4 * h:
+                        return
+                self._native_anchor_key = key
         self._trim_regions(limit - size)
         self._memory_cache_limit = self._budget.limit - self._region_bytes - size
         self._trim_tiles()
@@ -1545,16 +1589,19 @@ class DigitalSlideRenderer:
 
     def browse_regions(
         self, request: DigitalSlideRenderRequest, *, for_copy: bool = False,
+        exact_only: bool = False,
     ) -> tuple[DigitalSlideRenderFrame, ...]:
         """Read immutable images only. No SQLite, resizing or decoding on the GUI thread."""
-        key = self._region_key(request, request.blend_width)
+        key = self._region_key(request)
         x, y, w, h = request.source_rect
         ow, oh = request.output_size_px
-        max_lod = _lod_for_scale(w, h, ow, oh)
+        max_lod = _lod_for_scale(w, h, ow, oh) if request.browse else 0
         with self._region_lock:
             exact = self._regions.get(key)
             if exact is not None and exact.lod <= max_lod:
                 keys = [key]
+            elif exact_only:
+                return ()
             else:
                 # Prefer the most recent images and don't draw the same pixels
                 # dozens of times during a long series of tiny translations.
@@ -1589,6 +1636,22 @@ class DigitalSlideRenderer:
                 self._requested_region_hits += len(frames)
             return tuple(frames)
 
+    def cached_native_frame(self, request: DigitalSlideRenderRequest) -> DigitalSlideRenderFrame | None:
+        """Only complete native renders are eligible for pixel work."""
+        if (request.browse or request.purpose != "native" or request.force_lod != 0
+                or request.device_pixel_ratio != 1. or request.source_rect[2:] != request.output_size_px
+                or request.output_size_px != (self.manifest.viewport_width, self.manifest.viewport_height)):
+            return None
+        fields = self.browse_regions(request, exact_only=True)
+        if not fields:
+            return None
+        field = fields[0]
+        if (field.purpose == "native" and field.pixel_exact and field.lod == 0
+                and field.complete and field.quality == "final"
+                and field.image.size().toTuple() == request.output_size_px):
+            return field
+        return None
+
     def _copy_regions(
         self, painter: QPainter, request: DigitalSlideRenderRequest, lod: int, output: QRect,
     ) -> QRegion:
@@ -1614,21 +1677,73 @@ class DigitalSlideRenderer:
         )
         return missing
 
+    def _native_focus_targets(
+        self, request: DigitalSlideRenderRequest,
+    ) -> Iterator[DigitalSlideRenderRequest]:
+        """Schedule complete, independently mountable fields on the wheel grid."""
+        last = len(self.manifest.focus_levels) - 1
+        origin = request.focus_index
+        step = max(1, request.focus_step)
+        direction = -1 if request.focus_direction < 0 else 1
+        # Reserve room for decoded tiles, neighbouring XY bands and other
+        # views. On active Z scans use more of the adaptive budget.
+        field_bytes = 4 * math.prod(request.output_size_px)
+        capacity = min(32 if request.focus_direction else 16,
+                       self._budget.limit // max(1, 14 * field_bytes))
+        # Match the wheel's clamping, including a final short step. Protect
+        # an immediate reversal, then spend three of four slots going forward.
+        front = back = origin
+        for index in range(capacity):
+            ahead = index % (4 if request.focus_direction else 2) != 1
+            next_front = min(last, max(0, front + direction * step))
+            next_back = min(last, max(0, back - direction * step))
+            if next_front != front and (ahead or next_back == back):
+                z = front = next_front
+            elif next_back != back:
+                z = back = next_back
+            else:
+                break
+            yield replace(request, purpose="native", focus_index=z, force_lod=0)
+
     def _warm_targets(
         self, request: DigitalSlideRenderRequest,
     ) -> Iterator[DigitalSlideRenderRequest]:
         manifest = self.manifest
+        sides = [replace(request, source_rect=rect, output_size_px=size)
+                 for rect, size in adjacent_regions(
+                     request.source_rect, request.output_size_px,
+                     (manifest.viewport_width, manifest.viewport_height),
+                     (manifest.width, manifest.height), request.velocity_px_per_second,
+                     native=not request.browse)]
+        if not request.browse:
+            # Use the native compositor for full Z fields. The surrounding
+            # XY strips remain paint-only, regardless of their resolution.
+            planes = list(self._native_focus_targets(request))
+            if request.focus_direction:
+                yield from planes[:6]
+                yield from sides[:4]
+                yield from planes[6:10]
+                yield from sides[4:]
+                yield from planes[10:]
+            else:
+                if any(request.velocity_px_per_second):
+                    yield from sides[:4]
+                    yield from planes[:2]
+                    yield from sides[4:]
+                    yield from planes[2:]
+                else:
+                    yield from planes[:4]
+                    yield from sides[:4]
+                    yield from planes[4:8]
+                    yield from sides[4:]
+                    yield from planes[8:]
+            return
         direction = -1 if request.focus_direction < 0 else 1
         step = max(1, request.focus_step)
         count = len(manifest.focus_levels)
         offsets = (direction * step, -direction * step)
         focus = [replace(request, focus_index=request.focus_index + delta)
                  for delta in offsets if 0 <= request.focus_index + delta < count]
-        sides = [replace(request, source_rect=rect, output_size_px=size)
-                 for rect, size in adjacent_regions(
-                     request.source_rect, request.output_size_px,
-                     (manifest.viewport_width, manifest.viewport_height),
-                     (manifest.width, manifest.height), request.velocity_px_per_second)]
         if request.focus_direction:
             yield from focus
         yield from sides[:4]
@@ -1654,21 +1769,25 @@ class DigitalSlideRenderer:
         dy = (y - ay) / self.manifest.viewport_height
         if max(abs(dx), abs(dy)) < .4:
             return
-        # Advance the axis that has consumed the most of its existing guard.
-        # Include the diagonal corner in the direction of travel.
+        # Extend across the travel direction. Native pans also need room
+        # for a turn on either side through the next 0.4-field advance,
+        # plus a short margin for decoding. Reset the stationary axis so
+        # earlier motion cannot delay replenishment after a turn.
         vx, vy = request.velocity_px_per_second
         mx = math.ceil(self.manifest.viewport_width / sx)
         my = math.ceil(self.manifest.viewport_height / sy)
         if abs(dx) >= abs(dy):
             lead = min(my, max(-my, round(vy * .18 / sy)))
-            left, top = (ow if dx > 0 else -mx), min(0, lead)
-            width, height = mx, oh + abs(lead)
-            next_anchor = (x, ay)
+            guard = 0 if request.browse else math.ceil(.6 * my)
+            left, top = (ow if dx > 0 else -mx), min(-guard, lead)
+            width, height = mx, oh - top + max(guard, lead)
+            next_anchor = (x, ay if vy or request.browse else y)
         else:
             lead = min(mx, max(-mx, round(vx * .18 / sx)))
-            left, top = min(0, lead), (oh if dy > 0 else -my)
-            width, height = ow + abs(lead), my
-            next_anchor = (ax, y)
+            guard = 0 if request.browse else math.ceil(.6 * mx)
+            left, top = min(-guard, lead), (oh if dy > 0 else -my)
+            width, height = ow - left + max(guard, lead), my
+            next_anchor = (ax if vx or request.browse else x, y)
         right = min(left + width, math.ceil((self.manifest.width - x) / sx))
         bottom = min(top + height, math.ceil((self.manifest.height - y) / sy))
         left = max(left, math.floor(-x / sx))
@@ -1680,7 +1799,7 @@ class DigitalSlideRenderer:
                          output_size_px=(width, height))
         frame = self._render(store, target)
         if frame is not None and not self._should_cancel(target):
-            self._remember_region(frame, target.blend_width, preload=True)
+            self._remember_region(frame, target, preload=True)
             self._front_anchor = next_anchor
 
     def _warm_regions(
@@ -1697,20 +1816,26 @@ class DigitalSlideRenderer:
             else:
                 self._front_anchor = request.source_rect[:2]
             self._last_motion_at = now
-            # Do not fill a new neighbourhood for every 16 ms drag/wheel tick.
-            # The condition wakes immediately on input, including cache hits.
-            with self._condition:
-                if self._condition.wait_for(
-                    lambda: self._should_cancel(request), timeout=.032 if moving else .012
-                ):
-                    return
+            # Replenish the Z window during the wheel gesture itself. Wait
+            # for a pause before spending bandwidth on a new XY neighbourhood.
+            focusing = bool(request.focus_direction and not request.browse)
+            if not focusing:
+                with self._condition:
+                    if self._condition.wait_for(
+                        lambda: self._should_cancel(request), timeout=.032 if moving else .012
+                    ):
+                        return
             # Limit work per generation even if neighbouring layers are
             # already cached. Never publish background output as a visible frame.
             allowance = self._budget.limit // 3 - 4 * math.prod(request.output_size_px)
             for index, target in enumerate(self._warm_targets(request)):
-                if index == 1 and moving:
+                delay = .035 if index == 1 and moving else 0.
+                if focusing and target.purpose == "warm":
+                    delay = max(0., now + .085 - monotonic())
+                    focusing = False
+                if delay:
                     with self._condition:
-                        if self._condition.wait_for(lambda: self._should_cancel(request), timeout=.035):
+                        if self._condition.wait_for(lambda: self._should_cancel(request), timeout=delay):
                             break
                 if self._should_cancel(target) or self._budget.pressure:
                     break
@@ -1718,15 +1843,16 @@ class DigitalSlideRenderer:
                 if size > allowance:
                     continue
                 allowance -= size
-                key = self._region_key(target, target.blend_width)
+                key = self._region_key(target)
                 with self._region_lock:
-                    if key in self._regions:
+                    existing = self._regions.get(key)
+                    if existing is not None and (target.purpose != "native" or existing.pixel_exact):
                         self._regions.move_to_end(key)
                         continue
                 frame = self._render(store, target)
                 if frame is None or self._should_cancel(target):
                     break
-                self._remember_region(frame, target.blend_width, preload=True)
+                self._remember_region(frame, target, preload=True)
                 self._resize_caches(active=False)
         except Exception:
             # A failed speculative read must not abort foreground rendering.
@@ -1795,69 +1921,6 @@ class DigitalSlideRenderer:
             if interrupted:
                 return
             self._tile_image(store, descriptor, lod)
-
-    def _prefetch_adjacent_focuses(
-        self,
-        store: DigitalSlideStore,
-        request: DigitalSlideRenderRequest,
-    ) -> None:
-        """Warm preview first, then exact tiles for adjacent focus planes."""
-
-        focus_count = max(1, len(self.manifest.focus_levels))
-        direction = 1 if request.focus_direction > 0 else -1
-        if request.focus_direction == 0:
-            direction = 1
-        adjacent = tuple(
-            candidate
-            for candidate in (
-                int(request.focus_index) + direction,
-                int(request.focus_index) - direction,
-            )
-            if 0 <= candidate < focus_count
-        )
-        if not adjacent:
-            return
-        preview_edge = max(1, int(request.preview_max_edge or 1024))
-        source_width = max(1.0, float(request.source_rect[2]))
-        source_height = max(1.0, float(request.source_rect[3]))
-        preview_scale = min(
-            1.0,
-            float(preview_edge) / max(source_width, source_height),
-        )
-        preview_lod = _lod_for_scale(
-            source_width,
-            source_height,
-            max(1, int(round(source_width * preview_scale))),
-            max(1, int(round(source_height * preview_scale))),
-        )
-        descriptors_by_focus = {
-            focus_index: sorted(
-                self._descriptors_in_rect(
-                    store,
-                    focus_index,
-                    request.source_rect,
-                ),
-                key=_progressive_descriptor_key,
-            )
-            for focus_index in adjacent
-        }
-        # A complete local preview is the first visible response to focus input.
-        # Warm its LOD for both neighbours before spending idle time on LOD0.
-        for lod in dict.fromkeys((preview_lod, 0)):
-            for focus_index in adjacent:
-                for descriptor in descriptors_by_focus[focus_index]:
-                    with self._condition:
-                        interrupted = (
-                            self._latest_probe is not None
-                            or self._latest_coarse is not None
-                            or self._latest_display is not None
-                            or self._latest_native is not None
-                            or self._closed
-                            or request.generation < self._latest_generation
-                        )
-                    if interrupted:
-                        return
-                    self._tile_image(store, descriptor, lod)
 
 
 def _lod_for_scale(
