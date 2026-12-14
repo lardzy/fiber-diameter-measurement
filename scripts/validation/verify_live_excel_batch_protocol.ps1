@@ -48,6 +48,30 @@ try{
     $script:request.input_revision=3
     $reply=Run-Batch $state $poison 'sync'
     Check ($reply.input_written -and $script:values.E1 -eq 'manual update') 'ordinary synchronization ignores report information and settings even if supplied'
+    function Get-FieldText($state, $cell) { return [string]$script:values[$cell.cell] }
+    function Set-Cell($state, $sheetName, $address, $value) {
+        if ($address -eq $script:failAt -and $script:failOnce) {
+            $script:failOnce=$false
+            Failure 'excel_busy' 'simulated rejected field write'
+        }
+        $script:values[$address]=$value
+    }
+    $slots=@('A1','B1','C1') | ForEach-Object { @{field='sample_number';sheet='raw';cell=$_;value='00123'} }
+    $fields=@{batch_id='sample';profile=@{data_sheet='raw'};field_patch=@{sample_number=$slots}}
+    $script:failAt='B1'; $script:failOnce=$true
+    try { Run-Batch $state $fields 'sync' | Out-Null; throw 'Expected busy' }
+    catch { Check ((Error-Code $_) -eq 'excel_busy' -and $script:values.A1 -ceq '00123') 'partial sample write retains zero-prefixed number' }
+    $script:values.C1='external'
+    $reply=Run-Batch $state $fields 'sync'
+    Check ($reply.sample_edits.sample_number -ceq 'external' -and $script:values.A1 -ceq 'external' -and $script:values.B1 -ceq 'external') 'Excel edit during retry overrides FDM'
+    Sync-SampleFields $state $null 'status'
+    Check (!$state.sample_edits.Count) 'own sample updates are not echoed'
+    $script:values.A1='primary'; $script:values.B1='other'
+    Sync-SampleFields $state $null 'status'
+    Check ($state.sample_edits.sample_number -ceq 'primary' -and $script:values.C1 -ceq 'primary') 'primary resolves conflicting edits'
+    $state.sample_edits=@{}; $script:values.A1=''
+    Sync-SampleFields $state $null 'status'
+    Check ($state.sample_edits.ContainsKey('sample_number') -and $state.sample_edits.sample_number -ceq '' -and !$script:values.B1 -and !$script:values.C1) 'explicit clear of primary clears all mapped cells'
     $result.passed=$true
 }catch{$result.errors+=@{message=$_.Exception.Message;stack=$_.ScriptStackTrace}}
 [IO.File]::WriteAllText((Join-Path $Root 'worker-batch-protocol.json'),($result|ConvertTo-Json -Depth 20),[Text.UTF8Encoding]::new($false))

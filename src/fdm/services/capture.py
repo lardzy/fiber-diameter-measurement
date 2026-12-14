@@ -486,7 +486,12 @@ class CaptureSessionManager(QObject):
         self._notify_capture_state("stopping")
         self._reset_preview_frames(None)
         backend = self._active_backend
-        if backend is not None and backend.lifecycle_in_worker:
+        stop_async = getattr(backend, "stop_preview_async", None)
+        # A cancelled device scan can still own the serial lease. Queue a
+        # Qt-owned stop behind it instead of losing the request to the
+        # synchronous stop_preview() busy guard. Keep Qt devices on Qt.
+        if backend is not None and (backend.lifecycle_in_worker or
+                                    (stop_async is None and self._device_jobs.busy)):
             self._preview_generation += 1
             def stopped(_value, error, _stale):
                 if error is not None:
@@ -494,6 +499,8 @@ class CaptureSessionManager(QObject):
                     self._notify_capture_state("faulted", str(error), "stop")
                     self.errorOccurred.emit(str(error))
                     return
+                if not backend.lifecycle_in_worker:
+                    self._recreate_backend_if_needed(backend)
                 self._active_capture = self._active_backend = None
                 self._active_device_id = ""
                 self._active_preview_target = None
@@ -503,9 +510,8 @@ class CaptureSessionManager(QObject):
                 self.previewStateChanged.emit(False)
                 self._notify_capture_state("stopped")
             self._device_jobs.submit("stop_" + backend.backend_key, backend.stop_preview,
-                stopped, worker=True, always=True, first=True)
+                stopped, worker=backend.lifecycle_in_worker, always=True, first=True)
             return
-        stop_async = getattr(backend, "stop_preview_async", None)
         if stop_async is None:
             # Qt/OpenCV backends retain their existing bounded stop contract.
             self._stopping = False

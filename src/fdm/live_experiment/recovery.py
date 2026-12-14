@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 from collections import deque
-from contextlib import closing
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sqlite3
-from threading import Condition, Thread
+from threading import Condition, Lock, Thread
 import time
 import uuid
 from weakref import WeakKeyDictionary
@@ -99,6 +99,22 @@ CREATE TABLE IF NOT EXISTS entries (
 );
 """
 _UNSET = object()
+
+
+# A closing window and its successor can use separate stores for the same
+# WAL. Serialize only SQLite connection open/close across those workers.
+# Never hold this lock during a query, a write transaction or a queue wait.
+_connection_lifecycle = Lock()
+
+
+def _connect(path, **options):
+    with _connection_lifecycle:
+        return sqlite3.connect(path, **options)
+
+
+def _disconnect(conn):
+    with _connection_lifecycle:
+        conn.close()
 
 
 def _json(value):
@@ -242,7 +258,7 @@ class TrialRecoveryStore:
         """Read on a worker after flush, before replacing the open workspace."""
         if not self.path.exists():
             return False
-        with closing(self._read()) as conn:
+        with self._read() as conn:
             return conn.execute("SELECT 1 FROM trials WHERE project=? LIMIT 1", (group_id,)).fetchone() is not None
 
     def abandon_unbound_copy(self, group_id):
@@ -290,7 +306,7 @@ class TrialRecoveryStore:
         return ok
 
     def _open_writer(self):
-        conn = sqlite3.connect(self.path, timeout=0.4)
+        conn = _connect(self.path, timeout=0.4)
         try:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             if version not in (0, 1):
@@ -303,7 +319,7 @@ class TrialRecoveryStore:
             conn.execute("PRAGMA user_version=1")
             return conn
         except BaseException:
-            conn.close()
+            _disconnect(conn)
             raise
 
     def _run(self):
@@ -335,7 +351,7 @@ class TrialRecoveryStore:
                             self._write(conn, stamp, *operation)
                 except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
                     if conn is not None:
-                        conn.close()
+                        _disconnect(conn)
                         conn = None
                     with self._condition:
                         self._error = str(exc) or type(exc).__name__
@@ -351,7 +367,7 @@ class TrialRecoveryStore:
                     self._condition.notify_all()
         finally:
             if conn is not None:
-                conn.close()
+                _disconnect(conn)
             if lock is not None:
                 lock.close()
 
@@ -434,16 +450,16 @@ class TrialRecoveryStore:
                 conn.execute("""INSERT INTO entries VALUES(?,?,?,?,?) ON CONFLICT(project,trial,kind,id)
                     DO UPDATE SET value=excluded.value""", (*identity, kind, key, _json(project_row(kind, record))))
 
+    @contextmanager
     def _read(self):
-        conn = sqlite3.connect(self.path.absolute().as_uri() + "?mode=ro", uri=True, timeout=1.0)
+        conn = _connect(self.path.absolute().as_uri() + "?mode=ro", uri=True, timeout=1.0)
         try:
             if conn.execute("PRAGMA user_version").fetchone()[0] != 1:
                 raise ValueError("不支持的试验恢复库版本")
             conn.execute("BEGIN")
-            return conn
-        except BaseException:
-            conn.close()
-            raise
+            yield conn
+        finally:
+            _disconnect(conn)
 
     def _owner_active(self, owner):
         if owner == self.owner and self._thread is not None and self._thread.is_alive():
@@ -461,7 +477,7 @@ class TrialRecoveryStore:
         if not self.path.exists():
             return []
         result = []
-        with closing(self._read()) as conn:
+        with self._read() as conn:
             projects = conn.execute("""SELECT id,owner,path,updated FROM projects AS p
                 WHERE NOT EXISTS (SELECT 1 FROM projects child WHERE child.parent=p.id)
                   AND EXISTS (SELECT 1 FROM trials WHERE project=p.id) ORDER BY updated DESC""")
@@ -484,7 +500,7 @@ class TrialRecoveryStore:
         return result
 
     def restore(self, group_id):
-        with closing(self._read()) as conn:
+        with self._read() as conn:
             sessions = []
             for sid, header, revision, context in conn.execute("""SELECT id,header,revision,context FROM trials
                     WHERE project=? ORDER BY position,rowid""", (group_id,)):

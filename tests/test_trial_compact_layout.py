@@ -46,7 +46,8 @@ def test_categories_have_usable_space_and_export_is_always_reachable(tmp_path, t
         page = prepare_nine_categories(harness)
         assert len(visible_categories(page)) >= minimum
         assert page.workflow_tabs.widget(0).verticalScrollBar().maximum() == 0
-        for control in (page.export_button, page.records_toggle, page.save_button):
+        assert page.records_toggle.isVisible() and harness.window._file_toolbar.isAncestorOf(page.records_toggle)
+        for control in (page.export_button, page.save_button):
             assert control.isVisible()
             assert page.trial_sidebar.visibleRegion().contains(control.mapTo(page.trial_sidebar, control.rect().center()))
         assert not harness.slot_errors
@@ -91,7 +92,9 @@ def test_metadata_expansion_with_bottom_records_does_not_enlarge_short_window(tm
         # Opening the default left dock is the tightest width, even when the
         # user intends to move it to the bottom immediately afterwards.
         harness.assert_size()
-        controls = (page.analyze_button, page.auto_analysis,
+        source = page.slides.button
+        assert source.accessibleName() == "图像来源" and not source.icon().isNull()
+        controls = (source, page.analyze_button, page.auto_analysis,
                     page.candidate_display_button, page.display_choice)
         for control in controls:
             assert control.isVisible()
@@ -104,6 +107,10 @@ def test_metadata_expansion_with_bottom_records_does_not_enlarge_short_window(tm
         next(action for action in records.panel.position_button.menu().actions()
              if action.text() == "停靠底部").trigger()
         QTest.qWait(250)
+        if records.panel.expand_button.isVisible():
+            QTest.mouseClick(records.panel.expand_button, Qt.MouseButton.LeftButton)
+            QTest.qWait(100)
+        assert records.table.isVisible()
         navigation = geometry(harness.hub.navigation, harness.window)
         QTest.mouseClick(page.sample_details_toggle, Qt.MouseButton.LeftButton)
         QTest.qWait(250)

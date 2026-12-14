@@ -41,6 +41,32 @@ function SetCell($sheet, [string]$address, $value) {
             $null, $range, @($value)) | Out-Null
     } finally { [Runtime.InteropServices.Marshal]::FinalReleaseComObject($range) | Out-Null }
 }
+function WriteMappedField($workbook, $cell) {
+    $sheet = $null; $range = $null; $area = $null
+    $location = "$($cell.sheet)!$($cell.cell)"
+    try {
+        $sheet = $workbook.Worksheets.Item([string]$cell.sheet)
+        $range = $sheet.Range([string]$cell.cell)
+        if ($range.HasFormula) { throw "映射位置包含公式，请在设置中改选输入格 $location" }
+        if ($range.MergeCells) {
+            $area = $range.MergeArea
+            if ($range.Row -ne $area.Row -or $range.Column -ne $area.Column) {
+                throw "请选择合并区域的左上角单元格 $location"
+            }
+        }
+        # Setting an empty string clears the value without clearing any format.
+        $text = [string]$cell.value
+        if ($text.Length) { $text = "'" + $text }
+        # Do not let the Excel PIA cache a String-only Value2 setter before
+        # writing the rectangular array of measurement values below.
+        $range.GetType().InvokeMember('Value2', [Reflection.BindingFlags]::SetProperty,
+            $null, $range, @($text)) | Out-Null
+    } finally {
+        foreach ($item in @($area, $range, $sheet)) {
+            if ($null -ne $item) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($item) }
+        }
+    }
+}
 function LiteralValue($value) {
     if ($null -eq $value) { return $null }
     if ($value -is [string]) { return "'" + $value }
@@ -159,7 +185,10 @@ try {
         Stage '清理原始输入区'
         foreach ($range in $request.clears) { $data.Range([string]$range).ClearContents() | Out-Null }
         Stage '写入试验记录'
-        foreach ($cell in $request.cells) { SetCell $data ([string]$cell.cell) (LiteralValue $cell.value) }
+        foreach ($cell in $request.cells) {
+            if ($cell.field) { WriteMappedField $book $cell }
+            else { SetCell $data ([string]$cell.cell) (LiteralValue $cell.value) }
+        }
         foreach ($block in $request.blocks) {
             $rows = @($block.values)
             $matrix = [Array]::CreateInstance([object], @([int]$rows.Count, [int]1))

@@ -424,6 +424,9 @@ class ExperimentSession:
         self.measurements: dict[str, MeasurementRecord] = {}
         self.count_adjustments: dict[str, CountAdjustment] = {}
         self.fields: dict[str, dict[str, Any]] = {}
+        self.slide_sources: dict[str, dict[str, Any]] = {}
+        self.active_slide_id = ""  # The empty source is the live camera.
+        self.slide_marker_mode = "fade"
         self.batches: dict[str, dict[str, Any]] = {}
         self.active_operator_id: str | None = None
         self.active_direction = "warp"
@@ -751,6 +754,55 @@ class ExperimentSession:
         self._touch()
         return True
 
+    def _slide_settings_changed(self) -> None:
+        # Source changes outlive individual measurement transactions. Undoing
+        # the last measurement must never disconnect a slide or lose its ruler.
+        self._touch()
+        if self._recovery_listener is not None:
+            self._recovery_listener(self, _Change("config", None, {}, {}), True)
+
+    def set_slide_source(self, source_id: str, entry: dict[str, Any], *, activate: bool = False) -> None:
+        if not isinstance(source_id, str) or not source_id or not isinstance(entry, dict):
+            raise ValueError("数字切片来源无效。")
+        identity = entry.get("identity")
+        if (not isinstance(identity, str) or len(identity) != 64 or
+                any(char not in "0123456789abcdef" for char in identity)):
+            raise ValueError("数字切片缺少有效的内容摘要。")
+        if (not isinstance(entry.get("path"), str) or type(entry.get("embed", False)) is not bool
+                or not isinstance(entry.get("view", {}), dict)
+                or not isinstance(entry.get("calibration", {}), dict)):
+            raise ValueError("数字切片的文件、标尺或视野设置无效。")
+        previous = self.slide_sources.get(source_id)
+        if previous is not None and previous["identity"] != identity:
+            raise ValueError("数字切片内容不匹配，不能替换已有的试验来源。")
+        if entry == previous and (not activate or self.active_slide_id == source_id):
+            return
+        self.slide_sources[source_id] = deepcopy(entry)
+        if activate:
+            self.active_slide_id = source_id
+        self._slide_settings_changed()
+
+    def set_active_slide(self, source_id: str) -> None:
+        if not isinstance(source_id, str) or (source_id and source_id not in self.slide_sources):
+            raise ValueError("未登记的试验切片。")
+        if self.active_slide_id != source_id:
+            self.active_slide_id = source_id
+            self._slide_settings_changed()
+
+    def set_slide_marker_mode(self, mode: str) -> None:
+        if mode not in ("fade", "all", "current"):
+            raise ValueError("未知的切片标记显示方式。")
+        if self.slide_marker_mode != mode:
+            self.slide_marker_mode = mode
+            self._slide_settings_changed()
+
+    def set_slide_view(self, source_id: str, view: dict[str, Any]) -> None:
+        """Save navigation in the next snapshot without triggering a trial edit per frame."""
+        if source_id not in self.slide_sources or not isinstance(view, dict):
+            raise ValueError("试验切片视野无效。")
+        if self.slide_sources[source_id].get("view") != view:
+            self.slide_sources[source_id]["view"] = deepcopy(view)
+
     def update_field(self, field_id: str, **metadata: Any) -> None:
         """Persist accepted-field lifecycle independently of measurement undo."""
         if not isinstance(field_id, str) or not field_id:
@@ -965,6 +1017,9 @@ class ExperimentSession:
                 "measurements": [r.to_dict() for r in self.measurements.values()],
                 "count_adjustments": [r.to_dict() for r in self.count_adjustments.values()],
                 "fields": deepcopy(self.fields), "batches": deepcopy(self.batches)}
+        if self.slide_sources or self.slide_marker_mode != "fade":
+            payload.update(slide_sources=deepcopy(self.slide_sources),
+                           active_slide_id=self.active_slide_id, slide_marker_mode=self.slide_marker_mode)
         if self.reminder_policy is not None:
             payload["reminder_policy"] = self.reminder_policy.to_dict()
         if self.evidence_options is not None:
@@ -1011,6 +1066,13 @@ class ExperimentSession:
         session.active_direction = _direction(payload.get("active_direction", "warp"))
         session.created_at = str(payload.get("created_at", session.created_at))
         session.fields = deepcopy(payload.get("fields", {}))
+        sources = payload.get("slide_sources", {})
+        if not isinstance(sources, dict):
+            raise ValueError("试验数字切片来源列表无效。")
+        for source_id, source in sources.items():
+            session.set_slide_source(source_id, source)
+        session.set_active_slide(payload.get("active_slide_id", ""))
+        session.set_slide_marker_mode(payload.get("slide_marker_mode", "fade"))
         session.batches = deepcopy(payload.get("batches", {}))
         session.configure(measured_reminder=payload.get("measured_reminder", 300),
                           total_reminder=payload.get("total_reminder", 1500),

@@ -235,6 +235,15 @@ def test_sample_change_waits_for_evidence_without_mixing_results(harness, monkey
     controller._evidence_records[evidence["evidence_id"]] = [record.id]
     page._changed()
     monkeypatch.setattr(page, "_confirm_sample_removal", lambda: True)
+    # Check the original while it still belongs to this sample. Once the
+    # replacement succeeds, asynchronous cleanup may retire it immediately.
+    replace_sample = page._replace_experiment
+    def check_before_removal(*args, **kwargs):
+        saved = page.session.measurements[record.id].evidence
+        assert saved["state"] == "saved" and saved["path"] == evidence["path"]
+        assert hashlib.sha256(Path(saved["path"]).read_bytes()).hexdigest() == saved["sha256"]
+        return replace_sample(*args, **kwargs)
+    monkeypatch.setattr(page, "_replace_experiment", check_before_removal)
     waited = []
     def while_waiting():
         waiting = QApplication.activeModalWidget()
@@ -251,7 +260,6 @@ def test_sample_change_waits_for_evidence_without_mixing_results(harness, monkey
     if outcome == "saved":
         fresh = harness.hub.pages.currentWidget()
         assert fresh is not page and not fresh.session.measurements
-        assert Path(evidence["path"]).is_file()
         assert page.session not in harness.window.project.live_experiments
     else:
         assert harness.hub.pages.currentWidget() is page

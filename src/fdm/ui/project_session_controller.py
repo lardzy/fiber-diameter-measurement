@@ -1449,6 +1449,9 @@ class ProjectSessionController:
             for document in payload.get("documents", [])
             if isinstance(document, dict) and document.get("source_type") == "project_asset"
         }
+        from fdm.live_experiment.slide_sources import referenced_trial_slides
+        for trial in payload.get("live_experiments", []):
+            referenced.update(referenced_trial_slides(trial, asset_root))
         for artifact in payload.get("analysis_artifacts", []):
             if not isinstance(artifact, dict):
                 continue

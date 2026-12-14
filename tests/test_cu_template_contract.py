@@ -36,7 +36,8 @@ def test_all_diameters_written_without_touching_formula_rows(count):
     assert len(request["checks"]) == 54
     assert bool(request["warnings"]) == (count > 1488)
     cells = {item["cell"]: item["value"] for item in request["cells"]}
-    assert [cells[x] for x in ("D3","V3","AN3")] == ["甲","乙","丙"]
+    assert not {"D3", "V3", "AN3"}.intersection(cells)
+    assert not {"D3", "V3", "AN3"}.intersection(request["clears"])
     assert all(cells[x] == "00123" for x in ("G1","Y1","AQ1"))
     assert all(cells[f"{x}6"] == "纤维0" for x in ("D","M","V","AE","AN","AW"))
 

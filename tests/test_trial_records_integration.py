@@ -325,9 +325,19 @@ def test_bottom_dock_fits_small_logical_windows_and_preserves_latest(tmp_path, s
                 rect = QRect(button.mapTo(harness.window, QPoint()), button.size())
                 assert harness.window.rect().contains(rect)
             if position == "bottom":
+                panel = presenter.panel
+                assert panel.filter_button.isVisible() and panel.latest_button.isVisible()
+                assert not any(widget.isVisible() for widget in (panel.operator_filter,
+                    panel.direction_filter, panel.type_filter, panel.field_filter))
+                assert page.canvas.display_mode == "pixel"
+                assert page.canvas._transform()[0] == 1 / page.canvas.devicePixelRatioF()
+                if size[0] >= 1366:
+                    assert page.image_scroll.viewport().height() >= page.canvas.minimumHeight()
+                if panel.table.isHidden():
+                    assert panel.expand_button.isVisible() and "试验记录" in panel.summary_label.text()
+                    click(panel.expand_button)
+                assert presenter.table.isVisible()
                 assert presenter.table.viewport().height() >= minimum_rows * presenter.table.verticalHeader().defaultSectionSize()
-                assert len({widget.y() for widget in (presenter.panel.operator_filter,
-                    presenter.panel.direction_filter, presenter.panel.type_filter, presenter.panel.field_filter)}) == 1
         # A user reading older data is not pulled to the bottom when docking.
         presenter.table.setFocus()
         QTest.keyClick(presenter.table, Qt.Key.Key_Home, Qt.KeyboardModifier.ControlModifier)
@@ -335,6 +345,8 @@ def test_bottom_dock_fits_small_logical_windows_and_preserves_latest(tmp_path, s
         assert not presenter.panel.following
         choose_position(presenter, "left")
         choose_position(presenter, "bottom")
+        if presenter.panel.expand_button.isVisible():
+            click(presenter.panel.expand_button)
         assert not presenter.panel.following
         assert presenter.table.verticalScrollBar().value() == 0
         assert not harness.slot_errors and not harness.modal_messages
@@ -360,4 +372,164 @@ def test_bottom_dock_resize_limits_actual_height_without_losing_preferred_height
     QTest.qWait(200)
     settle()
     harness.assert_size()
+    assert presenter.dock.height() <= preferred
+    assert page.image_scroll.viewport().height() >= page.canvas.minimumHeight()
+    assert presenter.table.isVisible() and presenter.preferences["bottom_height"] == preferred
+    page._select_display_mode(page.display_choice.findData("fit"))
+    QTest.qWait(150)
+    assert page.canvas.display_mode == "fit"
     assert presenter.dock.height() == preferred
+
+
+def test_hidden_marker_selection_survives_new_measurements_and_filtered_reopening(harness, monkeypatch):
+    page = content_page(harness)
+    seed_history(page)
+    controller = harness.hub.records
+    panel = controller.panel
+    table = panel.table
+    first, second = list(page.session.measurements)[:2]
+    jumps = []
+    monkeypatch.setattr(page, "locate_trial_record", jumps.append, raising=False)
+    page.canvas.setFocus()
+    settle()
+    focus = QApplication.focusWidget()
+    assert page.select_trial_record(first)
+    assert page.select_trial_record(second)
+    assert not controller.is_open and not page.records_toggle.isChecked()
+    assert QApplication.focusWidget() is focus
+    added = page.session.add_measurement(25, "wool")
+    page._record_accepted(added)
+    page._changed()
+    open_records(harness, page)
+    assert tuple(panel.selected_key()) == ("measurement", second)
+    assert table.viewport().rect().intersects(table.visualRect(table.currentIndex()))
+    assert not panel.following and not jumps
+    panel.type_filter.setCurrentIndex(2)
+    settle()
+    count = panel.proxy.rowCount()
+    assert count == len(page.session.count_adjustments)
+    click(page.records_toggle)
+    assert page.select_trial_record(first)
+    assert not controller.is_open
+    click(page.records_toggle)
+    assert tuple(panel.selected_key()) == ("measurement", first)
+    assert panel.proxy.rowCount() == count + 1
+    assert panel.type_filter.currentData() == "count" and "筛选外" in panel.scope_label.text()
+    assert not jumps
+    pos = table.visualRect(table.currentIndex()).center()
+    QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+    assert not jumps
+    QTest.mouseDClick(table.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+    settle()
+    assert jumps == [first]
+    click(panel.latest_button)
+    assert panel.type_filter.currentData() == "count" and panel.proxy.rowCount() == count
+    assert panel.following
+    click(page.records_toggle)
+    assert page.select_trial_record(first)
+    page.session.delete_measurement(first)
+    page._rebuild_records()
+    open_records(harness, page)
+    assert panel.selected_key() is None and panel.following
+    assert not page.select_trial_record(first)
+    diameter = harness.select(2)
+    assert not page.select_trial_record(second)
+    assert controller.model.session is diameter.session and panel.selected_key() is None
+
+
+def test_compact_marker_selection_keeps_one_row_and_can_be_expanded_explicitly(harness):
+    page = content_page(harness)
+    seed_history(page)
+    harness.size = (1067, 600)
+    harness.window.resize(*harness.size)
+    controller = open_records(harness, page)
+    choose_position(controller, "bottom")
+    panel = controller.panel
+    assert panel.table.isHidden()
+    before = controller.dock.height()
+    record = next(iter(page.session.measurements))
+    assert page.select_trial_record(record)
+    settle()
+    assert panel.table.isHidden() and controller.dock.height() == before
+    index = panel.table.currentIndex()
+    assert tuple(index.data(KEY_ROLE)) == ("measurement", record)
+    assert index.siblingAtColumn(2).data() in panel.summary_label.text()
+    click(panel.expand_button)
+    assert panel.table.viewport().rect().intersects(panel.table.visualRect(index))
+    assert panel.table.isVisible() and panel.expand_button.text() == "收起"
+    click(panel.expand_button)
+    assert panel.table.isHidden() and controller.dock.height() == before
+
+
+def test_bottom_auto_height_keeps_explicit_single_field_at_fractional_zoom(harness, tmp_path):
+    from test_trial_slide_integration import make_slide, use_slide
+    harness.size = (1200, 900)
+    harness.window.resize(*harness.size)
+    page = content_page(harness)
+    canvas = use_slide(harness, page, make_slide(tmp_path / "test.fdmslide"))
+    presenter = open_records(harness, page)
+    choose_position(presenter, "bottom")
+    canvas.single_field()
+    zoom = canvas.view_zoom()
+    QTest.qWait(180)
+    assert canvas.view_zoom() == zoom
+    assert not canvas.large_area_browse_active()
+    height = canvas.height()
+    click(page.records_toggle)
+    assert canvas.height() > height and canvas.view_zoom() == zoom
+
+
+def test_short_window_in_fit_mode_leaves_room_for_counting(harness, tmp_path):
+    from test_trial_slide_integration import make_slide, use_slide
+    harness.size = (1366, 768)
+    harness.window.resize(*harness.size)
+    page = content_page(harness)
+    canvas = use_slide(harness, page, make_slide(tmp_path / "sample.fdmslide"))
+    presenter = open_records(harness, page)
+    choose_position(presenter, "bottom")
+    QTest.qWait(150)
+    assert canvas.display_mode == "fit" and not canvas.large_area_browse_active()
+    assert presenter.dock.height() <= presenter.host.height() // 4
+    assert presenter.table.viewport().height() >= 2 * presenter.table.verticalHeader().defaultSectionSize()
+    assert page.category_scroll.viewport().height() >= 60
+
+
+def test_trial_menu_and_top_shortcut_track_active_workspace_and_dock_state(harness):
+    page = content_page(harness)
+    hub, window = harness.hub, harness.window
+    menu = window._panel_command_button.menu()
+    assert menu is hub.trial_panel_menu
+    assert hub.records_action in menu.actions()
+    assert hub.sidebar_action.isVisible() and hub.count_palette_menu.menuAction().isVisible()
+    assert page.records_toggle.isVisible() and window._file_toolbar.isAncestorOf(page.records_toggle)
+    hub.sidebar_action.trigger()
+    settle()
+    assert not hub.trial_sidebar.is_open and page.records_toggle.isVisible()
+    hub.records_action.trigger()
+    settle()
+    assert hub.records.is_open and page.records_toggle.isChecked()
+    hub.records.dock.close()
+    settle()
+    assert not hub.records_action.isChecked() and not page.records_toggle.isChecked()
+    next(a for a in hub.records_positions.actions() if a.text() == "停靠底部").trigger()
+    settle()
+    assert hub.records.is_open and hub.records.preferences["position"] == "bottom"
+    assert hub.records.panel.bottom_header.isVisible()
+    popup = hub.records.panel.filter_button.menu()
+    popup.popup(hub.records.panel.filter_button.mapToGlobal(QPoint()))
+    settle()
+    try:
+        assert hub.records.panel.field_filter.isVisible()
+        hub.records.panel.field_filter.setCurrentIndex(1)
+        assert hub.records.panel.proxy.current_field_only
+        assert "1" in hub.records.panel.filter_button.text()
+    finally:
+        popup.close()
+    click(hub.records.panel.close_button)
+    assert not hub.records_action.isChecked()
+    diameter = harness.select(2)
+    assert not hub.sidebar_action.isVisible() and not hub.count_palette_menu.menuAction().isVisible()
+    assert diameter.records_toggle.isVisible() and window._panel_command_button.menu() is menu
+    harness.select(0)
+    assert not hub.records_action.isVisible()
+    assert window._panel_command_button.menu() is window._workspace_panel_menu

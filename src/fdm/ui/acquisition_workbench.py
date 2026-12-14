@@ -7,7 +7,7 @@ import time
 import weakref
 
 from PySide6.QtCore import QTimer, QSize, QEvent, Qt, Signal
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QTabBar, QPushButton, QLabel, QProgressBar, QToolButton, QMenu
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QTabBar, QPushButton, QLabel, QProgressBar, QMenu
 from shiboken6 import isValid
 
 from fdm.ui.icons import themed_icon
@@ -55,7 +55,9 @@ class AcquisitionWorkbench(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         row = QHBoxLayout()
-        row.setContentsMargins(8, 4, 8, 4)
+        self._navigation_row = row
+        self._inline_tools = None
+        row.setContentsMargins(8, 2, 8, 2)
         self.navigation = QTabBar(self)
         self.navigation.setObjectName("acquisitionNavigation")
         self.navigation.setAccessibleName("采集与试验功能")
@@ -66,15 +68,6 @@ class AcquisitionWorkbench(QWidget):
             self.navigation.addTab(trial.title)
         row.addWidget(self.navigation)
         row.addStretch()
-        self.trial_panel_button = QToolButton(self)
-        self.trial_panel_button.setText("试验面板")
-        self.trial_panel_button.setAccessibleName("显示或隐藏含量试验面板")
-        self.trial_panel_button.setCheckable(True)
-        self.trial_panel_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
-        self.trial_panel_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.trial_panel_button.clicked.connect(self._toggle_trial_panel)
-        self.trial_panel_button.hide()
-        row.addWidget(self.trial_panel_button)
         self.device_status = QLabel("采集未启动", self)
         self.device_status.setMaximumWidth(280)
         row.addWidget(self.device_status)
@@ -105,18 +98,40 @@ class AcquisitionWorkbench(QWidget):
             is_current=lambda workspace: (self.pages.currentWidget() is workspace
                 and not workspace._closed and self.host._acquisition_workspace_selected
                 and workspace.project_identity == id(self.host.project)))
-        self.trial_sidebar.visibilityChanged.connect(self._trial_panel_visibility)
-        menu = QMenu(self.trial_panel_button)
+        menu = self.trial_panel_menu = QMenu(self)
+        self.sidebar_action = menu.addAction("含量试验侧栏")
+        self.sidebar_action.setCheckable(True)
+        self.sidebar_action.triggered.connect(self._toggle_trial_panel)
+        self.trial_sidebar.visibilityChanged.connect(self.sidebar_action.setChecked)
+        self.records_action = getattr(host, "_trial_records_action", None)
+        if self.records_action is None:
+            self.records_action = menu.addAction("试验记录")
+            self.records_action.setCheckable(True)
+        else:
+            menu.addAction(self.records_action)
+        self.records_action.triggered.connect(self._toggle_records)
+        self.records.visibilityChanged.connect(self.records_action.setChecked)
         self._count_palette_page = None
         self.count_palette_menu = menu.addMenu("补计浮窗")
         self.count_palette_menu.setEnabled(False)
         menu.addSeparator()
-        for label, position in (("停靠左侧", "left"), ("停靠右侧", "right"),
-                                ("停靠底部", "bottom"), ("浮动窗口", "floating")):
-            menu.addAction(label, lambda checked=False, value=position: self.trial_sidebar.set_position(value))
+        self.sidebar_positions = menu.addMenu("试验侧栏位置")
+        self.records_positions = menu.addMenu("试验记录位置")
+        self._position_actions = []
+        for submenu, presenter in ((self.sidebar_positions, self.trial_sidebar),
+                                   (self.records_positions, self.records)):
+            for label, position in (("停靠左侧", "left"), ("停靠右侧", "right"),
+                                    ("停靠底部", "bottom"), ("浮动窗口", "floating")):
+                if position == "right" and presenter is self.records:
+                    continue
+                action = submenu.addAction(label)
+                action.setCheckable(True)
+                action.triggered.connect(lambda checked, target=presenter, value=position:
+                                         self._position_panel(target, value))
+                self._position_actions.append((action, presenter, position))
+        menu.aboutToShow.connect(self._sync_panel_positions)
         menu.addSeparator()
-        menu.addAction("恢复默认位置", self.trial_sidebar.reset_layout)
-        self.trial_panel_button.setMenu(menu)
+        menu.addAction("恢复试验默认布局", self._reset_trial_layout)
         self.capture_page = capture_page
         self.pages.addWidget(capture_page)
         self.loading_page = QWidget(self.pages)
@@ -168,10 +183,28 @@ class AcquisitionWorkbench(QWidget):
         else:
             self.trial_sidebar.close()
 
-    def _trial_panel_visibility(self, visible):
-        self.trial_panel_button.blockSignals(True)
-        self.trial_panel_button.setChecked(visible)
-        self.trial_panel_button.blockSignals(False)
+    def _toggle_records(self, checked):
+        if checked:
+            self.records.open()
+        else:
+            self.records.close()
+
+    def _sync_panel_positions(self):
+        for action, presenter, position in self._position_actions:
+            action.setChecked(presenter.preferences["position"] == position)
+
+    def _position_panel(self, presenter, position):
+        presenter.set_position(position)
+        if not presenter.is_open:
+            presenter.open()
+        self._sync_panel_positions()
+
+    def _reset_trial_layout(self):
+        if self._count_palette_page is not None:
+            self.trial_sidebar.reset_layout()
+            self._count_palette_page.set_count_palette_enabled(False)
+        self.records.reset_layout()
+        self._sync_panel_positions()
 
     def _present_trial_sidebar(self, page):
         content = page is not None and page.session.workspace_options.get("mode") == "content"
@@ -187,11 +220,50 @@ class AcquisitionWorkbench(QWidget):
                 self.count_palette_menu.addActions(current.count_palette_menu.actions())
                 current.set_count_palette_active(True)
         self.count_palette_menu.setEnabled(content)
-        self.trial_panel_button.setVisible(content)
+        self.count_palette_menu.menuAction().setVisible(content)
+        self.sidebar_action.setVisible(content)
+        self.sidebar_positions.menuAction().setVisible(content)
         if content:
             self.trial_sidebar.bind(page)
         else:
             self.trial_sidebar.suspend()
+        switch_menu = getattr(self.host, "_set_trial_panel_menu", None)
+        if switch_menu:
+            switch_menu(self.trial_panel_menu if page is not None else None)
+        self._place_view_controls(page)
+
+    def _place_view_controls(self, page):
+        """Use spare navigation width to give the image pane a full extra row."""
+        previous = self._inline_tools
+        target = None
+        tools = getattr(page, "view_controls", None)
+        image = getattr(page, "image_scroll", None)
+        if page is None and self._entered and self._selected == 0:
+            tools = getattr(self.host, "_preview_view_controls", None)
+            image = getattr(self.host, "_preview_display_stack", None)
+        if tools is not None and image is not None:
+            reserved = (self.navigation.sizeHint().width() + self.device_status.maximumWidth()
+                        + self.device_button.sizeHint().width() + self.capture_button.sizeHint().width()
+                        + 6 * self._navigation_row.spacing() + 16)
+            # Use the same breakpoint on capture and trial pages, avoiding
+            # an image jump when changing tabs on a compact screen.
+            if self.width() >= reserved + max(360, tools.minimumSizeHint().width()):
+                target = tools, image.parentWidget()
+        if previous == target:
+            return
+        self._inline_tools = target
+        if previous is not None and all(isValid(widget) for widget in previous):
+            previous[1].layout().insertWidget(0, previous[0])
+            previous[0].show()
+        if target is not None:
+            self._navigation_row.insertWidget(1, tools, 1)
+            tools.show()
+        self.records.refit_bottom()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._entered:
+            self._place_view_controls(self._current_trial())
 
     @property
     def entry_generation(self):
@@ -233,13 +305,37 @@ class AcquisitionWorkbench(QWidget):
             QTimer.singleShot(0, self, lambda token=generation: self._start_after_shell(token))
 
     def _start_after_shell(self, generation):
-        if self.is_entry_current(generation) and self._want_capture:
+        if self.is_entry_current(generation) and self._want_capture and not self.content_slide_active():
             self.record_transition_phase("device_start_requested")
             self.request_start()
 
     def _current_trial(self):
         current = self.pages.currentWidget()
         return None if current in (self.capture_page, self.loading_page) else current
+
+    def content_slide_active(self):
+        # The session is known before the first deferred camera-start callback.
+        # During a normal file open, keep the camera until verification succeeds.
+        page = self._current_trial()
+        if page is None and self._page_load is not None:
+            page = self._page_load.get("page")
+        return bool(page is not None and page.session.workspace_options.get("mode") == "content"
+                    and page.session.active_slide_id)
+
+    def pause_for_content_slide(self):
+        if not self.content_slide_active():
+            return
+        # Preserve the user's capture preference for camera pages. Cancelling
+        # the trial subscription alone leaves the capture backend running.
+        self._auto_start_after_paint = False
+        self._restart_pending = False
+        manager = self.host._capture_manager
+        if manager.is_preview_active() and not manager.is_stopping():
+            self._want_capture = True
+        if (manager.is_preview_active() or manager.is_starting()
+                or getattr(self.host, "_capture_start_context", None) is not None):
+            self.host.stop_live_preview()
+        self.refresh_capture_state()
 
     def _cancel_page_load(self):
         self._page_generation += 1
@@ -327,10 +423,14 @@ class AcquisitionWorkbench(QWidget):
         self._set_load_state("ready")
         self.record_transition_phase("page_interactive")
         self.host._update_history_action_states()
-        if self.host._capture_manager.is_preview_active() and not self.host._capture_manager.is_stopping():
+        if getattr(page, "slides", None) and page.slides.active:
+            self.pause_for_content_slide()
+            page.slides.restore()
+        elif self.host._capture_manager.is_preview_active() and not self.host._capture_manager.is_stopping():
             page._start_camera()
         else:
             page.controller.unavailable("等待采集画面；可在上方选择设备并重试。")
+        self.refresh_capture_state()
         if self._entered:
             QTimer.singleShot(0, page, page.ensure_live_excel)
 
@@ -338,7 +438,6 @@ class AcquisitionWorkbench(QWidget):
         color = self.palette().windowText().color().name()
         for index, icon in enumerate(("acquisition", "content_trial", "diameter_trial")):
             self.navigation.setTabIcon(index, themed_icon(icon, color=color))
-        self.trial_panel_button.setIcon(themed_icon("content_trial", color=color))
         self.device_button.setIcon(themed_icon("capture_device", color=color))
         self.capture_button.setIcon(themed_icon(
             "stop_capture" if self.host._capture_manager.is_preview_active() else "start_capture", color=color))
@@ -410,6 +509,8 @@ class AcquisitionWorkbench(QWidget):
             self.records.bind(trial)
             self._present_trial_sidebar(trial)
             QTimer.singleShot(0, trial, trial.ensure_live_excel)
+        else:
+            self._place_view_controls(None)
         recovery = getattr(self.host, "_trial_recovery", None)
         if first_entry and auto_start and not (recovery is not None and recovery.reviewing):
             self._want_capture = True
@@ -463,6 +564,12 @@ class AcquisitionWorkbench(QWidget):
     def suspend_trial(self, reason):
         trial = self._current_trial()
         if trial is None:
+            return True
+        if getattr(trial, "slides", None) and trial.slides.active:
+            trial.slides.save_view()
+            if self._switching:
+                trial.slides.cancel_open()
+                trial.controller.end_field(reason)
             return True
         trial.controller.cancel_draft()
         trial.controller.end_field(reason)
@@ -535,6 +642,7 @@ class AcquisitionWorkbench(QWidget):
             if index == 0:
                 self.host._preview_ruler_key = None
                 self.pages.setCurrentWidget(self.capture_page)
+                self.refresh_capture_state()
                 self._set_load_state("ready")
                 self.record_transition_phase("page_interactive")
                 frame = self.host._capture_manager.latest_preview_frame()
@@ -564,6 +672,8 @@ class AcquisitionWorkbench(QWidget):
             self._switching = False
 
     def request_start(self):
+        if self.content_slide_active():
+            return
         self._want_capture = True
         self._error_message = ""
         manager = self.host._capture_manager
@@ -582,11 +692,17 @@ class AcquisitionWorkbench(QWidget):
         manager = self.host._capture_manager
         trial = self._current_trial()
         if (self._entered and trial is not None and manager.is_preview_active()
+                and not (getattr(trial, "slides", None) and trial.slides.active)
                 and not manager.is_stopping() and trial.source is None):
             trial._start_camera()
 
     def toggle_capture(self):
         manager = self.host._capture_manager
+        if self.content_slide_active() and not manager.is_preview_active() and not manager.is_stopping():
+            page = self._current_trial()
+            if page is not None:
+                page.slides.camera()
+            return
         if manager.is_stopping() and manager.current_capture_state() == "faulted":
             self._want_capture = False
             self._restart_pending = False
@@ -627,6 +743,9 @@ class AcquisitionWorkbench(QWidget):
         elif state.state == "streaming":
             self._error_message = ""
             self.feedback.hide()
+        elif state.state == "stopped" and self._restart_pending:
+            # A cancelled open can finish without ever publishing a preview.
+            QTimer.singleShot(0, self, self._restart_if_requested)
         self.refresh_capture_state()
 
     def show_error(self, message):
@@ -646,7 +765,9 @@ class AcquisitionWorkbench(QWidget):
             label = {"enumerate": "查找设备中", "open_device": "连接中", "first_frame": "等待第一帧"}.get(
                 manager.current_capture_stage(), label)
         retry_stop = stopping and state == "faulted"
-        self.capture_button.setText("重试停止" if retry_stop else "停止中…" if stopping else "停止采集" if active else "重试采集" if self._error_message else "开始采集")
+        slide_only = self.content_slide_active()
+        self.capture_button.setText("重试停止" if retry_stop else "停止中…" if stopping else "停止采集" if active else
+                                    "切回相机" if slide_only else "重试采集" if self._error_message else "开始采集")
         self.capture_button.setEnabled(not stopping or retry_stop)
         emphasis = "stop" if active or stopping else "primary"
         if self.capture_button.property("emphasis") != emphasis:
@@ -658,9 +779,18 @@ class AcquisitionWorkbench(QWidget):
             self.device_status.setProperty("statusTone", tone)
             self.device_status.style().unpolish(self.device_status)
             self.device_status.style().polish(self.device_status)
+        trial = self._current_trial()
+        viewing_slide = bool(getattr(trial, "slides", None) and trial.slides.active)
+        if slide_only and not active and not stopping and state != "faulted":
+            label = "已停止"
+        elif viewing_slide and state == "streaming":
+            label = "后台采集"
         self.device_status.setText(("● " if state == "streaming" else "") + (device.name if device else "未选择设备") + " · " + label)
         self.device_status.setToolTip(self.device_status.text())
-        if active and not stopping and not self._error_message:
+        if slide_only and self._error_message and (active or stopping):
+            self.feedback.setText(self._error_message)
+            self.feedback.show()
+        elif viewing_slide or (active and not stopping and not self._error_message):
             self.feedback.hide()
         elif not active and not self._error_message and not self._restart_pending:
             self.feedback.setText("选择可用的采集设备后点击开始；进入试验后选择标尺即可测量。" if device else "尚未发现采集设备。连接设备后，打开“设备设置”刷新列表，再重试采集。")

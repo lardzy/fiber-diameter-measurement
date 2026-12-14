@@ -8,13 +8,13 @@ import math
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
-    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableView, QVBoxLayout,
+    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QTableView, QVBoxLayout,
 )
 
 from fdm.live_experiment.recalibration import (
     RecalibrationStaleError, Ruler, capture_row, preview_diameter, same_recalibration_inputs,
 )
-from fdm.ui.trial_records import _record_time
+from fdm.ui.trial_records import _record_time, record_frame_info
 from fdm.ui.widgets import FlowLayout
 
 
@@ -37,7 +37,7 @@ class _Prediction:
 class _Records(QAbstractTableModel):
     totalsChanged = Signal()
     headers = ("选用", "序号", "测量时间", "当前直径 (µm)", "预计直径 (µm)", "原标尺 (µm/px)",
-               "目标标尺 (µm/px)", "核对", "操作者", "方向", "类别", "视场")
+               "目标标尺 (µm/px)", "核对", "操作者", "方向", "类别", "视场", "图像来源")
 
     def __init__(self, session, parent):
         super().__init__(parent)
@@ -49,7 +49,7 @@ class _Records(QAbstractTableModel):
         # Freeze the membership at open. A new measurement arriving during
         # review must never silently join this correction, even on refresh.
         self.initial_ids = tuple(session.measurements)
-        self.filters = (None,) * 4
+        self.filters = (None,) * 5
         self.refresh()
 
     def refresh(self):
@@ -67,6 +67,11 @@ class _Records(QAbstractTableModel):
         self.material_names = {(op.id, direction, m.id): m.name for op in self.session.operators.values()
                                for direction, group in op.materials.items() for m in group}
         self.times = {}
+        self.sources = {key: self.source_id(row.record) for key, row in self.rows.items()}
+        self.source_names = {}
+        for source in dict.fromkeys(self.sources.values()):
+            info = self.session.slide_sources.get(source, {})
+            self.source_names[source] = (f"{info.get('name') or '数字切片'} · {source[:8]}" if source else "相机")
         self.field_names = {"": "未记录视场"}
         for key in self.order:
             field = self.rows[key].record.field_id
@@ -88,14 +93,18 @@ class _Records(QAbstractTableModel):
                 self.times[key] = "未知"
         return self.times[key]
 
+    def source_id(self, record):
+        return record_frame_info(self.session, record).get("slide_id") or ""
+
     def _filter_rows(self):
-        operator, direction, field, ruler = self.filters
+        operator, direction, field, ruler, source = self.filters
         self.visible = []
         for key in self.order:
             row = self.rows[key]
             r = row.record
             if ((operator is None or r.operator_id == operator) and (direction is None or r.direction == direction)
                     and (field is None or r.field_id == field)
+                    and (source is None or self.sources[key] == source)
                     and (ruler is None or (row.old_ruler or "missing") == ruler)):
                 self.visible.append(key)
 
@@ -200,7 +209,8 @@ class _Records(QAbstractTableModel):
         pred = self.predictions[key]
         record = row.record
         if role == Qt.ItemDataRole.ToolTipRole:
-            return f"记录 {key}\n视场 {record.field_id or '未知'}\n{pred.message or '当前直径作为换算起点'}"
+            return (f"记录 {key}\n图像来源 {self.source_names[self.sources[key]]}\n"
+                    f"视场 {record.field_id or '未知'}\n{pred.message or '当前直径作为换算起点'}")
         if role != Qt.ItemDataRole.DisplayRole:
             return None
         if col == 7:
@@ -211,6 +221,8 @@ class _Records(QAbstractTableModel):
             return self.operator_names.get(record.operator_id, record.operator_id)
         if col == 10:
             return self.material_names.get((record.operator_id, record.direction, record.material_id), record.material_id)
+        if col == 12:
+            return self.source_names[self.sources[key]]
         return {0: "", 1: self.numbers[key], 2: self._time_text(key), 3: f"{record.diameter_um:.9g}",
                 4: f"{pred.value:.9g}" if pred.value is not None else "—",
                 5: _ruler_text(row.old_ruler or self.supplied.get(key)),
@@ -279,8 +291,11 @@ class TrialRecalibrationDialog(QDialog):
         filters = FlowLayout()
         layout.addLayout(filters)
         self.operator_filter, self.direction_filter, self.field_filter, self.ruler_filter = [self._combo() for _ in range(4)]
-        self._filters = (self.operator_filter, self.direction_filter, self.field_filter, self.ruler_filter)
-        for combo in self._filters:
+        self.image_source_filter = self._combo()
+        self.image_source_filter.setAccessibleName("图像来源筛选")
+        self._filters = (self.operator_filter, self.direction_filter, self.field_filter, self.ruler_filter,
+                         self.image_source_filter)
+        for combo in (self.image_source_filter, *self._filters[:-1]):
             filters.addWidget(combo)
         self.filtered_button = self._button("只选筛选结果", lambda: self.model.select_exactly(self.model.visible))
         filters.addWidget(self.filtered_button)
@@ -291,8 +306,9 @@ class TrialRecalibrationDialog(QDialog):
         self.records_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.records_table.verticalHeader().hide()
         self.records_table.setAlternatingRowColors(True)
-        for i, width in enumerate((46, 50, 150, 107, 107, 144, 144, 135, 88, 55, 90, 140)):
+        for i, width in enumerate((46, 50, 150, 107, 107, 144, 144, 135, 88, 55, 90, 140, 180)):
             self.records_table.setColumnWidth(i, width)
+        self.records_table.horizontalHeader().moveSection(12, 2)
         layout.addWidget(self.records_table, 1)
         select = QHBoxLayout()
         layout.addLayout(select)
@@ -303,6 +319,7 @@ class TrialRecalibrationDialog(QDialog):
         select.addWidget(self.highlighted_button)
         select.addStretch()
         self.summary_label = QLabel(self)
+        self.summary_label.setTextFormat(Qt.TextFormat.PlainText)
         self.summary_label.setWordWrap(True)
         select.addWidget(self.summary_label)
 
@@ -336,6 +353,11 @@ class TrialRecalibrationDialog(QDialog):
 
         self._populate_rulers(current_ruler, None)
         self._populate_filters()
+        if any(self.model.source_names):
+            current = self._active_source()
+            self.image_source_filter.setCurrentIndex(max(0, self.image_source_filter.findData(current)))
+            self._filter()
+            self.model.select_exactly(k for k in self.model.visible if self.model.sources[k] == current)
         for combo in self._filters:
             combo.currentIndexChanged.connect(self._filter)
         self.target_combo.currentIndexChanged.connect(lambda: self.model.set_target(self.target_combo.currentData()))
@@ -391,7 +413,20 @@ class TrialRecalibrationDialog(QDialog):
                                                        if k in fields]], values[2])
         rulers = dict.fromkeys(r.old_ruler for r in rows)
         self._fill(self.ruler_filter, [("全部原标尺", None), *[(_ruler_text(r), r or "missing") for r in rulers]], values[3])
+        self._fill(self.image_source_filter, [("全部图像来源", None),
+                   *((name, source) for source, name in self.model.source_names.items())], values[4])
+        self.image_source_filter.setVisible(any(self.model.source_names))
+        self.records_table.setColumnHidden(12, not any(self.model.source_names))
         self.missing_group.setVisible(None in rulers)
+
+    def _active_source(self):
+        return getattr(getattr(self.parentWidget(), "slides", None), "source_id", "") or ""
+
+    def _checked_scope(self):
+        sources = Counter(self.model.sources[k] for k in self.model.checked)
+        names = "、".join(f"{self.model.source_names[k]}（{n}）" for k, n in sorted(sources.items()))
+        hidden = len(self.model.checked.difference(self.model.visible))
+        return sources, names, hidden
 
     def _manual(self, combo):
         dialog = _ManualRuler(self)
@@ -426,6 +461,17 @@ class TrialRecalibrationDialog(QDialog):
         count = len(self.model.checked)
         issues = self.model.issues
         details = [f"已选 {count} / {len(self.model.rows)} 条实测"]
+        sources, names, hidden = self._checked_scope()
+        if any(self.model.source_names) and count:
+            details.append(names if len(sources) == 1 else f"涉及 {len(sources)} 个图像来源")
+            if hidden:
+                details.append(f"含筛选外 {hidden} 条")
+        self.summary_label.setToolTip(names)
+        future_allowed = set(sources) == {self._active_source()}
+        if not future_allowed:
+            self.future_checkbox.setChecked(False)
+        self.future_checkbox.setEnabled(future_allowed)
+        self.future_checkbox.setToolTip("" if future_allowed else "仅选中当前图像来源的测量时可将新标尺用于后续测量")
         for issue, label in (("missing", "待补原尺"), ("invalid", "无法换算"), ("outside", "越限")):
             if issues[issue]:
                 details.append(f"{label} {issues[issue]} 条")
@@ -470,6 +516,20 @@ class TrialRecalibrationDialog(QDialog):
 
     def _apply(self):
         if not self.apply_button.isEnabled():
+            return
+        sources, names, hidden = self._checked_scope()
+        if any(self.model.source_names) and (len(sources) > 1 or hidden):
+            question = (f"实际勾选的图像来源为 {names}。\n共有 {len(self.model.checked)} 条实测，"
+                        f"其中 {hidden} 条在当前筛选范围外。是否将目标标尺应用到全部勾选记录？")
+            if QMessageBox.question(self, "核对标尺换算范围", question,
+                                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+        if (any(self.model.source_id(self.model.rows[k].record) != self.model.sources[k] for k in self.model.checked)
+                or (self.future_checkbox.isChecked() and set(sources) != {self._active_source()})):
+            self.status_label.setText("图像来源已变化，请刷新预览后重试。")
+            self._stale = True
+            self._update_state()
             return
         rows = [self.model.rows[key] for key in self.model.order if key in self.model.checked]
         supplied = {key: self.model.supplied[key] for key in self.model.checked if key in self.model.supplied}

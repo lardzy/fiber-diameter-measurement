@@ -16,6 +16,7 @@ from test_live_experiment_content_workspace import workspace, make_session, pres
 
 class OfflineExcel(QObject):
     changed = Signal(str)
+    sampleEdited = Signal(object, object)
 
     def ensure(self, session):
         pass

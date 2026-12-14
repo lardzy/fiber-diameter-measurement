@@ -235,6 +235,42 @@ def test_hidden_panel_defers_scrolling_but_keeps_both_types_current(panel):
     panel.table.scrollToBottom.assert_called_once()
 
 
+def test_slide_source_and_focus_columns_follow_each_record_and_retain_widths(panel):
+    data = session()
+    data.fields["camera"] = {"source_id": "camera:Test"}
+    camera = data.add_measurement(20, "wool", field_id="camera")
+    panel.set_session(data)
+    panel.show()
+    events()
+    table = panel.table
+    table.setColumnWidth(7, 132)
+    assert table.isColumnHidden(9) and table.isColumnHidden(10)
+    data.slide_sources["slide"] = {"name": "竹浆.fdmslide"}
+    data.fields["first"] = {"slide_id": "slide", "focus_index": 0}
+    count = data.adjust_count("wool", 1, field_id="first")
+    mark = data.add_measurement(21, "wool", field_id="recovered",
+        provenance={"frame_metadata": {"slide_id": "slide", "focus_index": 3}})
+    panel.sync()
+    events()
+    assert table.isColumnHidden(7) and panel.column_widths()[7] == 132
+    assert not table.isColumnHidden(9) and not table.isColumnHidden(10)
+    for key, source, plane in ((("measurement", camera.id), "相机 · Test", "—"),
+                               (("count", count.id), "竹浆.fdmslide", "第 1 层"),
+                               (("measurement", mark.id), "竹浆.fdmslide", "第 4 层")):
+        row = panel.model.rows_by_key[key]
+        assert panel.model.index(row, 9).data() == source
+        assert panel.model.index(row, 10).data() == plane
+        assert source in panel.model.index(row, 2).data(Qt.ItemDataRole.ToolTipRole)
+    table.setColumnWidth(9, 218)
+    panel.resize(1024, 350)
+    events()
+    assert table.columnWidth(7) == 132
+    panel.set_session(session())
+    assert table.isColumnHidden(9) and panel.column_widths()[9] == 218
+    panel.set_session(data)
+    assert table.columnWidth(9) == 218
+
+
 def test_open_reset_filters_and_count_actions_are_typed(panel):
     data = session()
     measurement = data.add_measurement(20, "wool")
@@ -427,6 +463,8 @@ def test_preferences_restore_columns_float_geometry_and_reset_layout(presenter, 
     controller.flush_preferences()
     persisted = json.loads(controller.preferences_path.read_text())
     assert persisted["columns"][2] == 150
+    # Existing layout files contain only the nine original columns.
+    persisted["columns"] = persisted["columns"][:9]
     # Simulate the monitor that hosted the tool window being disconnected.
     persisted["floating_geometry"] = [100000, 100000, 900, 600]
     path = tmp_path / "restored.json"
@@ -440,6 +478,7 @@ def test_preferences_restore_columns_float_geometry_and_reset_layout(presenter, 
         events()
         assert other.dock.isFloating()
         assert other.table.columnWidth(2) == 150
+        assert other.panel.column_widths()[9:] == list(TrialRecordsPanel.DEFAULT_COLUMNS[9:])
         assert any(screen.availableGeometry().contains(other.dock.geometry()) for screen in QApplication.screens())
         other.reset_layout()
         assert other.preferences["position"] == "left"

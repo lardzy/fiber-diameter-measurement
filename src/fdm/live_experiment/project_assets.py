@@ -1,4 +1,4 @@
-"""Verified evidence assets inside the existing project asset directory."""
+"""Verified trial evidence and digital slide assets inside the project directory."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -7,6 +7,7 @@ import hashlib
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from fdm.atomic_io import atomic_copy_file
+from .slide_sources import hydrate_slide_sources, rebase_slide_sources, stage_slide_sources
 
 
 def _asset_extension(evidence: dict, path: Path, *, inspect_file: bool = False) -> str:
@@ -83,6 +84,7 @@ def stage_experiment_assets(payload: dict, root: Path, created: list[Path]) -> d
     output["live_experiments"] = experiments
     copied = {}
     for session in experiments:
+        stage_slide_sources(session, root, created)
         records = session.get("measurements", [])
         if isinstance(records, dict):
             records = records.values()
@@ -138,6 +140,7 @@ def rebase_experiment_assets(experiments, saved_payload: dict, root: Path) -> No
         session = sessions.get(snapshot["id"])
         if session is None:
             continue
+        rebase_slide_sources(session, snapshot, root)
         records = snapshot.get("measurements", [])
         if isinstance(records, dict):
             records = records.values()
@@ -180,6 +183,7 @@ def hydrate_experiment_assets(experiments, root: Path) -> None:
     root = root.resolve()
     verified = {}
     for session in experiments:
+        hydrate_slide_sources(session, root)
         for record_id, record in list(session.measurements.items()):
             evidence = record.evidence
             if not evidence or evidence.get("state") != "saved":

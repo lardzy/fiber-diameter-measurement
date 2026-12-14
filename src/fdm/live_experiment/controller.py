@@ -82,6 +82,22 @@ class MeasurementIntent:
     range_decision_source: str | None = None
     range_original_material_id: str | None = None
 
+    def __post_init__(self):
+        # XY/Z can change while the edge fit or the range review is pending.
+        # Bind to the exact frame used at submission, never the later viewport.
+        frame = self.token.frame
+        info = frame.metadata
+        if not frame.live and info.get("slide_field_id") and self.source_field_id is None:
+            self.source_field_id = info["slide_field_id"]
+            self.source_field_metadata = dict(
+                slide_id=info["slide_id"], slide_origin=list(info["slide_origin"]),
+                focus_index=info["focus_index"], source_id=frame.source_id,
+                source_generation=frame.generation, first_frame_id=frame.frame_id,
+                first_frame_received_at=frame.received_at, operator_id=self.operator_id,
+                direction=self.direction, calibration=dict(x_um=self.calibration.x_um,
+                    y_um=self.calibration.y_um, revision=self.calibration.revision,
+                    source=self.calibration.source))
+
 
 @dataclass(slots=True)
 class _MotionFrame:
@@ -450,6 +466,36 @@ class LiveExperimentController(QObject):
 
     def new_field(self):
         self.end_field("已开始新视场", cause=FieldEndCause.NEW_FIELD)
+
+    def select_slide_field(self, key):
+        """A slide pan changes the mounted pixels but not the trial context."""
+        if getattr(self, "_slide_field", None) != (self.field_epoch, key):
+            self._slide_field = self.field_epoch, key
+            self.field_id = uuid.uuid4().hex
+            self.current_records.clear()
+            self._automatic_cycle_done = False
+            self._automatic_stable_since = time.perf_counter()
+        return self.field_id
+
+    def rebase_slide_draft(self, token):
+        """Use the final plane for both endpoints, fit and evidence."""
+        if not self.draft:
+            return
+        previous, start = self.draft
+        old, new = previous.frame.metadata, token.frame.metadata
+        if (not new.get("slide_id") or old.get("slide_id") != new["slide_id"]
+                or not self._draft_context or not self._context_current(previous, *self._draft_context)
+                or not self.pointer_token_is_current(token)):
+            raise ValueError("测量条件已变化，请重新落点。")
+        if previous.frame is token.frame:
+            return
+        point = tuple(v + a - b for v, a, b in zip(start, old["slide_origin"], new["slide_origin"]))
+        if not all(0 <= value < extent for value, extent in zip(point, token.frame.size)):
+            raise ValueError("起点已保留，请平移至两点处于同一原始视场后再落点。")
+        lease = self._acquire_intent_frame(token.frame)
+        self._release_frame_reference("_draft_lease")
+        self._draft_lease = lease
+        self.draft = token, point
 
     def end_field(self, reason="视场已变化，请重新测量", *, record_end=True,
                   cause=FieldEndCause.CONTEXT):
@@ -1135,6 +1181,13 @@ class LiveExperimentController(QObject):
 
     def _ensure_field(self, intent, created_at):
         field_id = intent.source_field_id or self.field_id
+        previous = self.session.fields.get(field_id)
+        if (previous and previous.get("slide_id") and not previous.get("first_frame_id")
+                and intent.source_field_metadata):
+            # A count-only field can exist before any original pixels have
+            # been presented. Complete its provenance at first measurement.
+            self.session.update_field(field_id, **intent.source_field_metadata)
+            return
         if field_id not in self.session.fields:
             if intent.source_field_metadata is not None:
                 metadata = deepcopy(intent.source_field_metadata)
@@ -1230,7 +1283,10 @@ class LiveExperimentController(QObject):
                 limits = self.session.measurement_range(original.material_id,
                     operator_id=original.operator_id, direction=original.direction)
                 frame = original.token.frame
-                metadata = deepcopy(self.session.fields.get(self.field_id, {})) or dict(
+                field_id = original.source_field_id or self.field_id
+                metadata = deepcopy(original.source_field_metadata or {})
+                metadata.update(deepcopy(self.session.fields.get(field_id, {})))
+                metadata = metadata or dict(
                     source_id=frame.source_id, source_generation=frame.generation,
                     first_frame_id=frame.frame_id, first_frame_received_at=frame.received_at,
                     operator_id=original.operator_id, direction=original.direction,
@@ -1244,7 +1300,7 @@ class LiveExperimentController(QObject):
                 intent = replace(original, lease=lease,
                     range_reclassifications=deepcopy(original.range_reclassifications),
                     evidence_options=deepcopy(original.evidence_options), source_verified=True,
-                    source_field_id=self.field_id, source_field_metadata=metadata,
+                    source_field_id=field_id, source_field_metadata=metadata,
                     range_confirmation=None, range_original_material_id=original.material_id)
                 side = range_side(result["diameter_um"], limits)
                 decisions.append(RangeDecision(intent, deepcopy(result), intent.material_id,
@@ -1710,7 +1766,7 @@ class LiveExperimentController(QObject):
         if (not self.automatic_enabled or not self.automatic_active or not self.automatic_prepared
                 or self._automatic_cycle_done or self._automatic_context is not None
                 or self.state != "ready" or self.presented is None or self.calibration is None
-                or not self.presented.frame.live
+                or not (self.presented.frame.live or self.presented.frame.metadata.get("slide_id"))
                 or not self.calibration.isotropic or self._automatic_stable_since is None
                 or time.perf_counter() - self._automatic_stable_since < .3
                 or self._jobs or self.draft or self.pending_classification or self._confirmation or self.has_range_decisions):

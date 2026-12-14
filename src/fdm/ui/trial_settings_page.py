@@ -3,17 +3,115 @@ from __future__ import annotations
 
 from dataclasses import replace
 from copy import deepcopy
+import re
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import (
-    QColorDialog, QCheckBox, QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout,
-    QLabel, QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget,
+    QColorDialog, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
+    QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QScrollArea, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from fdm.services.optical_config import ALGORITHM_CHOICES, IMAGING_MODE_CHOICES
 from fdm.trial_preferences import TrialPreferences
 from fdm.ui.widgets import NoWheelComboBox, NoWheelDoubleSpinBox, NoWheelFontComboBox, NoWheelSpinBox
+
+
+class TrialFieldMappingDialog(QDialog):
+    """Edit only the selected template's software-side sample and signature mapping."""
+    def __init__(self, mode, preferences, parent=None):
+        from fdm.live_experiment.excel_template import FIELD_LABELS, field_locations, profile_from_preferences
+        super().__init__(parent)
+        self.setWindowTitle(("含量" if mode == "content" else "直径") + "试验 · Excel 字段映射")
+        self.profile = profile_from_preferences(preferences, mode)
+        self.defaults = field_locations(replace(self.profile, field_mapping={}))
+        self.mapping = deepcopy(self.profile.field_mapping)
+        self.editors = {}
+        self.resize(660, 320)
+        layout = QVBoxLayout(self)
+        info = QLabel("样品名称和编号双向同步。软件与 Excel 同时修改时采用 Excel 的值。多个位置同时改成不同内容时以主格为准。主动清空主格也会同步清空。")
+        info.setWordWrap(True)
+        layout.addWidget(info)
+        grid = QGridLayout()
+        for col, label in enumerate(("字段", "工作表", "主格", "其他同步格（逗号分隔）")):
+            grid.addWidget(QLabel(label), 0, col)
+        for row, (key, label) in enumerate(FIELD_LABELS.items(), 1):
+            grid.addWidget(QLabel(label), row, 0)
+            self.editors[key] = []
+            for column, name in enumerate(("工作表", "主格", "其他同步格"), 1):
+                operator = key == "operator" and column == 2
+                editor = QLineEdit(self)
+                editor.setObjectName(f"trialField_{key}_{column}")
+                editor.setAccessibleName(label + ("输出格" if operator else name))
+                self.editors[key].append(editor)
+                grid.addWidget(editor, row, column, 1, 2 if operator else 1)
+                if operator:
+                    editor.setPlaceholderText("留空保留模板签名，或按人员顺序填写，如 B2, D2")
+                    break
+                if column == 2:
+                    editor.setMaximumWidth(80)
+                    editor.setPlaceholderText("如 E1")
+        grid.setColumnStretch(3, 2)
+        grid.setColumnStretch(1, 1)
+        layout.addLayout(grid)
+        note = QLabel("请输入 A1 格式的单元格地址。合并区域填写左上角，避开公式和测量数据区。默认样品位置按参与人数启用，自定义位置全部同步。使用者仅按人员顺序输出，留空时不读取、不写入、不清除。")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.warning = QLabel(self)
+        self.warning.setTextFormat(Qt.TextFormat.PlainText)
+        self.warning.setWordWrap(True)
+        layout.addWidget(self.warning)
+        layout.addStretch(1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel |
+                                   QDialogButtonBox.StandardButton.RestoreDefaults, self)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        buttons.button(QDialogButtonBox.StandardButton.RestoreDefaults).clicked.connect(self._reset)
+        layout.addWidget(buttons)
+        self._populate(field_locations(self.profile))
+
+    def _reset(self):
+        self._populate({**self.defaults, "operator": {"sheet": self.profile.data_sheet, "cells": []}})
+
+    def _populate(self, fields):
+        self.warning.clear()
+        for key, editors in self.editors.items():
+            entry = fields[key]
+            cells = entry["cells"]
+            editors[0].setText(entry["sheet"])
+            if key == "operator":
+                editors[1].setText(", ".join(cells).rstrip(", "))
+            else:
+                editors[1].setText(cells[0] if cells else "")
+                editors[2].setText(", ".join(cells[1:]))
+
+    def accept(self):
+        from fdm.live_experiment.excel_template import field_locations
+        values = {}
+        for key, editors in self.editors.items():
+            sheet = editors[0].text().strip() or self.profile.data_sheet
+            first = editors[1].text().strip()
+            if key == "operator":
+                cells = re.split("[,，、]", first) if first else []
+            else:
+                cells = [first] if first else []
+                others = editors[2].text().strip()
+                if others and not first:
+                    self.warning.setText("设置其他同步格时需同时填写主格。")
+                    return
+                if others:
+                    cells.extend(re.split("[,，、]", others))
+            values[key] = {"sheet": sheet, "cells": cells}
+        try:
+            fields = field_locations(replace(self.profile, field_mapping=values))
+        except ValueError as exc:
+            self.warning.setText(str(exc))
+            return
+        self.mapping = {k: v for k, v in fields.items() if v != self.defaults[k]}
+        if not any(self.defaults["operator"]["cells"]) and not any(fields["operator"]["cells"]):
+            self.mapping.pop("operator", None)
+        super().accept()
 
 
 class TrialTemplateSettings(QWidget):
@@ -54,6 +152,10 @@ class TrialTemplateSettings(QWidget):
             reset.setObjectName("trialTemplateDefault_" + mode)
             reset.clicked.connect(lambda checked=False, current=mode: self.use_default(current))
             row.addWidget(reset)
+            mapping = QPushButton("字段映射…", group)
+            mapping.setObjectName("trialTemplateFields_" + mode)
+            mapping.clicked.connect(lambda checked=False, current=mode: self.edit_fields(current))
+            row.addWidget(mapping)
             row.addStretch(1)
             body.addLayout(row)
             layout.addWidget(group)
@@ -62,6 +164,20 @@ class TrialTemplateSettings(QWidget):
         layout.addWidget(explanation)
         layout.addStretch(1)
         self.refresh()
+
+    def edit_fields(self, mode):
+        try:
+            if mode in self._errors:
+                raise ValueError(self._errors[mode])
+            dialog = TrialFieldMappingDialog(mode, self._values[mode], self)
+        except (ValueError, OSError, RuntimeError) as exc:
+            QMessageBox.warning(self, "无法读取字段映射", str(exc))
+            return
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._values[mode]["field_mapping"] = dialog.mapping
+            self._changed.add(mode)
+            self.refresh()
+        dialog.deleteLater()
 
     def refresh(self):
         from fdm.live_experiment.excel_template import default_template_path

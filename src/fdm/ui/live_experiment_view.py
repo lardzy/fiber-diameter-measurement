@@ -203,7 +203,9 @@ def apply_trial_theme(view):
 
 
 def _add_count_palette_menu(parent_menu, workspace):
-    menu = parent_menu.addMenu("补计浮窗")
+    menu = QMenu("补计浮窗", parent_menu)
+    if not workspace.embedded:
+        parent_menu.addMenu(menu)
     mode_actions = {}
 
     def sync_mode(mode):
@@ -263,8 +265,8 @@ def build_trial_view(v):
 
     root = QWidget(v)
     outer = QVBoxLayout(root)
-    outer.setContentsMargins(8, 8, 8, 4)
-    outer.setSpacing(6)
+    outer.setContentsMargins(6, 2, 6, 2)
+    outer.setSpacing(2)
     v.measure_mode = NoWheelComboBox(root)
     v.measure_mode.addItem("贴边测径", "assisted")
     v.measure_mode.addItem("自由测量", "free")
@@ -282,7 +284,7 @@ def build_trial_view(v):
     image_panel = QWidget(v.body_splitter)
     image_layout = QVBoxLayout(image_panel)
     image_layout.setContentsMargins(0, 0, 0, 0)
-    image_layout.setSpacing(6)
+    image_layout.setSpacing(2)
     v.view_controls = view_controls(image_panel, v.display_choice, "测量画面",
                                     alignment_button=v.alignment_button)
     image_layout.addWidget(v.view_controls)
@@ -641,8 +643,11 @@ def build_trial_view(v):
         control.setFixedWidth(32)
         control.setAccessibleName(label)
         control.setToolTip(label)
-    v.records_toggle = button("记录", lambda: v._show_records(), actions, "results")
-    v.records_toggle.setCheckable(True)
+    v.records_toggle = getattr(v.host, "_trial_records_button", None) if v.embedded else None
+    if v.records_toggle is None:
+        # Standalone windows do not share the application's command bar.
+        v.records_toggle = button("记录", v._show_records, actions, "results")
+        v.records_toggle.setCheckable(True)
     actions.addStretch(1)
     v.save_button = button("保存", v._save_project, actions, "save_project")
     v.save_button.setAccessibleName("保存项目")

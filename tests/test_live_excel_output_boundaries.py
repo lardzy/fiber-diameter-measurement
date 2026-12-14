@@ -306,7 +306,12 @@ def test_reoutput_preserves_report_fields_but_explicit_actions_choose_them(coord
     manager.update(session)
     before = len(transport.requests)
     wait_until(app, lambda: manager.flush(session))
-    assert len(transport.requests) == before
+    assert len(transport.requests) == before + 1
+    patch = transport.requests[-1][4]
+    assert patch['field_patch'] == {'sample_name': [{'field': 'sample_name', 'sheet': '原始数据',
+                                                      'cell': 'E1', 'value': '后续名称'}]}
+    assert not patch['cells'] and not patch['blocks'] and not patch['clears']
+    assert 'report_settings' not in patch
     manager.resync(session)
     wait_until(app, lambda: manager.flush(session))
     full = transport.requests[-1][4]

@@ -69,6 +69,7 @@ SUPPORTED_PROJECT_REQUIRED_FEATURES = frozenset(
         "image-watermark/v1",
         "image-watermark-datetime/v1",
         "live-experiments/v1",
+        "trial-slide-sources/v1",
     }
 )
 
@@ -2565,6 +2566,8 @@ class ProjectState:
             features.append("analysis-artifacts/v2")
         if self.live_experiments:
             features.append("live-experiments/v1")
+        if any(getattr(trial, "slide_sources", None) for trial in self.live_experiments):
+            features.append("trial-slide-sources/v1")
         if any(document.construction_entities for document in self.documents):
             features.append("construction-geometry/v1")
         if any(document.professional_features or document.professional_measurements for document in self.documents):

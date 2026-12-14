@@ -174,3 +174,46 @@ def test_without_current_or_saved_rulers_operator_can_enter_both_scales():
         assert dialog.model.predictions[key].value == 17.6 and dialog.apply_button.isEnabled()
     finally:
         dialog.close()
+
+
+def test_image_sources_scope_filters_confirmation_and_future_ruler(monkeypatch):
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QWidget, QMessageBox
+
+    session, keys = _sample()
+    session.slide_sources = {"sheet": {"name": "竹浆"}}
+    session.update_field("C", slide_id="sheet")
+    parent = QWidget()
+    parent.slides = SimpleNamespace(source_id="sheet")
+    calls, questions = [], []
+    dialog = TrialRecalibrationDialog(session, [NEW], OLD, parent,
+        apply_changes=lambda rows, target, **kwargs: calls.append(([r.record.id for r in rows], kwargs["use_for_future"])))
+    try:
+        assert dialog.image_source_filter.currentData() == "sheet"
+        assert dialog.model.visible == [keys[-1]] and dialog.model.checked == {keys[-1]}
+        assert dialog.future_checkbox.isEnabled()
+        dialog.future_checkbox.setChecked(True)
+        _choose(dialog.image_source_filter, None)
+        _choose(dialog.ruler_filter, OLD)
+        dialog.filtered_button.click()
+        assert not dialog.future_checkbox.isEnabled() and not dialog.future_checkbox.isChecked()
+        dialog.model.select_exactly([keys[0], keys[-1]])
+        assert "筛选外 1" in dialog.summary_label.text()
+        monkeypatch.setattr(QMessageBox, "question",
+            lambda parent, title, text, *args: questions.append(text) or QMessageBox.StandardButton.No)
+        dialog.apply_button.click()
+        assert not calls and "竹浆" in questions[0] and "相机" in questions[0]
+        _choose(dialog.ruler_filter, None)
+        _choose(dialog.image_source_filter, "sheet")
+        dialog.filtered_button.click()
+        dialog.future_checkbox.setChecked(True)
+        parent.slides.source_id = ""
+        dialog.apply_button.click()
+        assert not calls and "来源已变化" in dialog.status_label.text()
+        dialog.refresh_button.click()
+        assert not dialog.future_checkbox.isEnabled()
+        dialog.apply_button.click()
+        assert calls == [([keys[-1]], False)]
+    finally:
+        dialog.close()
+        parent.close()

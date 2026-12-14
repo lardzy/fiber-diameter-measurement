@@ -24,7 +24,7 @@ def test_content_sidebar_navigation_keeps_session_and_user_visibility(harness):
     hub = harness.hub
     sidebar = hub.trial_sidebar
     assert sidebar.workspace is page and sidebar.is_open
-    assert hub.trial_panel_button.isVisible() and hub.trial_panel_button.isChecked()
+    assert hub.sidebar_action.isVisible() and hub.sidebar_action.isChecked()
     assert page.body_splitter.count() == 1
     original_session = page.session
     sidebar.set_position("floating")
@@ -35,16 +35,16 @@ def test_content_sidebar_navigation_keeps_session_and_user_visibility(harness):
     assert hub.select_page(0)
     settle()
     assert not sidebar.is_open and sidebar.preferences["visible"]
-    assert not hub.trial_panel_button.isVisible()
+    assert not hub.sidebar_action.isVisible()
     assert harness.select(1) is page
     assert page.session is original_session and sidebar.is_open
-    QTest.mouseClick(hub.trial_panel_button, Qt.MouseButton.LeftButton)
+    hub.sidebar_action.trigger()
     settle()
     assert not sidebar.is_open and not sidebar.preferences["visible"]
     harness.select(0)
     harness.select(1)
     assert not sidebar.is_open
-    QTest.mouseClick(hub.trial_panel_button, Qt.MouseButton.LeftButton)
+    hub.sidebar_action.trigger()
     settle()
     assert sidebar.is_open
 
@@ -56,12 +56,12 @@ def test_diameter_keeps_original_sidebar_and_rejected_switch_keeps_dock(harness,
     monkeypatch.setattr(content, "_confirm_trial_navigation", lambda: False)
     assert hub.select_page(2) is False
     assert hub.pages.currentWidget() is content and sidebar.is_open
-    assert hub.trial_panel_button.isVisible()
+    assert hub.sidebar_action.isVisible()
     monkeypatch.setattr(content, "_confirm_trial_navigation", lambda: True)
     diameter = harness.select(2)
     assert diameter.body_splitter.count() == 2
     assert diameter.trial_sidebar.parentWidget() is diameter.body_splitter
-    assert not sidebar.is_open and not hub.trial_panel_button.isVisible()
+    assert not sidebar.is_open and not hub.sidebar_action.isVisible()
     assert harness.select(1) is content
     assert sidebar.is_open and sidebar.workspace is content
 
@@ -91,18 +91,18 @@ def test_floating_controls_route_digits_history_and_editors_to_current_trial(har
     control = harness.hub.trial_sidebar
     control.set_position("floating")
     control.dock.activateWindow()
-    page.records_toggle.setFocus()
+    page.save_button.setFocus()
     settle()
     assert QApplication.activeWindow() is control.dock
     assert page._measurement_focus_allowed()
     before = len(page.session.count_adjustments)
-    QTest.keyClick(page.records_toggle, Qt.Key.Key_1)
+    QTest.keyClick(page.save_button, Qt.Key.Key_1)
     settle()
     assert len(page.session.count_adjustments) == before + 1
-    QTest.keyClick(page.records_toggle, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClick(page.save_button, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
     settle()
     assert len(page.session.count_adjustments) == before
-    QTest.keyClick(page.records_toggle, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClick(page.save_button, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
     settle()
     assert len(page.session.count_adjustments) == before + 1
     page.sample_details_toggle.setChecked(True)

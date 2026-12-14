@@ -3784,6 +3784,17 @@ class MainWindow(QMainWindow):
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         file_toolbar.addWidget(spacer)
 
+        self._trial_records_action = QAction(themed_icon("results", color=self._tool_icon_color("command")),
+                                             "试验记录", self)
+        self._trial_records_action.setIconText("记录")
+        self._trial_records_action.setToolTip("显示或隐藏当前试验记录")
+        self._trial_records_action.setCheckable(True)
+        self._trial_records_action.setVisible(False)
+        file_toolbar.addAction(self._trial_records_action)
+        self._trial_records_button = file_toolbar.widgetForAction(self._trial_records_action)
+        self._trial_records_button.setObjectName("trialRecordsCommandButton")
+        self._trial_records_button.setAccessibleName("试验记录")
+
         panel_button = QToolButton(self)
         self._panel_command_button = panel_button
         panel_button.setObjectName("panelCommandButton")
@@ -3796,6 +3807,7 @@ class MainWindow(QMainWindow):
             panel_menu.addAction(action)
         panel_menu.addSeparator()
         panel_menu.addAction(self.reset_workspace_layout_action)
+        self._workspace_panel_menu = panel_menu
         panel_button.setMenu(panel_menu)
         file_toolbar.addWidget(panel_button)
         file_toolbar.addAction(self.settings_action)
@@ -5206,13 +5218,13 @@ class MainWindow(QMainWindow):
         from fdm.ui.acquisition_layout import view_controls, configure_status
         from fdm.ui.acquisition_alignment_button import AcquisitionAlignmentButton
         preview_layout = QVBoxLayout(self._preview_page)
-        preview_layout.setContentsMargins(8, 8, 8, 4)
-        preview_layout.setSpacing(6)
+        preview_layout.setContentsMargins(6, 2, 6, 2)
+        preview_layout.setSpacing(2)
         self._preview_body_splitter = QSplitter(Qt.Orientation.Horizontal, self._preview_page)
         preview_image_panel = QWidget(self._preview_body_splitter)
         preview_image_layout = QVBoxLayout(preview_image_panel)
         preview_image_layout.setContentsMargins(0, 0, 0, 0)
-        preview_image_layout.setSpacing(6)
+        preview_image_layout.setSpacing(2)
         self._preview_status_label = QLabel("请选择采集设备并开始实时预览")
         self._preview_status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._preview_display_choice = NoWheelComboBox(self._preview_page)
@@ -13927,6 +13939,7 @@ class MainWindow(QMainWindow):
         for name, icon_name in {
             "_export_command_button": "export", "_add_group_button": "add",
             "_panel_command_button": "results", "_more_command_button": "more",
+            "_trial_records_action": "results",
             "_rename_group_button": "rename", "_add_preset_button": "preset_add",
             "_edit_preset_button": "rename", "_apply_preset_button": "preset_apply",
             "_import_cu_preset_button": "preset_import", "_area_auto_action": "area_auto",
@@ -14223,6 +14236,11 @@ class MainWindow(QMainWindow):
                 if not layout.panel_allowed(key):
                     menu.removeAction(dock.toggleViewAction())
         return menu
+
+    def _set_trial_panel_menu(self, menu: QMenu | None) -> None:
+        self._panel_command_button.setMenu(menu if menu is not None else self._workspace_panel_menu)
+        self._trial_records_action.setVisible(menu is not None)
+        self._schedule_main_command_bar_density_update()
 
     def _sync_workspace_panel_actions(self) -> None:
         for key, action, dock in (
@@ -15788,6 +15806,14 @@ class MainWindow(QMainWindow):
         self.stop_live_preview()
 
     def start_live_preview(self, *, automatic=False, on_ready=None) -> None:
+        hub = getattr(self, "_acquisition_workbench", None)
+        if (self._acquisition_workspace_selected and hub is not None and hub.content_slide_active()):
+            # Global preview commands must not silently start a background
+            # stream or discard a measurement on the current slide.
+            self._sync_live_preview_action()
+            if not automatic:
+                self.statusBar().showMessage("正在使用数字切片，请从“切换来源”选择相机采集。", 5000)
+            return
         if self._capture_manager.is_preview_active() and not self._capture_manager.is_stopping():
             if on_ready is not None:
                 on_ready()

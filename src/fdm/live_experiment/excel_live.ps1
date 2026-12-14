@@ -431,10 +431,94 @@ function Set-Cell($state, [string]$sheetName, [string]$address, $value) {
         # A one-cell matrix follows the same COM Value2 route as bulk input and
         # avoids reflection dispatch. A leading apostrophe keeps strings literal.
         $matrix = [Array]::CreateInstance([object], @([int]1, [int]1))
-        if ($value -is [string]) { $matrix.SetValue(("'" + $value), 0, 0) }
+        if ($value -is [string] -and !$value.Length) { $matrix.SetValue('', 0, 0) }
+        elseif ($value -is [string]) { $matrix.SetValue(("'" + $value), 0, 0) }
         else { $matrix.SetValue([double]$value, 0, 0) }
         $range.Value2 = $matrix
     } finally { Release-Com $range }
+}
+
+function Get-FieldText($state, $cell) {
+    $address = [string]$cell.cell
+    $sheet = [string]$cell.sheet
+    $state.stage = "read mapped field $sheet!$address"
+    $range = $null; $area = $null
+    try {
+        $range = Get-Range $state $sheet $address
+        if ($range.HasFormula) {
+            Failure 'template_mapping' "映射位置包含公式，请在设置中改选输入格 $sheet!$address"
+        }
+        if ($range.MergeCells) {
+            $area = $range.MergeArea
+            if ($range.Row -ne $area.Row -or $range.Column -ne $area.Column) {
+                Failure 'template_mapping' "请选择合并区域的左上角单元格 $sheet!$address"
+            }
+        }
+        $value = $range.Value2
+        if ($null -eq $value) { return '' }
+        # A numeric ID using a zero-padded Excel format must remain textual.
+        if ($value -is [double] -and $cell.field -eq 'sample_number') {
+            $display = [string]$range.Text
+            if ($display -match '^0[0-9]+$') { return $display }
+        }
+        return [string]$value
+    } finally { Release-Com $area; Release-Com $range }
+}
+
+function Sync-SampleFields($state, $payload, $operation) {
+    # Per workbook, retain the last actual value of each cell. Re-read before
+    # writing, including on a busy retry. A successful partial write is ours,
+    # not a new edit from the operator.
+    $now = [DateTime]::UtcNow
+    if ($null -eq $state.sample_groups) {
+        $state.sample_groups=@{}; $state.sample_prior=@{}; $state.sample_edits=@{}
+    }
+    if ($operation -eq 'sync' -and !$payload.field_patch -and $state.next_sample_read -gt $now) { return }
+    foreach ($name in @('sample_name', 'sample_number')) {
+        $incoming = @()
+        if ($operation -in @('open', 'update_report')) {
+            $incoming = @($payload.report_cells | Where-Object { $_.field -eq $name })
+        } elseif ($payload.field_patch -and $null -ne $payload.field_patch.$name) {
+            $incoming = @($payload.field_patch.$name)
+            if (!$incoming.Count) { $state.sample_groups.Remove($name); continue }
+        }
+        if ($incoming.Count) { $state.sample_groups[$name] = $incoming }
+        if (!$state.sample_groups.ContainsKey($name)) { continue }
+        $cells = $state.sample_groups[$name]
+        $current = @{}
+        $changes = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($cell in $cells) {
+            $address = [string]$cell.cell
+            $value = Get-FieldText $state $cell
+            $current[$address] = $value
+            $key = "$name/$address"
+            if ($state.sample_prior.ContainsKey($key)) {
+                if ($state.sample_prior[$key] -cne $value) { [void]$changes.Add($value) }
+            } elseif ($value.Length -gt 0) { [void]$changes.Add($value) }
+        }
+        $primary = $current[[string]$cells[0].cell]
+        if ($changes.Count -eq 1) {
+            foreach ($value in $changes) { $state.sample_edits[$name] = $value }
+        } elseif ($changes.Count -gt 1) {
+            $state.sample_edits[$name] = $primary
+        }
+        $target = $primary
+        if ($incoming.Count) { $target = [string]$incoming[0].value }
+        if ($state.sample_edits.ContainsKey($name)) { $target = $state.sample_edits[$name] }
+        foreach ($cell in $cells) {
+            $address = [string]$cell.cell
+            $key = "$name/$address"
+            $state.sample_prior[$key] = $current[$address]
+            if ($current[$address] -cne $target) {
+                if ((Get-FieldText $state $cell) -cne $current[$address]) {
+                    Failure 'excel_busy' 'Excel sample changed during synchronization. Reading again.'
+                }
+                Set-Cell $state ([string]$cell.sheet) $address $target
+                $state.sample_prior[$key] = $target
+            }
+        }
+    }
+    $state.next_sample_read = $now.AddSeconds(1)
 }
 
 function Book-Metadata($state) {
@@ -563,11 +647,17 @@ function New-Batch($state, $payload, [string]$operation) {
     $ops = [Collections.Generic.List[object]]::new()
     if ($operation -in @('open','update_report')) {
         foreach ($cell in $payload.report_cells) {
-            $ops.Add(@{kind='cell'; family='report'; sheet=(Get-SheetName $cell $payload.profile); address=[string]$cell.cell; value=$cell.value})
+            if ($cell.field -in @('sample_name', 'sample_number')) { continue }
+            $ops.Add(@{kind='cell'; family='report'; sheet=(Get-SheetName $cell $payload.profile); address=[string]$cell.cell; value=$cell.value; field=$cell})
         }
         if ($operation -eq 'update_report' -and $null -ne $payload.report_settings) {
             $ops.Add(@{kind='settings'; family='report'; settings=$payload.report_settings})
             $ops.Add(@{kind='macro'; family='macro'})
+        }
+    }
+    if ($operation -eq 'sync') {
+        foreach ($cell in $payload.field_patch.operator) {
+            $ops.Add(@{kind='cell'; family='report'; sheet=$cell.sheet; address=$cell.cell; value=$cell.value; field=$cell})
         }
     }
     if ($operation -eq 'recalculate') { $ops.Add(@{kind='macro';family='macro'}) }
@@ -600,7 +690,10 @@ function Invoke-BatchOperation($state, $op, $profile) {
     try {
         switch ($op.kind) {
             'clear' { $range = Get-Range $state $op.sheet $op.address; [void]$range.ClearContents() }
-            'cell' { Set-Cell $state $op.sheet $op.address $op.value }
+            'cell' {
+                if ($op.field.field -eq 'operator') { [void](Get-FieldText $state $op.field) }
+                Set-Cell $state $op.sheet $op.address $op.value
+            }
             'block' {
                 $rows = @($op.values)
                 $matrix = [Array]::CreateInstance([object], @([int]$rows.Count, [int]1))
@@ -635,6 +728,7 @@ function Run-Batch($state, $payload, [string]$operation, [bool]$suppressProgress
     }
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $batch = New-Batch $state $payload $operation
+    if (!$batch.done -and $operation -ne 'recalculate') { Sync-SampleFields $state $payload $operation }
     while ($batch.index -lt $batch.ops.Count) {
         $op = $batch.ops[$batch.index]
         $opWatch = [Diagnostics.Stopwatch]::StartNew()
@@ -646,6 +740,8 @@ function Run-Batch($state, $payload, [string]$operation, [bool]$suppressProgress
     }
     if (!$batch.done) {
         $batch.done = $true
+        $batch.sample_edits = $state.sample_edits
+        $state.sample_edits = @{}
         if ($operation -in @('open','sync')) {
             $batch.input_written = $true
             $state.revision = $batch.revision
@@ -660,7 +756,7 @@ function Run-Batch($state, $payload, [string]$operation, [bool]$suppressProgress
     if ($batch.input_written -and !$suppressProgress) {
         # ScreenUpdating was never disabled. This is an input ACK, not a promise
         # that every report formula or an independent user macro has completed.
-        Reply @{event='inputs_written';input_written=$true;input_committed=$true;batch_id=$batch.id;
+        Reply @{event='inputs_written';input_written=$true;input_committed=$true;batch_id=$batch.id;sample_edits=$batch.sample_edits;
             completed_ops=$batch.index;status='synced';elapsed_ms=$watch.Elapsed.TotalMilliseconds}
     }
     $metaWatch = [Diagnostics.Stopwatch]::StartNew()
@@ -669,6 +765,7 @@ function Run-Batch($state, $payload, [string]$operation, [bool]$suppressProgress
     $result.ok = $true
     $result.status = 'synced'
     $result.input_written = $batch.input_written
+    $result.sample_edits = $batch.sample_edits
     $result.input_committed = $batch.input_written
     $result.batch_id = $batch.id
     $result.completed_ops = $batch.index
@@ -749,8 +846,13 @@ try {
                 'recalculate' { $state=Get-State; Reply (Run-Batch $state $payload 'recalculate') }
                 'status' {
                     $state = Get-State
+                    if (!$state.pending) { Sync-SampleFields $state $null 'status' }
                     $state.stage = 'read workbook status'
                     $result = Book-Metadata $state
+                    if (!$state.pending) {
+                        $result.sample_edits = $state.sample_edits
+                        $state.sample_edits = @{}
+                    }
                     $result.ok=$true; $result.status='synced'; $result.warnings=$state.warnings
                     $result.synced_revision=$state.revision
                     Reply $result

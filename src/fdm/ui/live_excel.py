@@ -15,8 +15,8 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout
                                QSizePolicy, QStyle, QToolButton, QVBoxLayout, QWidget)
 
 from fdm.live_experiment.excel_template import (DiameterTemplateProfile, ExcelTemplateError, ExportSnapshot, TemplateProfile,
-                                               template_identity, template_preferences, working_template)
-from fdm.live_experiment.excel_live import PowerShellLiveTransport, input_patch, project_inputs, report_update
+                                               profile_from_preferences, template_identity, template_preferences, working_template)
+from fdm.live_experiment.excel_live import PowerShellLiveTransport, field_patch, input_patch, project_inputs, report_update
 
 
 _EXCEL_ERROR_MESSAGES = {
@@ -79,6 +79,8 @@ class _Link:
     detaching: bool = False
     force_detach: bool = False
     next_poll: float = 0.0
+    final_sample_read: bool = False
+    sample_readback: dict = field(default_factory=dict)
     metadata: dict = field(default_factory=dict)
     pending_template: dict | None = None
     replacing_template: dict | None = None
@@ -90,6 +92,7 @@ class _Link:
 
 class LiveExcelManager(QObject):
     changed = Signal(str)
+    sampleEdited = Signal(object, object)
     _finished = Signal(object)
     _progressed = Signal(object)
 
@@ -172,7 +175,7 @@ class LiveExcelManager(QObject):
                         profile = profile_type(**data['profile'])
                         template = data['template']
                     else:
-                        profile = TemplateProfile.load(preferences.get('mapping'), trial_mode=mode)
+                        profile = profile_from_preferences(preferences, mode)
                         template = Path(selection['path']) if selection is not None else working_template(create=True, trial_mode=mode)
                     if operation in ('open', 'replace') and not Path(template).is_file():
                         raise ExcelTemplateError(f'所选试验 Excel 模板不存在：{template}。请重新选择模板；未使用其他默认模板。',
@@ -202,6 +205,13 @@ class LiveExcelManager(QObject):
                         payload = input_patch(None if force_full or operation == 'open' else previous, projection)
                         if operation == 'open':
                             payload.update(report_update(projection, information=True, settings=False))
+                    if operation == 'sync':
+                        fields = field_patch(previous, projection, readback=options.get('sample_readback'))
+                        if fields:
+                            if payload is None:
+                                payload = {'profile': projection.data()['profile'], 'cells': [], 'blocks': [],
+                                           'clears': [], 'full_sync': False, 'warnings': projection.data()['warnings']}
+                            payload['field_patch'] = fields
                     if payload is None:
                         result = {'ok': True, 'status': 'synced', 'unchanged': True, 'input_written': True}
                     else:
@@ -499,6 +509,15 @@ class LiveExcelManager(QObject):
         if link:
             self.detach(link.session, force=True)
 
+    def request_sample_read(self, session):
+        """Read back edits made just before exporting or ending a linked trial."""
+        link = self._links.get(session.id)
+        if link and link.active and link.connected and not link.detaching:
+            link.final_sample_read = True
+            self._pump()
+            return True
+        return False
+
     def flush(self, session):
         link = self._links.get(session.id)
         if not link:
@@ -509,7 +528,7 @@ class LiveExcelManager(QObject):
             return True
         if link.state == 'detached':
             return True
-        ready = (not link.pending_template and not link.replacing_template and
+        ready = (not link.pending_template and not link.replacing_template and not link.final_sample_read and
                  link.projection is not None and not link.dirty and
                  link.acknowledged_revision == session.revision and
                  not (in_flight and not self._busy_input_confirmed))
@@ -574,6 +593,8 @@ class LiveExcelManager(QObject):
         previous = (link.projection or link.workbook_projection) if link else None
         if operation in ('open', 'sync', 'update_report') and link is not None and link.template_selection is not None:
             options = {**(options or {}), 'template_selection': link.template_selection}
+        if operation == 'sync' and link.sample_readback:
+            options = {**(options or {}), 'sample_readback': link.sample_readback.copy()}
         force_full = bool(link and link.force_full)
         if link and operation in ('open', 'sync') and batch is None:
             link.force_full = False
@@ -663,13 +684,42 @@ class LiveExcelManager(QObject):
                 self._dispatch('', None, 'shutdown')
             return
         for sid, link in self._links.items():
-            if link.connected and link.active and now >= max(link.next_poll, link.retry_at):
+            if (link.connected and link.active and now >= link.retry_at
+                    and (link.final_sample_read or now >= link.next_poll)):
                 link.next_poll = now + 2.0
                 self._dispatch(sid, link, 'status')
                 return
 
+    def _accept_sample_edits(self, link, result):
+        # Only edits observed in this workbook are returned. An unchanged read
+        # must never roll back a newer local edit made during the COM call.
+        edits = result.get('sample_edits')
+        if (not edits or not isinstance(edits, dict) or not link.active or link.detaching
+                or self._closing or link.pending_template or link.replacing_template):
+            return
+        changes = {key: value for key, value in edits.items()
+                   if key in ('sample_name', 'sample_number') and isinstance(value, str)}
+        if not changes:
+            return
+        session = link.session
+        link.sample_readback.update(changes)
+        session.configure_deferred(**changes)
+        self.update(session)
+        self.sampleEdited.emit(session, changes)
+        # An older trial's workbook can stay linked after its page is closed.
+        host = self.parent()
+        project = getattr(host, 'project', None)
+        if project and any(item is session for item in project.live_experiments):
+            workspaces = getattr(host, '_live_experiment_workspaces', {}).values()
+            if not any(w.session is session and not w._closed for w in workspaces):
+                project.mark_extension_changed()
+                recovery = getattr(host, '_trial_recovery', None)
+                if recovery:
+                    recovery.sync(session, None)
+
     def _confirm_input(self, link, revision, projection):
         link.connected = link.ever_connected = True
+        link.sample_readback.clear()
         link.projection = link.workbook_projection = projection
         link.acknowledged_revision = revision
         link.metadata['inputs_written_revision'] = revision
@@ -699,6 +749,7 @@ class LiveExcelManager(QObject):
             # This event is emitted after visible absolute writes, independently
             # of best-effort metadata or template calculation. It is an ACK.
             self._confirm_input(link, batch.revision, batch.projection)
+            self._accept_sample_edits(link, event)
             self._busy_input_confirmed = True
             link.metadata['last_input_batch'] = batch.payload['batch_id']
             link.metadata['write_elapsed_ms'] = event.get('elapsed_ms')
@@ -744,6 +795,8 @@ class LiveExcelManager(QObject):
             if selection and not link.metadata.get('template_identity'):
                 link.metadata['template_identity'] = selection.get('identity')
             self._confirm_input(link, revision, projection)
+            self._accept_sample_edits(link, result)
+            link.final_sample_read = False
             link.next_poll = time.monotonic() + 2.0
             link.state, link.message = 'synced', '已按所选模板建立工作簿；原工作簿保留在 Excel 中'
         else:
@@ -909,12 +962,18 @@ class LiveExcelManager(QObject):
         written = quantitative and (result.get('input_written') is True or
             progress_written)
         if written:
-            self._confirm_input(link, revision, projection)
+            if not progress_written:
+                self._confirm_input(link, revision, projection)
             if batch is not None:
                 link.metadata['last_input_batch'] = batch.payload['batch_id']
             link.pending_batch = None
             if projection is not None:
                 link.metadata['warnings'] = projection.data()['warnings']
+        if result.get('ok') and (not quantitative or written):
+            if not progress_written:
+                self._accept_sample_edits(link, result)
+            if operation in ('status', 'open'):
+                link.final_sample_read = False
         if result.get('ok'):
             if quantitative and not written:
                 # Never promote an unconfirmed or unrelated successful reply to
@@ -995,6 +1054,7 @@ class LiveExcelManager(QObject):
                 link.presentation = None
             if code in ('workbook_closed', 'worker_timeout', 'worker_exited', 'worker_disconnected',
                         'protocol_mismatch', 'unsupported_platform'):
+                link.final_sample_read = False
                 link.connected = link.active = False
                 link.pending_batch = link.pending_auxiliary = None
                 # A stale connection can be noticed by a status poll or input
@@ -1034,10 +1094,11 @@ class ReportInformationDialog(QDialog):
         self.setWindowTitle('更新报表信息')
         self.setMinimumWidth(440)
         layout = QVBoxLayout(self)
-        note = QLabel('仅更新勾选的项目，将覆盖 Excel 中对应的信息；未勾选的内容保持不变。', self)
+        note = QLabel('样品名称和编号双向同步，冲突时以 Excel 为准。仅向已配置的使用者单元格写入姓名。'
+                      '勾选后将同时更新相应的日期或统计设置。', self)
         note.setWordWrap(True)
         layout.addWidget(note)
-        self.information = QCheckBox('样品／人员信息', self)
+        self.information = QCheckBox('样品、日期及已配置的使用者信息', self)
         self.information.setChecked(True)
         layout.addWidget(self.information)
         names = '、'.join(operator.name for operator in session.operators.values()) or '（空）'

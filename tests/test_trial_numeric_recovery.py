@@ -7,7 +7,9 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+from threading import Event, current_thread
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,6 +30,61 @@ def make_session(name="A", mode="content"):
 
 def clean(store):
     assert store.close(), store.status()
+
+
+def test_startup_review_waits_for_writer_disconnect_but_ongoing_edits_do_not(tmp_path, monkeypatch):
+    """Closing a window and opening its successor can overlap on the same WAL."""
+    leaving, active, observer = (TrialRecoveryStore(tmp_path) for _ in range(3))
+    disconnecting, release, reviewing, connecting = Event(), Event(), Event(), Event()
+
+    class PausedExit(sqlite3.Connection):
+        def close(self):
+            disconnecting.set()
+            release.wait(5)
+            super().close()
+
+    def tracked_connect(path, **kwargs):
+        if path == observer.path.absolute().as_uri() + "?mode=ro":
+            connecting.set()
+        if path == leaving.path and current_thread() is leaving._thread:
+            kwargs["factory"] = PausedExit
+        return sqlite3.connect(path, **kwargs)
+
+    def startup():
+        reviewing.set()
+        return observer.candidates()
+
+    monkeypatch.setattr("fdm.live_experiment.recovery.sqlite3",
+                        SimpleNamespace(connect=tracked_connect, Error=sqlite3.Error))
+    first, second = make_session("A"), make_session("B")
+    group = leaving.new_group()
+    leaving.attach(group, first)
+    active.attach(active.new_group(), second)
+    first.adjust_count("wool", 2)
+    assert leaving.flush()
+    second.adjust_count("wool", 1)
+    assert active.flush()
+    try:
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            done = workers.submit(leaving.close)
+            try:
+                assert disconnecting.wait(2)
+                review = workers.submit(startup)
+                assert reviewing.wait(2)
+                second.adjust_count("wool", 3)
+                assert active.flush(timeout=2)
+                assert not connecting.wait(.05)
+            finally:
+                release.set()
+            assert done.result(timeout=2)
+            review.result(timeout=2)  # The owner lock is released after the SQLite connection.
+        assert connecting.is_set()
+        assert [c.group_id for c in observer.candidates()] == [group]
+        assert observer.restore(group)[0].id == first.id
+    finally:
+        clean(active)
+        clean(observer)
+    assert {c.net_count for c in TrialRecoveryStore(tmp_path).candidates()} == {2, 4}
 
 
 def test_two_trials_recover_numeric_rows_context_and_only_safe_metadata(tmp_path):

@@ -1,7 +1,7 @@
 """Immutable Excel input projection and one long-lived STA worker transport.
 
-No Qt, COM or image evidence is part of this contract. Quantitative inputs are
-separate from report information/settings, which Excel owns after initialization.
+No Qt, COM or image evidence is part of this contract. Sample fields, quantitative
+inputs and explicitly requested report controls have separate ownership rules.
 """
 from __future__ import annotations
 
@@ -75,8 +75,12 @@ def project_inputs(snapshot, template, profile, *, method_label=None):
         for column in range(c1, c2 + 1):
             for row in range(r1, r2 + 1):
                 metadata[f'{column_name(column)}{row}'] = None
+    report_cells = []
     for item in request['cells']:
-        metadata[item['cell']] = item['value']
+        if item.get('field') or item['cell'] == profile.date_cell:
+            report_cells.append({'sheet': sheet, **item})
+        else:
+            metadata[item['cell']] = item['value']
     raw = {column_name(column): [] for column in columns}
     record_ids = {column: [] for column in raw}
     if isinstance(profile, DiameterTemplateProfile):
@@ -97,10 +101,6 @@ def project_inputs(snapshot, template, profile, *, method_label=None):
         if row != first:
             raise ValueError('原始数据首行与映射不一致')
         raw[column_name(column)] = [row[0] for row in block['values']]
-    report_addresses = {profile.date_cell, *profile.operator_cells,
-                        *profile.sample_name_cells, *profile.sample_number_cells}
-    report_cells = [{'sheet': sheet, 'cell': address, 'value': metadata.pop(address, None)}
-                    for address in sorted(report_addresses)]
     data = {'template': request['template'], 'trial_kind': request['trial_kind'],
             'profile': request['profile'], 'metadata': metadata, 'raw': raw, 'record_ids': record_ids,
             'warnings': request['warnings'], 'report_cells': report_cells,
@@ -168,6 +168,25 @@ def report_update(projection: InputProjection, *, information=True, settings=Fal
     return {'profile': data['profile'],
             'report_cells': data['report_cells'] if information else [],
             'report_settings': data['report_settings'] if settings else None}
+
+
+def field_patch(previous: InputProjection | None, current: InputProjection, *, readback=None):
+    """Send changed mapping groups only. The first sample cell breaks Excel ties."""
+    def fields(projection):
+        grouped = {}
+        if projection:
+            for cell in projection.data()['report_cells']:
+                if cell.get('field'):
+                    grouped.setdefault(cell['field'], []).append(cell)
+        return grouped
+
+    old, new = fields(previous), fields(current)
+    # A readback changes the workbook baseline before the next app snapshot.
+    # Avoid echoing it, but still send a local edit back to the previous value.
+    for name, value in (readback or {}).items():
+        for cell in old.get(name, ()):
+            cell['value'] = value
+    return {name: new.get(name, []) for name in old.keys() | new.keys() if new.get(name) != old.get(name)}
 
 
 class PowerShellLiveTransport:

@@ -364,6 +364,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         self._palette_states = {}
         self._sample_removal_unsaved = False
         self.source = None
+        self.slides = None
         self._source_retiring = False
         self._closed = False
         self._source_epoch = 0
@@ -441,6 +442,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         self.display_binding.store.changed.connect(self._sync_display_controls)
         self._sync_display_controls()
         self._display_busy = False
+        from fdm.ui.trial_slides import TrialSlides
+        self.slides = TrialSlides(self)
         self._refresh_ruler_choices()
 
     def _initialize_report(self):
@@ -499,7 +502,9 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         self._refresh_operators()
         self.history_model.reset_ids(self.session.measurements)
         self._record_model_revision = self.session.revision
-        if not self.embedded:
+        if self.session.active_slide_id:
+            QTimer.singleShot(0, self, self.slides.restore)
+        elif not self.embedded:
             self._guard(self._load_static)
         self._check_reminders(announce=False)
         self._refresh_persistence_state()
@@ -508,6 +513,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
     def discard_initialization(self):
         """Dispose an unpublished page without saving layout or ending a field."""
         self._closed = True
+        if self.slides:
+            self.slides.close()
         self._shutdown_count_palette()
         for name in ("_refresh_timer", "_view_preferences_timer"):
             timer = getattr(self, name, None)
@@ -646,6 +653,15 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         if not self._closed:
             self._notify_records(keys)
 
+    def select_trial_record(self, record_id: str) -> bool:
+        """Select a slide measurement without changing panel visibility or keyboard focus."""
+        presenter = self._records_presenter()
+        if presenter is None:
+            return False
+        if not self.embedded and presenter.workspace is None:
+            presenter.bind(self)
+        return presenter.select_measurement(self, record_id)
+
     def _show_records(self):
         presenter = self._records_presenter()
         if presenter is not None:
@@ -656,6 +672,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
 
     def _sync_records_toggle(self, visible=None):
         presenter = self._records_presenter()
+        if self.embedded and presenter is not None and presenter.workspace is not self:
+            return
         self.records_toggle.setChecked(bool(presenter is not None
             and presenter.workspace is self and (presenter.is_open if visible is None else visible)))
 
@@ -726,6 +744,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             gallery.resume(self)
 
     def hideEvent(self, event):
+        if self.slides:
+            self.slides.save_view()
         for panel in self.count_palette_windows():
             panel.hide()
         self.controller.configure_automatic(active=False)
@@ -887,6 +907,11 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         if document is None:
             self.statusBar().showMessage("请在主窗口打开图片，或从上方开始采集。")
             return
+        if getattr(document, "document_kind", None) == "digital_slide":
+            self.slides.open_path(document.metadata.get("digital_slide", {}).get("working_path") or document.path)
+            return
+        if self.slides.active and not self.slides.leave():
+            return False
         if not self._stop_source():
             return False
         metadata = {"document_id": document.id, "path": document.path}
@@ -927,6 +952,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         self._refresh_ruler_choices()
 
     def _start_camera(self, *, preserve_field=False):
+        if self.slides and self.slides.active:
+            return False
         from fdm.live_experiment.sources import CameraFrameSource
         if self.source is not None and self.source.__class__.__name__ == "CameraFrameSource":
             return True
@@ -944,7 +971,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         return True
 
     def _receive_frame(self, frame):
-        if self._closed:
+        if self._closed or (self.slides and self.slides.source_id):
             return
         if id(self.host.project) != self.project_identity:
             self.close()
@@ -974,7 +1001,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
 
     def _sync_display_controls(self, *_):
         preferences = self.display_binding.store.preferences
-        self.display_choice.setCurrentIndex(self.display_choice.findData(preferences.mode))
+        mode = self.slides.canvas.display_mode if self.slides and self.slides.canvas else preferences.mode
+        self.display_choice.setCurrentIndex(self.display_choice.findData(mode))
         self.alignment_button.set_alignment(preferences.alignment)
 
     def _select_display_alignment(self, alignment):
@@ -988,6 +1016,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
     def _select_display_mode(self, index):
         mode = self.display_choice.itemData(index)
         try:
+            if self.slides and self.slides.canvas:
+                return self.slides.choose_display(mode)
             if self.controller._jobs or self.controller.pending_classification or self.controller._confirmation or self.controller.candidate_pending_count:
                 raise ValueError("请先完成或取消当前测量／候选，再更换显示模式。")
             if mode == "percent":
@@ -1040,9 +1070,15 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         value = self.ruler_choice.itemData(index)
         if value is None:
             return
+        if self.slides and self.slides.canvas:
+            if value != self.controller.calibration:
+                self._guard(lambda: self.slides.choose_ruler(value))
+            return
         self._apply_measurement_ruler(value)
 
     def _apply_measurement_ruler(self, value):
+        if self.slides and self.slides.canvas:
+            return self.slides.set_ruler(value)
         revision = self.controller.calibration.revision + 1 if self.controller.calibration else 1
         value = replace(value, revision=revision)
         self._pending_calibration = value
@@ -1138,7 +1174,17 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             return
         value = self.controller.calibration
         operator = self.session.operators.get(self.session.active_operator_id)
-        if self.controller.latest_frame is None or self.controller.state == "unavailable":
+        slide = self.slides.canvas if self.slides else None
+        # This row describes setup, not transient frame availability. A slide
+        # pan or focus change must not collapse and reinsert it on every paint.
+        # The canvas shows loading state and gates input on exact pixels.
+        if slide and slide.large_area_browse_active():
+            text = '大范围浏览 · <a href="field">放大到单视场测径</a>'
+        elif slide and value is None:
+            text = '数字切片 · <a href="slide_ruler">确认测量标尺</a>'
+        elif self.session.active_slide_id and not slide:
+            text = '数字切片 · <a href="relink">重新关联原文件</a>'
+        elif not slide and (self.controller.latest_frame is None or self.controller.state == "unavailable"):
             text = '等待画面 · <a href="device">选择或检查采集设备</a>'
         elif value is None:
             text = '下一步 · <a href="ruler">选择测量标尺</a>，或从“管理”导入 CU 标尺。'
@@ -1150,15 +1196,23 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             text = '下一步 · <a href="materials">选择本方向的纤维类别</a>'
         else:
             text = ""
-        self.readiness_label.setText(text)
-        self.readiness_label.setVisible(bool(text))
+        if self.readiness_label.text() != text:
+            self.readiness_label.setText(text)
+        if self.readiness_label.isHidden() == bool(text):
+            self.readiness_label.setVisible(bool(text))
         if self.readiness_label.property("needsRuler") != (value is None):
             self.readiness_label.setProperty("needsRuler", value is None)
             self.readiness_label.style().unpolish(self.readiness_label)
             self.readiness_label.style().polish(self.readiness_label)
 
     def _readiness_action(self, target):
-        if target == "device":
+        if target == "field" and self.slides.canvas:
+            self.slides.canvas.single_field()
+        elif target == "slide_ruler":
+            self.slides.ensure_calibration(change=True)
+        elif target == "relink" and self.session.active_slide_id:
+            self.slides.relink(self.session.active_slide_id)
+        elif target == "device":
             callback = getattr(self.host, "show_capture_device_menu", None)
             if callback is not None:
                 self._guard(callback)
@@ -1619,7 +1673,10 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
     def _count_material(self, material_id, delta):
         if self.mode.currentIndex() != 0:
             return
+        context = self.slides.count_context() if self.slides else None
         event = self.session.adjust_count(material_id, delta, field_id=self.controller.field_id)
+        if context and event.field_id not in self.session.fields:
+            self.session.update_field(event.field_id, **context)
         self._notify_records([("count", event.id)])
         self._changed()
 
@@ -1923,7 +1980,9 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         self._refresh_persistence_state()
         if hasattr(self, "live_excel"):
             self.live_excel.update(self.session)
-        if hasattr(self, "display_binding"):
+        if self.slides and self.slides.canvas:
+            self.slides.repaint()
+        elif hasattr(self, "display_binding"):
             self.display_binding.apply()
         ui_state = (*state, self.controller.field_epoch)
         if ui_state == getattr(self, "_last_ui_change_state", None):
@@ -1975,7 +2034,21 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
                  f"{calibration.x_um:.6g} μm/px" if calibration.isotropic else
                  f"X {calibration.x_um:.6g} / Y {calibration.y_um:.6g} μm/px")
         show_state = self._applied_trial_preferences.show_stability_status or self.controller.state == "unavailable"
-        self.live_state_label.setText(" · ".join([source, *([state] if show_state else []), ruler]))
+        if self.slides and self.slides.active:
+            slide = self.slides.canvas
+            source = "数字切片"
+            if self.slides.loading:
+                state = "核对中"
+            elif slide is None:
+                state = "待重新关联"
+            elif slide.large_area_browse_active():
+                state = "大范围浏览"
+            else:
+                state = "单视场" if slide.ready() else "原图加载中"
+            show_state = True
+            if calibration is None or slide is None:
+                ruler = "待确认标尺" if slide else ""
+        self.live_state_label.setText(" · ".join(filter(None, (source, state if show_state else "", ruler))))
         self._sync_range_dialog()
         pending = self.controller.pending_classification
         previous_pending_id = self._pending_display_id
@@ -2499,7 +2572,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             if hub is not None:
                 hub.pages.addWidget(window)
                 manager = self.host._capture_manager
-                if manager.is_preview_active() and not manager.is_stopping():
+                if not target.active_slide_id and manager.is_preview_active() and not manager.is_stopping():
                     if not window._start_camera():
                         raise RuntimeError("无法接续当前相机画面，已保留当前试验。")
             if remove_current and not self._current_content_trial():
@@ -2540,6 +2613,12 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             hub.pages.removeWidget(self)
             hub.pages.setCurrentWidget(window)
             hub._present_trial_sidebar(window)
+            if hub.content_slide_active():
+                hub.pause_for_content_slide()
+            elif self.session.active_slide_id and hub._want_capture:
+                hub.request_start()
+            else:
+                hub.refresh_capture_state()
         if remove_current:
             window.workflow_tabs.setCurrentIndex(0)
             window._refresh_persistence_state()
@@ -2549,6 +2628,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         """Flush focused editors before a project snapshot or accepted close."""
         if self._closed or id(self.host.project) != self.project_identity:
             return
+        if self.slides:
+            self.slides.save_view()
         if self._statistics_job is not None:
             raise ValueError("组距设置尚未应用，请等待或取消重算后保存。")
         sample_name, sample_number = self.sample.text().strip(), self.sample_number.text().strip()
@@ -2596,6 +2677,14 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         result = self.report_panel.last_report
         if result:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(result["destination"]).parent)))
+
+    def trial_image_extent(self):
+        if self.slides and self.slides.canvas:
+            return self.slides.canvas.native_extent()
+        return None
+
+    def locate_trial_record(self, record_id):
+        self._guard(lambda: self.slides.locate(record_id))
 
     def _measurement_focus_allowed(self):
         focus = QApplication.focusWidget()
@@ -2733,6 +2822,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             event.ignore()
             return
         self._closed = True
+        self.slides.close()
         self._shutdown_count_palette()
         hub = getattr(self.host, "_acquisition_workbench", None)
         sidebar = getattr(hub, "trial_sidebar", None)

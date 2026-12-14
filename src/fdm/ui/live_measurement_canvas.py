@@ -21,6 +21,7 @@ from fdm.ui.trial_label_style import (
 
 
 class LiveMeasurementCanvas(QWidget):
+    displayExtentChanged = Signal()
     pointPressed = Signal(object)
     pointReleased = Signal(object)
     gestureCancelled = Signal()
@@ -231,6 +232,12 @@ class LiveMeasurementCanvas(QWidget):
             scale, _ = self._transform()
             self.setMinimumSize(max(320, math.ceil(self.frame.size[0] * scale)),
                                 max(240, math.ceil(self.frame.size[1] * scale)))
+        # Display preferences are reapplied after every resize. A repeated
+        # application must not undo a manual expansion of the records dock.
+        extent = None if self.frame is None or self.display_mode == "fit" else self.minimumSize()
+        if extent != getattr(self, "_display_extent", None):
+            self._display_extent = extent
+            self.displayExtentChanged.emit()
 
     def _field_changed(self, *_):
         gesture = self._pointer_gesture
@@ -873,7 +880,7 @@ class LiveMeasurementCanvas(QWidget):
             self.cancel_pointer_gesture()
             self.update()
 
-    def mouseMoveEvent(self, event):
+    def move_pointer_gesture(self, event):
         self._trace_pointer("move", event)
         gesture = self._pointer_gesture
         if gesture is not None:
@@ -888,6 +895,9 @@ class LiveMeasurementCanvas(QWidget):
                     # In two-point mode candidate picking is a short click,
                     # never a drag; returning to the line cannot revive it.
                     self.cancel_pointer_gesture(reason="not_a_candidate_click")
+
+    def mouseMoveEvent(self, event):
+        self.move_pointer_gesture(event)
         self.cursor_point = self._point(event)
         hits = self.candidate_hits(event.position())
         self._set_hovered_candidate(hits[0] if len(hits) == 1 else None)

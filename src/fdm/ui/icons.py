@@ -666,6 +666,42 @@ def _draw_display_adjustments(painter: QPainter, color: QColor, rect: QRectF) ->
         )
 
 
+def _draw_source_switch(*, slide: bool) -> Callable[[QPainter, QColor, QRectF], None]:
+    """Show the active source and leave the same corner open for the swap arrows."""
+    def draw(painter: QPainter, color: QColor, rect: QRectF) -> None:
+        painter.setPen(_pen(color, 1.1))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        body = QPainterPath(QPointF(13.5, 7.5))
+        if slide:
+            body.lineTo(13.5, 4)
+            body.quadTo(13.5, 1.5, 11, 1.5)
+            body.lineTo(4, 1.5)
+            body.quadTo(1.5, 1.5, 1.5, 4)
+            painter.drawPolyline(QPolygonF([QPointF(2, 11.5), QPointF(6, 7.5), QPointF(9, 9.5)]))
+            painter.setPen(_pen(color, 2.25))
+            painter.drawPoint(QPointF(9.5, 5))
+            painter.setPen(_pen(color, 1.1))
+        else:
+            body.lineTo(13.5, 5.5)
+            body.quadTo(13.5, 3.5, 11.5, 3.5)
+            body.lineTo(10.5, 3.5)
+            body.lineTo(9, 1.5)
+            body.lineTo(6, 1.5)
+            body.lineTo(4.5, 3.5)
+            body.lineTo(3.5, 3.5)
+            body.quadTo(1.5, 3.5, 1.5, 5.5)
+            painter.drawEllipse(QPointF(7, 8), 2.5, 2.5)
+        body.lineTo(1.5, 11)
+        body.quadTo(1.5, 13.5, 4, 13.5)
+        body.lineTo(6.5, 13.5)
+        painter.drawPath(body)
+        painter.setPen(_pen(color, 1.2))
+        painter.drawPolyline(QPolygonF([QPointF(10, 11.5), QPointF(16.5, 11.5), QPointF(14.5, 9.5)]))
+        painter.drawPolyline(QPolygonF([QPointF(15.5, 14.5), QPointF(9, 14.5), QPointF(11, 16.5)]))
+
+    return draw
+
+
 def _draw_more(painter: QPainter, color: QColor, rect: QRectF) -> None:
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(color)
@@ -676,6 +712,8 @@ def _draw_more(painter: QPainter, color: QColor, rect: QRectF) -> None:
 _FALLBACK_BUILDERS: dict[str, Callable[[QPainter, QColor, QRectF], None]] = {
     "more": _draw_more,
     "display_adjustments": _draw_display_adjustments,
+    "switch_camera_source": _draw_source_switch(slide=False),
+    "switch_slide_source": _draw_source_switch(slide=True),
     "select": _draw_select,
     "manual": _draw_manual,
     "continuous_manual": _draw_continuous_manual,

@@ -7,13 +7,13 @@ import json
 from pathlib import Path
 import sys
 import threading
-from PySide6.QtCore import QObject, QTimer, QUrl, QEvent, Qt
+from PySide6.QtCore import QObject, QTimer, QUrl, QEvent, Qt, QSignalBlocker
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 from fdm.atomic_io import atomic_write_text
 from fdm.ui.widgets import NoWheelComboBox
 from fdm.live_experiment.excel_template import (
-    ExportSnapshot, TemplateProfile, run_excel_request, template_request,
+    ExportSnapshot, TemplateProfile, profile_from_preferences, run_excel_request, template_request,
     ExcelTemplateError, default_template_path, selected_template_preferences, template_identity,
     template_preferences, template_preferences_path, save_template_preferences, working_template,
 )
@@ -195,9 +195,26 @@ class TrialReportPanel(QObject):
             return
         if self._live_manager is not None:
             self._live_manager.changed.disconnect(self._live_changed)
+            self._live_manager.sampleEdited.disconnect(self._sample_edited)
         self._live_manager = manager
         manager.changed.connect(self._live_changed)
+        manager.sampleEdited.connect(self._sample_edited)
         self._live_changed(self.workspace.session.id)
+
+    def _sample_edited(self, session, fields):
+        page = self.workspace
+        if session is not page.session or getattr(page, "_closed", False):
+            return
+        # Preserve an in-progress edit of the *other* field and all tool state.
+        for name, value in fields.items():
+            editor = getattr(page, "sample" if name == "sample_name" else "sample_number", None)
+            if editor is not None:
+                with QSignalBlocker(editor):
+                    editor.setText(value)
+        if hasattr(page, "sample_title"):
+            page.sample_title.setText(session.sample_name or "未命名样品")
+        if hasattr(page, "_changed"):
+            page._changed()
 
     def _live_changed(self, session_id):
         if session_id != self.workspace.session.id or self._live_manager is None:
@@ -272,7 +289,7 @@ class TrialReportPanel(QObject):
             raise FileNotFoundError("请先选择报告模板。")
         request = {"operation": "edit", "template": str(path),
                    "template_identity": template_identity(path),
-                   "profile": asdict(TemplateProfile.load(self.preferences.get("mapping"), trial_mode=self.trial_mode))}
+                   "profile": asdict(profile_from_preferences(self.preferences, self.trial_mode))}
         self.start(lambda: run_excel_request(request, cancel_event=self.cancel_event))
 
     def folder(self):
@@ -284,6 +301,7 @@ class TrialReportPanel(QObject):
         if path:
             TemplateProfile.load(path, trial_mode=self.trial_mode)
             self.preferences = template_preferences(self.trial_mode)
+            self.preferences.pop("field_mapping", None)
             self.preferences["mapping"] = path
             save_template_preferences(self.preferences, trial_mode=self.trial_mode)
             self.refresh_path()
@@ -399,10 +417,12 @@ class TrialReportPanel(QObject):
                 raise ValueError("正在创建或同步实时工作簿，请完成后再读取模板标准。")
         path = self.path(create=True)
         request = {"operation": "inspect", "template": str(path), "template_identity": template_identity(path),
-                   "profile": asdict(TemplateProfile.load(self.preferences.get("mapping"), trial_mode=self.trial_mode))}
+                   "profile": asdict(profile_from_preferences(self.preferences, self.trial_mode))}
         self.start(lambda: run_excel_request(request, cancel_event=self.cancel_event), source=self._methods_source)
 
     def export(self):
+        from fdm.ui.trial_excel_lifecycle import prepare_excel_export
+
         if self.future is not None:
             raise ValueError("已有模板任务正在处理，测量可以继续。")
         flush = getattr(self.workspace, "commit_pending_edits", None)
@@ -416,9 +436,9 @@ class TrialReportPanel(QObject):
         suffix = ".xlsx" if template.suffix.lower() == ".xltx" else ".xlsm" if template.suffix.lower() in {".xltm", ".xlsm"} else ".xls"
         path, _ = QFileDialog.getSaveFileName(self.workspace, "生成模板报告", "试验报告" + suffix,
                                              f"Excel (*{suffix})")
-        if not path:
+        if not path or not prepare_excel_export(self.workspace, self._live_manager, self.workspace.session):
             return
-        profile = TemplateProfile.load(preferences.get("mapping"), trial_mode=self.trial_mode)
+        profile = profile_from_preferences(preferences, self.trial_mode)
         snapshot = ExportSnapshot.capture(self.workspace.session)
         label = (preferences.get("method_labels") or {}).get(snapshot.method)
         self.start(lambda: run_excel_request({**template_request(snapshot, template, path, profile,

@@ -11,6 +11,7 @@ from .models import CountAdjustment, MeasurementRecord
 
 # Optical magnification / numerical aperture is also commonly written with a slash.
 _OBJECTIVE_LABEL = re.compile(r"[0-9]+(?:\.[0-9]+)?[xX×] */ *[0-9]+(?:\.[0-9]+)?")
+_SLIDE_ID = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 
 
 def _numbers(source, keys):
@@ -32,6 +33,13 @@ def _field(source):
              if key in source}
     if "calibration" in source:
         value["calibration"] = _calibration(source["calibration"])
+    slide_id = source.get("slide_id")
+    origin = source.get("slide_origin")
+    if (isinstance(slide_id, str) and _SLIDE_ID.fullmatch(slide_id)
+            and isinstance(origin, (list, tuple)) and len(origin) == 2
+            and all(type(v) in (int, float) and math.isfinite(v) for v in origin)
+            and type(source.get("focus_index")) is int):
+        value.update(slide_id=slide_id, slide_origin=list(origin), focus_index=source["focus_index"])
     return value
 
 
@@ -84,8 +92,23 @@ def _material(material):
         "lower_suggestion_id", "upper_suggestion_id", "aliases", "measured_target", "count_target")}
 
 
+def _slide_context(session):
+    # Numeric recovery never stores filenames, device metadata, or pixels.
+    # Keep the identity to verify the user's file before reattaching a ruler.
+    if not session.slide_sources and session.slide_marker_mode == "fade":
+        return {}
+    sources = {}
+    for key, source in session.slide_sources.items():
+        if not _SLIDE_ID.fullmatch(key):
+            continue
+        sources[key] = dict(identity=source["identity"], path="", embed=False,
+                            view={}, calibration=_calibration(source.get("calibration")))
+    return dict(slide_sources=sources, slide_marker_mode=session.slide_marker_mode,
+                active_slide_id=session.active_slide_id if session.active_slide_id in sources else "")
+
+
 def session_header(session):
-    """Only bounded configuration (up to three operators and nine category slots)."""
+    """Bounded operator settings and one compact identity per registered slide."""
     operators = []
     for op in session.operators.values():
         operators.append(dict(id=op.id, name=op.name, warp_weight=op.warp_weight, weft_weight=op.weft_weight,
@@ -99,7 +122,8 @@ def session_header(session):
                 reminder_policy=session.reminder_policy.to_dict() if session.reminder_policy is not None else None,
                 diameter_range_policy=session.diameter_range_policy.to_dict(),
                 workspace_options=dict(session.workspace_options), operators=operators,
-                active_operator_id=session.active_operator_id, active_direction=session.active_direction)
+                active_operator_id=session.active_operator_id, active_direction=session.active_direction,
+                **_slide_context(session))
 
 
 def project_row(kind, value):

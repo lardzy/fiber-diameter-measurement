@@ -149,15 +149,15 @@ def test_palette_restores_layout_and_recovers_offscreen_position(tmp_path):
         anchor.close()
 
 
-def test_both_menus_restore_same_trial_and_start_new_sample_closed(harness, monkeypatch):
+def test_panel_menu_restores_same_trial_and_starts_new_sample_closed(harness, monkeypatch):
     page = harness.select(1)
     hub = harness.hub
     toolbar_menu, side_menu = hub.count_palette_menu, page.count_palette_menu
-    assert toolbar_menu.menuAction() in hub.trial_panel_button.menu().actions()
-    assert side_menu.menuAction() in page.trial_tools_button.menu().actions()
+    assert toolbar_menu.menuAction() in harness.window._panel_command_button.menu().actions()
+    assert side_menu.menuAction() not in page.trial_tools_button.menu().actions()
     assert not menu_action(toolbar_menu, "显示当前类别").isChecked()
     assert page.count_palette is None
-    choose(side_menu, "显示当前类别")
+    choose(toolbar_menu, "显示当前类别")
     panel = page.count_palette
     assert panel.isVisible() and menu_action(toolbar_menu, "显示当前类别").isChecked()
     for orientation in ("horizontal", "vertical"):

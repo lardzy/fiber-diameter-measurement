@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 import base64
 import hashlib
@@ -11,6 +11,7 @@ import locale
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -30,7 +31,7 @@ class TemplateProfile:
     method_index_cell: str = "D10"
     group_width_cell: str = "F10"
     date_cell: str = "A1"
-    operator_cells: tuple = ("D3", "V3", "AN3")
+    operator_cells: tuple = ("",) * 3
     sample_name_cells: tuple = ("E1", "W1", "AO1")
     sample_number_cells: tuple = ("G1", "Y1", "AQ1")
     column_starts: tuple = ((4, 13), (22, 31), (40, 49))
@@ -46,6 +47,7 @@ class TemplateProfile:
     # User-declared capacity is informative, never a content fingerprint gate.
     grouped_capacity: int | None = None
     method_labels: dict = field(default_factory=dict)
+    field_mapping: dict = field(default_factory=dict)
 
     @classmethod
     def load(cls, path=None, *, trial_mode="content"):
@@ -71,6 +73,7 @@ class TemplateProfile:
         if profile.first_data_row <= max(profile.material_row, profile.density_row, profile.count_row,
                                           profile.measured_count_row, profile.content_row):
             raise ValueError("原始直径输入区不能覆盖元数据和计算行。")
+        field_locations(profile)
         return profile
 
 
@@ -79,7 +82,7 @@ class DiameterTemplateProfile:
     trial_kind: str = "diameter"
     data_sheet: str = "直径实验原始数据"
     date_cell: str = "C3"
-    operator_cells: tuple = tuple(f"{c}6" for c in "CDEFGHIJK")
+    operator_cells: tuple = ("",) * 9
     sample_name_cells: tuple = tuple(f"{c}4" for c in "CDEFGHIJK")
     sample_number_cells: tuple = tuple(f"{c}5" for c in "CDEFGHIJK")
     columns: tuple = tuple(range(3, 12))
@@ -93,6 +96,7 @@ class DiameterTemplateProfile:
     group_width_sheet: str = "新报告-数据"
     group_width_cell: str = "F17"
     recalculate_macro: str = ""
+    field_mapping: dict = field(default_factory=dict)
 
     @classmethod
     def load(cls, path=None):
@@ -111,6 +115,7 @@ class DiameterTemplateProfile:
                 raise ValueError(f"直径模板映射行号无效：{name}")
         if profile.first_data_row <= max(profile.measured_count_row, profile.mean_row):
             raise ValueError("原始直径输入区不能覆盖计算行。")
+        field_locations(profile)
         return profile
 
 
@@ -150,6 +155,98 @@ def column_name(value):
     return result
 
 
+FIELD_LABELS = {"sample_name": "样品名称", "sample_number": "样品编号", "operator": "使用者"}
+
+
+def profile_from_preferences(preferences, trial_mode):
+    """Keep the selected template and its editable fields in the same binding."""
+    profile = TemplateProfile.load(preferences.get("mapping"), trial_mode=trial_mode)
+    if "field_mapping" in preferences:
+        profile = replace(profile, field_mapping=preferences["field_mapping"])
+    field_locations(profile)
+    return profile
+
+
+def _reserved_cell(profile, sheet, address, column, row):
+    if sheet.casefold() == profile.data_sheet.casefold():
+        if address == profile.date_cell.upper():
+            return True
+        diameter = isinstance(profile, DiameterTemplateProfile)
+        columns = (profile.columns if diameter else
+                   [start + offset for pair in profile.column_starts for start in pair for offset in range(9)])
+        if column in columns:
+            if row >= profile.first_data_row or row == profile.measured_count_row:
+                return True
+            if diameter:
+                return row == profile.mean_row
+            if row in (profile.material_row, profile.density_row, profile.count_row, profile.content_row):
+                return True
+            return row == profile.weight_row and any(column in pair for pair in profile.column_starts)
+    if isinstance(profile, DiameterTemplateProfile):
+        return sheet.casefold() == profile.group_width_sheet.casefold() and address == profile.group_width_cell
+    return sheet.casefold() == profile.standard_sheet.casefold() and address in (
+        profile.method_index_cell, profile.group_width_cell)
+
+
+def field_locations(profile):
+    """Return ordered A1 inputs. The first address is the sample field's primary."""
+    overrides = profile.field_mapping
+    if not isinstance(overrides, dict) or overrides.keys() - FIELD_LABELS.keys():
+        raise ValueError("样品和使用者映射包含未知字段")
+    used, locations = set(), {}
+    for key, title in FIELD_LABELS.items():
+        entry = overrides.get(key, {})
+        if not isinstance(entry, dict) or entry.keys() - {"sheet", "cells"}:
+            raise ValueError(f"{title}映射格式无效")
+        sheet = entry.get("sheet", profile.data_sheet)
+        if (not isinstance(sheet, str) or not sheet.strip() or len(sheet) > 31
+                or re.search(r'[\\/?*:\[\]]', sheet)):
+            raise ValueError(f"{title}工作表名称无效")
+        addresses = entry.get("cells", getattr(profile, f"{key}_cells"))
+        if not isinstance(addresses, (tuple, list)) or not all(isinstance(a, str) for a in addresses):
+            raise ValueError(f"{title}需要单元格地址列表")
+        if key == "operator" and len(addresses) > len(profile.operator_cells):
+            raise ValueError("使用者地址数超过该模板的操作者位置数")
+        cells = []
+        for token in addresses:
+            token = token.strip().upper()
+            if not token:
+                if key == "operator":
+                    cells.append("")
+                continue
+            parts = re.fullmatch(r"\$?([A-Z]{1,3})\$?([1-9][0-9]{0,6})", token)
+            if not parts:
+                raise ValueError(f"{title}需要单个单元格地址，例如 E1")
+            address = parts[1] + parts[2]
+            col = 0
+            for letter in parts[1]:
+                col = col * 26 + ord(letter) - 64
+            row = int(parts[2])
+            if row > 1048576 or col > 16384:
+                raise ValueError(f"单元格超出 Excel 范围 {address}")
+            if ((sheet.casefold(), address) in used or _reserved_cell(profile, sheet, address, col, row)):
+                raise ValueError(f"{title}映射重复或与其他输入冲突 {sheet}!{address}")
+            used.add((sheet.casefold(), address))
+            cells.append(address)
+        locations[key] = {"sheet": sheet, "cells": cells}
+    return locations
+
+
+def _mapped_headers(snapshot, profile):
+    for key, entry in field_locations(profile).items():
+        cells = entry["cells"]
+        if key == "operator" or key not in profile.field_mapping:
+            # Legacy CU positions are tied to participating operators. User-defined
+            # sample mirrors can also target a separate report sheet, regardless of headcount.
+            cells = cells[:len(snapshot.operators)]
+        for slot, address in enumerate(cells):
+            if not address:
+                continue
+            value = (snapshot.operators[slot].name if key == "operator"
+                     else snapshot.name if key == "sample_name" else snapshot.number)
+            yield {"field": key, "sheet": entry["sheet"], "cell": address, "value": value}
+
+
 def template_request(snapshot, template, destination, profile=None, *, method_label=None, show=True):
     from .statistics import resolve_method
     profile = profile or TemplateProfile.load(trial_mode=snapshot.trial_mode)
@@ -168,6 +265,7 @@ def template_request(snapshot, template, destination, profile=None, *, method_la
     cells, blocks, clears, checks, warnings = [], [], [], [], []
     date = datetime.fromisoformat(snapshot.created_at).astimezone().date().isoformat()
     cells.append({"cell": profile.date_cell, "value": date})
+    cells.extend(_mapped_headers(snapshot, profile))
     for slot, (warp, weft) in enumerate(profile.column_starts):
         # Clear the same input areas as CU, including absent participants, but
         # never formulas in rows 9-24 or unknown user report sheets.
@@ -177,15 +275,9 @@ def template_request(snapshot, template, destination, profile=None, *, method_la
             for row in (profile.material_row, profile.density_row, profile.count_row):
                 clears.append(f"{low}{row}:{high}{row}")
             clears.append(f"{low}{profile.weight_row}")
-        for mapping in (profile.operator_cells, profile.sample_name_cells, profile.sample_number_cells):
-            clears.append(mapping[slot])
         if slot >= len(snapshot.operators):
             continue
         operator = snapshot.operators[slot]
-        for cell, value in ((profile.operator_cells[slot], operator.name),
-                           (profile.sample_name_cells[slot], snapshot.name),
-                           (profile.sample_number_cells[slot], snapshot.number)):
-            cells.append({"cell": cell, "value": value})
         for direction, start, weight in (("warp", warp, operator.warp_weight), ("weft", weft, operator.weft_weight)):
             cells.append({"cell": f"{column_name(start)}{profile.weight_row}", "value": weight})
             local = snapshot.local_summary["operators"][operator.id][direction]
@@ -224,6 +316,7 @@ def _diameter_template_request(snapshot, template, destination, profile, *, show
         raise ValueError("直径模板没有足够的操作者数据列。")
     cells = [{"cell": profile.date_cell,
               "value": datetime.fromisoformat(snapshot.created_at).astimezone().date().isoformat()}]
+    cells.extend(_mapped_headers(snapshot, profile))
     clears, blocks, checks, warnings = [], [], [], []
     by_operator = {}
     for record in snapshot.measurements:
@@ -231,18 +324,12 @@ def _diameter_template_request(snapshot, template, destination, profile, *, show
     for slot, column in enumerate(profile.columns):
         name = column_name(column)
         clears.append(f"{name}{profile.first_data_row}:{name}{profile.clear_last_row}")
-        for mapping in (profile.operator_cells, profile.sample_name_cells, profile.sample_number_cells):
-            clears.append(mapping[slot])
         if slot >= len(snapshot.operators):
             continue
         operator = snapshot.operators[slot]
         values = by_operator.get(operator.id, [])
         if len(values) + profile.first_data_row - 1 > 65536:
             raise ValueError("完整原始数据超过 XLS 行数，未截断导出。")
-        cells.extend({"cell": cell, "value": value} for cell, value in (
-            (profile.operator_cells[slot], operator.name),
-            (profile.sample_name_cells[slot], snapshot.name),
-            (profile.sample_number_cells[slot], snapshot.number)))
         if values:
             blocks.append({"cell": f"{name}{profile.first_data_row}", "values": [[value] for value in values]})
         checks.append({"count_cell": f"{name}{profile.measured_count_row}", "expected": len(values),
@@ -287,7 +374,7 @@ def template_preferences(trial_mode="content"):
     if (not isinstance(result, dict) or any(
         key in result and not isinstance(result[key], str) for key in ("template", "mapping")
     ) or any(key in result and not isinstance(result[key], dict)
-             for key in ("method_labels", "template_identity"))):
+             for key in ("method_labels", "template_identity", "field_mapping"))):
         raise ExcelTemplateError(f"试验模板设置格式无效：{path}。请重新选择模板。",
                                  code="template_preferences", diagnostics={"preferences_path": str(path)})
     return result
@@ -395,6 +482,7 @@ def selected_template_preferences(path, trial_mode="content", *, current=None):
         same_path = False
     if not same_path:
         values.pop("mapping", None)
+        values.pop("field_mapping", None)
     values.pop("method_label", None)
     values.pop("method_labels", None)
     values.update(template=identity["path"], template_identity=identity)
