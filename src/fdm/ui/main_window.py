@@ -17389,25 +17389,6 @@ class MainWindow(QMainWindow):
         self._sync_digital_slide_motion_settings_label()
         self._sync_digital_slide_visuals()
 
-    def _digital_slide_scaled_calibration(
-        self,
-        calibration: Calibration,
-        manifest: DigitalSlideManifest,
-    ) -> Calibration:
-        metadata = manifest.metadata if isinstance(manifest.metadata, dict) else {}
-        try:
-            capture_scale = float(metadata.get("capture_scale", 1.0) or 1.0)
-        except (TypeError, ValueError):
-            capture_scale = 1.0
-        return Calibration(
-            mode=calibration.mode,
-            pixels_per_unit=max(0.000001, calibration.pixels_per_unit * capture_scale),
-            pixels_per_unit_y=(max(0.000001, calibration.y_pixels_per_unit * capture_scale)
-                               if calibration.pixels_per_unit_y is not None else None),
-            unit=calibration.unit,
-            source_label=calibration.source_label,
-        )
-
     def _sync_digital_slide_camera_label(self, *, frame_size: tuple[int, int] | None = None) -> None:
         if self._digital_slide_camera_label is None:
             return
@@ -20867,10 +20848,8 @@ class MainWindow(QMainWindow):
         if target_document.history is not None:
             target_document.history.set_workspace_budget(self._workspace_history_budget)
         if target_document.calibration is None and self.project.project_default_calibration is not None:
-            target_document.calibration = self._digital_slide_scaled_calibration(
-                self.project.project_default_calibration,
-                manifest,
-            )
+            # The project ruler was measured on a stored slide, after capture resizing.
+            target_document.calibration = self.project.project_default_calibration.clone()
             target_document.metadata.pop("calibration_line", None)
             target_document.mark_calibration_saved()
         target_document.mark_session_saved()

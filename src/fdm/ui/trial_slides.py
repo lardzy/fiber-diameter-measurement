@@ -5,7 +5,6 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import datetime
-import math
 from pathlib import Path
 import threading
 import uuid
@@ -32,24 +31,6 @@ def _prepare_view(cache, path, existing, cancel):
         entry["name"] = original.name
     revision = local.stat()
     return entry, local, (revision.st_size, revision.st_mtime_ns)
-
-
-def scaled_ruler(ruler, manifest):
-    """Convert source sampling to stored sampling exactly once."""
-    meta = manifest.metadata
-    scale = meta.get("capture_scale")
-    original = meta.get("source_frame_size")
-    if scale is None and original:
-        scale = manifest.viewport_width / float(original[0])
-    if not scale or not math.isfinite(float(scale)) or float(scale) <= 0:
-        raise ValueError("缺少有效采集比例，请为此切片选择已换算的标尺。")
-    scale = float(scale)
-    if original and (len(original) != 2 or
-            abs(original[0]*scale-manifest.viewport_width) > 1 or
-            abs(original[1]*scale-manifest.viewport_height) > 1):
-        raise ValueError("采集比例与切片尺寸不一致，请核对标尺。")
-    return replace(ruler, x_um=ruler.x_um/scale, y_um=ruler.y_um/scale,
-                   source=f"{ruler.source or '项目默认标尺'} · 采集比例 {scale:.6g}")
 
 
 def ruler_label(value):
@@ -431,8 +412,10 @@ class TrialSlides(QObject):
             self._pool = None
 
     def set_ruler(self, value):
+        """Slide rulers already describe the pixels stored in the slide."""
         ctrl = self.workspace.controller
         if ctrl.has_range_decisions or ctrl._jobs or ctrl.pending_classification or ctrl.candidate_pending_count:
+            self.workspace._refresh_ruler_choices()
             raise ValueError("请先完成当前测量复核，再调整标尺。")
         value = replace(value, revision=ctrl.calibration.revision+1 if ctrl.calibration else 1)
         entry = dict(self.session.slide_sources[self.source_id], calibration=asdict(value))
@@ -444,45 +427,18 @@ class TrialSlides(QObject):
         self.workspace._changed()
         self.repaint()
 
-    def choose_ruler(self, value):
-        """Explicitly distinguish a capture preset from a stored-pixel ruler."""
-        canvas = self.canvas
-        if canvas is None:
-            return
-        try:
-            converted = scaled_ruler(value, canvas._slide_manifest)
-        except (ValueError, TypeError, IndexError, ZeroDivisionError):
-            converted = None
-        if converted and not math.isclose(converted.x_um, value.x_um):
-            button = QMessageBox(self.workspace)
-            button.setWindowTitle("切片标尺的适用分辨率")
-            button.setText("选择该标尺对应的图像。原始采集标尺将按切片采集比例换算一次。")
-            raw = button.addButton(f"原始采集 → {ruler_label(converted)}", QMessageBox.ButtonRole.AcceptRole)
-            stored = button.addButton(f"已按切片标定 · {ruler_label(value)}", QMessageBox.ButtonRole.ActionRole)
-            button.addButton(QMessageBox.StandardButton.Cancel)
-            button.exec()
-            if button.clickedButton() not in (raw, stored):
-                self.workspace._refresh_ruler_choices()
-                return
-            if button.clickedButton() == raw:
-                value = converted
-        if self.canvas is canvas:
-            self.set_ruler(value)
-
     def ensure_calibration(self, *, change=False):
         if self.workspace.controller.calibration is not None and not change:
             return True
         canvas = self.canvas
         if canvas is None:
             return False
-        manifest = canvas._slide_manifest
         default = self.workspace.host.project.project_default_calibration
         suggestion = None
         if default is not None:
             try:
-                original = CalibrationSnapshot.from_calibration(default)
-                suggestion = scaled_ruler(original, manifest)
-            except (ValueError, TypeError, IndexError, ZeroDivisionError):
+                suggestion = CalibrationSnapshot.from_calibration(default)
+            except (ValueError, TypeError):
                 pass
         dialog = QMessageBox(self.workspace)
         dialog.setWindowTitle("确认数字切片标尺")
@@ -490,12 +446,12 @@ class TrialSlides(QObject):
         dialog.setTextFormat(Qt.TextFormat.PlainText)
         accept = None
         if suggestion:
-            dialog.setText(f"{name}\n项目默认标尺  {ruler_label(original)}\n"
-                           f"采集比例  {original.x_um/suggestion.x_um:.3%}\n"
-                           f"切片标尺  {ruler_label(suggestion)}\n\n请核对采集物镜和相机设置是否与项目标尺一致。")
+            dialog.setText(f"{name}\n项目默认标尺  {ruler_label(suggestion)}\n\n"
+                           "请确认标定用切片与当前切片使用相同的设备、物镜和采集设置。")
             accept = dialog.addButton("确认并记住", QMessageBox.ButtonRole.AcceptRole)
         else:
-            dialog.setText(f"{name}\n无法从项目默认标尺换算。请选择适用标尺，或先浏览和计数。")
+            dialog.setText(f"{name}\n测径前，请从标尺库选择切片标尺。\n"
+                           "标定用切片与当前切片应使用相同的设备、物镜和采集设置。")
         choose = dialog.addButton("从标尺库选择…", QMessageBox.ButtonRole.ActionRole)
         dialog.addButton(QMessageBox.StandardButton.Cancel)
         dialog.exec()

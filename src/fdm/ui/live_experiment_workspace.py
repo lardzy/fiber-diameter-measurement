@@ -1043,7 +1043,9 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         combo = self.ruler_choice
         combo.blockSignals(True)
         combo.clear()
-        combo.addItem("选择已有标尺…", None)
+        on_slide = self.slides is not None and self.slides.canvas is not None
+        combo.addItem("选择切片标尺…" if on_slide else "选择已有标尺…", None)
+        combo.setToolTip("请选择在相同采集条件下用数字切片标定的标尺。所选数值将直接用于测径。" if on_slide else "")
         current = self.controller.calibration or self._pending_calibration
         choices = getattr(self.host, "_calibration_presets", lambda: [])()
         for preset in choices:
@@ -1072,7 +1074,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             return
         if self.slides and self.slides.canvas:
             if value != self.controller.calibration:
-                self._guard(lambda: self.slides.choose_ruler(value))
+                self._guard(lambda: self.slides.set_ruler(value))
             return
         self._apply_measurement_ruler(value)
 

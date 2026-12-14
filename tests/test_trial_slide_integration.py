@@ -1,4 +1,5 @@
 """Exercise slide gestures in the real embedded trial workbench."""
+from math import dist
 import os
 from pathlib import Path
 import sys
@@ -8,24 +9,25 @@ import pytest
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/validation"))
-from validate_workflow_redesign import WorkflowHarness, settle
+from validate_workflow_redesign import WorkflowHarness, settle, wait_ready
 
-from fdm.geometry import Point
+from fdm.geometry import Line, Point
 from fdm.live_experiment import default_materials
 from fdm.live_experiment.controller import CalibrationSnapshot
-from fdm.models import Calibration
+from fdm.models import Calibration, CalibrationPreset
 from fdm.services.digital_slide_cache import DigitalSlideSessionCache
 from fdm.services.digital_slide_store import DigitalSlideManifest, DigitalSlideStore, DigitalSlideTile
+from fdm.ui.dialogs import CalibrationInputDialog
 from fdm.ui.trial_slide_marks import record_location
-from fdm.ui.trial_slides import scaled_ruler
 
 
-def make_slide(path, hue=100):
-    manifest = DigitalSlideManifest(1, 1200, 960, 400, 320, [-1, 0, 1], metadata={
-        "capture_scale": .5, "source_frame_size": [800, 640], "stored_frame_size": [400, 320]})
+def make_slide(path, hue=100, *, metadata=None):
+    if metadata is None:
+        metadata = {"capture_scale": .5, "source_frame_size": [800, 640], "stored_frame_size": [400, 320]}
+    manifest = DigitalSlideManifest(1, 1200, 960, 400, 320, [-1, 0, 1], metadata=metadata)
     store = DigitalSlideStore.create(path, manifest)
     try:
         for z in range(3):
@@ -200,20 +202,73 @@ def test_measure_change_focus_pan_and_locate(trial, tmp_path):
     assert len(s.measurements) == 1
 
 
-def test_scale_conversion_and_fixed_viewport(trial, tmp_path):
+@pytest.mark.parametrize("trial", [1, 2], indirect=True)
+def test_select_slide_ruler_uses_calibrated_pixels_without_another_prompt(trial, tmp_path, monkeypatch):
+    h, page = trial
+    # 184 pixels on the stored calibration slide span 100 micrometres.
+    h.window._app_settings.calibration_presets = [CalibrationPreset("切片标定", 1.84, "um")]
+    c = use_slide(h, page, make_slide(tmp_path/"sample.fdmslide", metadata={
+        "capture_scale": 10/33, "source_frame_size": [1320, 1056], "stored_frame_size": [400, 320]}))
+    prompts = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: prompts.append(box.windowTitle()))
+    page.ruler_choice.setCurrentIndex(1)
+    page.ruler_choice.activated.emit(1)
+    assert not prompts
+    ruler = page.controller.calibration
+    assert ruler.x_um == ruler.y_um == pytest.approx(100/184)
+    assert ruler.source == "切片标定"
+    saved = page.session.slide_sources[page.slides.source_id]["calibration"]
+    assert saved["x_um"] == ruler.x_um
+    wait(h, c.frame_current)
+    p = c._browse_center
+    click(c, (p.x-15, p.y))
+    click(c, (p.x+15, p.y))
+    wait(h, lambda: bool(page.session.measurements))
+    record = next(iter(page.session.measurements.values()))
+    assert record.diameter_um == pytest.approx(dist(*record.endpoints) * 100/184)
+    assert record.provenance["calibration"]["x_um"] == ruler.x_um
+    assert not prompts
+
+
+def test_next_slide_inherits_project_calibration_from_standard_slide(tmp_path, monkeypatch):
+    with WorkflowHarness(tmp_path/"profile") as h:
+        window = h.window
+        window._add_digital_slide_document_from_path(make_slide(tmp_path/"standard.fdmslide"), document=None)
+        wait_ready(window.current_canvas().pixel_work_enabled)
+        standard = window.current_document()
+        monkeypatch.setattr(CalibrationInputDialog, "exec", lambda _: QDialog.DialogCode.Accepted)
+        monkeypatch.setattr(CalibrationInputDialog, "values", lambda _: (100., "um", True))
+        window._apply_calibration_line(standard, Line(Point(450, 400), Point(634, 400)))
+        assert standard.calibration.pixel_size_x == pytest.approx(100/184)
+        window._add_digital_slide_document_from_path(make_slide(tmp_path/"sample.fdmslide", 180), document=None)
+        sample = window.current_document()
+        assert sample is not standard and sample.calibration == standard.calibration
+        assert sample.calibration is not window.project.project_default_calibration
+        assert not h.slot_errors and not h.modal_messages
+
+
+@pytest.mark.parametrize("metadata", [None, {}])
+def test_confirm_project_ruler_without_rescaling_and_keep_viewport(trial, tmp_path, metadata):
     h, page = trial
     h.window.project.project_default_calibration = Calibration(
         mode="manual", pixels_per_unit=4, unit="um", source_label="20×")
-    c = use_slide(h, page, make_slide(tmp_path/"one.fdmslide"))
-    assert scaled_ruler(CalibrationSnapshot(.25, .25), c._slide_manifest).x_um == .5
+    c = use_slide(h, page, make_slide(tmp_path/"one.fdmslide", metadata=metadata))
+    prompts = []
 
     def accept():
         dialog = QApplication.activeModalWidget()
-        next(b for b in dialog.buttons() if "确认并记住" in b.text()).click()
+        prompts.append(dialog.text())
+        button = next((b for b in dialog.buttons() if "确认并记住" in b.text()), None)
+        if button:
+            button.click()
+        else:
+            dialog.reject()
 
     QTimer.singleShot(0, accept)
-    page.slides.ensure_calibration()
-    assert page.controller.calibration.x_um == .5
+    assert not page.slides.ensure_calibration()
+    assert "0.25 μm/px" in prompts[0] and "采集比例" not in prompts[0]
+    assert page.controller.calibration.x_um == .25
+    assert page.controller.calibration.source == "20×"
     assert page.slides.ensure_calibration()
     c.single_field()
     wait(h, c.ready)
@@ -224,6 +279,32 @@ def test_scale_conversion_and_fixed_viewport(trial, tmp_path):
     assert c.large_area_browse_active() and not c.ready()
     h.window.resize(*h.size)
     wait(h, c.ready)
+
+
+def test_no_slide_ruler_can_cancel_and_keep_camera_scale_separate(trial, tmp_path):
+    h, page = trial
+    page.ruler_choice.setCurrentIndex(1)
+    page.ruler_choice.activated.emit(1)
+    camera = page.controller.calibration
+    c = use_slide(h, page, make_slide(tmp_path/"no-ruler.fdmslide"))
+    assert page.controller.calibration is None
+    prompts = []
+
+    def cancel():
+        dialog = QApplication.activeModalWidget()
+        prompts.append(dialog.text())
+        dialog.reject()
+
+    QTimer.singleShot(0, cancel)
+    click(c, (c._browse_center.x, c._browse_center.y))
+    assert "从标尺库选择" in prompts[0] and "换算" not in prompts[0]
+    assert not page.controller.draft and not page.session.measurements
+    assert not page.session.slide_sources[page.slides.source_id]["calibration"]
+    page.slides.camera()
+    wait(h, lambda: page.source and h.window._capture_manager.is_preview_active())
+    h.backend.tick()
+    assert page.controller.calibration.x_um == camera.x_um
+    assert "切片" not in page.ruler_choice.toolTip()
 
 
 def test_drag_interrupted_by_focus_and_navigation_holds_the_start(trial, tmp_path):
@@ -257,7 +338,7 @@ def test_completed_job_preserves_source_when_new_field_is_painted(trial, tmp_pat
     h, page = trial
     c = use_slide(h, page, make_slide(tmp_path/"one.fdmslide"))
     ctrl = page.controller
-    page.slides.set_ruler(CalibrationSnapshot(.5, .5))
+    page.slides.set_ruler(CalibrationSnapshot(.5, .5, source="当前切片标尺"))
     wait(h, c.frame_current)
     assert page.analyze_button.isEnabled()
     p, field_id, z = c._browse_center, ctrl.field_id, c.focus_index()
@@ -266,6 +347,11 @@ def test_completed_job_preserves_source_when_new_field_is_painted(trial, tmp_pat
     assert ctrl._jobs
     ctrl.hold_measurement_results = True
     try:
+        # A rejected ruler change must leave the selector on the effective ruler.
+        page.ruler_choice.setCurrentIndex(1)
+        page.ruler_choice.activated.emit(1)
+        assert page.ruler_choice.currentData() == ctrl.calibration
+        assert ctrl.calibration.source == "当前切片标尺"
         c.set_focus_index(2 if z != 2 else 0)
         c.move_viewport_by(80, 20)
         assert not c.frame_current() and not page.analyze_button.isEnabled()
@@ -353,7 +439,8 @@ def test_embedded_reopen_from_trial_ui_and_final_plane_evidence(tmp_path):
         key = page.slides.source_id
         assert page.slides.store.path != path
         assert page.session.slide_sources[key]["path"] == str(path.resolve())
-        page.slides.set_ruler(CalibrationSnapshot(.5, .5))
+        page.ruler_choice.setCurrentIndex(1)
+        page.ruler_choice.activated.emit(1)
         wait(h, c.ready)
         p = c._browse_center
         click(c, (p.x-14, p.y))
