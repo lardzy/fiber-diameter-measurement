@@ -1416,10 +1416,17 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         menu.popup(position)
 
     def _classification_changed(self, index):
-        self.after_select.blockSignals(True)
-        self.after_select.setChecked(index == 1)
-        self.after_select.blockSignals(False)
-        self._configure(workspace_options={"classification": "after" if index else "before"})
+        from fdm.live_experiment.trial_defaults import save_content_classification_default
+
+        classification = "after" if index else "before"
+        self._configure(workspace_options={"classification": classification})
+        # A pending statistics rebuild can reject the change and restore both controls.
+        options = self.session.workspace_options
+        if options["mode"] == "content" and options["classification"] == classification:
+            try:
+                save_content_classification_default(classification)
+            except (OSError, ValueError) as exc:
+                self.statusBar().showMessage(f"本次选类方式已切换，但未能保存为新试验默认值：{exc}", 10000)
 
     def _refresh_material_row_stats(self, summary):
         from fdm.live_experiment.reminders import reminder_progress
@@ -2879,10 +2886,9 @@ def _new_trial_session(mode):
     try:
         defaults = new_trial_defaults(mode)
     except (OSError, ValueError) as exc:
-        defaults = {}
+        defaults = {"workspace_options": {"mode": mode}}
         error = f"无法读取新试验默认参数，当前使用出厂值；原配置未覆盖：{exc}"
-    session = ExperimentSession(workspace_options={"mode": mode},
-        evidence_options={"version": 1, "mode": "disabled"}, **defaults)
+    session = ExperimentSession(evidence_options={"version": 1, "mode": "disabled"}, **defaults)
     session._defaults_error = error
     session.add_operator("操作者 A")
     if mode == "diameter":

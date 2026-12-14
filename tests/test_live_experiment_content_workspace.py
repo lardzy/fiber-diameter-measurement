@@ -1330,6 +1330,9 @@ def test_busy_trial_configuration_is_guarded_but_global_gesture_is_independent(w
             assert workspace.controller.draft is draft
             assert workspace.controller._classification_target is target
             assert getattr(workspace, control).currentIndex() == 0
+        if control == "classification_mode":
+            from fdm.ui.live_experiment_workspace import _new_trial_session
+            assert _new_trial_session("content").workspace_options["classification"] == "before"
         assert not workspace.after_select.isChecked()
         assert workspace.direction.isVisible()
     finally:

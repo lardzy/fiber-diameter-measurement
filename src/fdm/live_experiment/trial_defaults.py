@@ -32,11 +32,22 @@ def new_trial_defaults(mode: str, *, path=None) -> dict:
     if mode not in ("content", "diameter"):
         raise ValueError("未知试验类型")
     data = _read(path).get(mode, {})
-    result = {"reminder_policy": ReminderPolicy.from_dict(data["reminder_policy"])
+    result = {"workspace_options": {"mode": mode},
+              "reminder_policy": ReminderPolicy.from_dict(data["reminder_policy"])
               if "reminder_policy" in data else ReminderPolicy()}
     if mode == "diameter":
         result["diameter_range_policy"] = DiameterRangePolicy.from_value(data.get("diameter_range_policy"))
+    elif data.get("classification") in ("before", "after"):
+        result["workspace_options"]["classification"] = data["classification"]
     return result
+
+
+def save_content_classification_default(classification: str, *, path=None) -> Path:
+    if classification not in ("before", "after"):
+        raise ValueError("含量试验选类方式无效")
+    payload = _read(path)
+    payload.setdefault("content", {})["classification"] = classification
+    return atomic_write_json(path or defaults_path(), payload)
 
 
 def save_reminder_defaults(mode: str, policy: ReminderPolicy, *, path=None) -> Path:

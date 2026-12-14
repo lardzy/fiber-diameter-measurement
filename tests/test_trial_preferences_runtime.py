@@ -85,6 +85,79 @@ def test_shortcuts_share_preferences_and_restart_does_not_read_trial_image_flags
     assert binding.preferences.evidence_format == "crop_jpeg"
 
 
+def test_content_classification_follows_new_samples_and_restart(tmp_path, monkeypatch):
+    profile = tmp_path / "profile"
+    with WorkflowHarness(profile) as harness:
+        harness.enter()
+        page = harness.select(1)
+        assert page.classification_mode.currentText() == "先选"
+        page.classification_mode.buttons[1].click()
+        assert page.after_select.isChecked()
+        diameter = harness.select(2)
+        assert diameter.session.workspace_options["classification"] == "before"
+        assert harness.select(1).classification_mode.currentText() == "后选"
+        page._new_experiment()
+        fresh = harness.hub.pages.currentWidget()
+        assert fresh is not page and fresh.after_select.isChecked()
+        assert fresh.session not in harness.window.project.live_experiments
+        assert not fresh.session.can_undo
+        monkeypatch.setattr(fresh, "_confirm_sample_removal", lambda: True)
+        fresh._finish_content_trial()
+        other = harness.hub.pages.currentWidget()
+        assert other is not fresh and other.classification_mode.currentText() == "后选"
+        assert not harness.slot_errors
+
+    with WorkflowHarness(profile) as harness:
+        harness.enter()
+        page = harness.select(1)
+        assert page.after_select.isChecked() and not harness.window._project_dirty()
+        page.classification_mode.buttons[0].click()
+        page._new_experiment()
+        assert harness.hub.pages.currentWidget().classification_mode.currentText() == "先选"
+        assert not harness.slot_errors
+
+
+def test_opening_saved_content_trial_does_not_replace_classification_default(tmp_path):
+    from fdm.live_experiment import ExperimentSession
+    from fdm.ui.live_experiment_workspace import _new_trial_session
+
+    with WorkflowHarness(tmp_path / "profile") as harness:
+        original = _new_trial_session("content")
+        harness.enter()
+        page = harness.select(1)
+        page.classification_mode.buttons[1].click()
+        saved = ExperimentSession.from_dict(original.to_dict())
+        harness.window.project.live_experiments.append(saved)
+        page._replace_experiment(saved)
+        reopened = harness.hub.pages.currentWidget()
+        assert reopened.session is saved and not reopened.after_select.isChecked()
+        assert reopened.classification_mode.currentText() == "先选"
+        reopened._new_experiment()
+        assert harness.hub.pages.currentWidget().classification_mode.currentText() == "后选"
+        assert not harness.slot_errors
+
+
+def test_content_classification_preserves_other_defaults_and_handles_save_errors(workspace):
+    from fdm.live_experiment.trial_defaults import save_content_total_target_default
+    from fdm.ui.live_experiment_workspace import _new_trial_session
+
+    path = save_content_total_target_default(470)
+    workspace.classification_mode.buttons[1].click()
+    assert _new_trial_session("content").reminder_policy.content_total_target == 470
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["content"]["classification"] = "invalid"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    fresh = _new_trial_session("content")
+    assert fresh.workspace_options["classification"] == "before"
+    assert fresh.reminder_policy.content_total_target == 470
+
+    path.write_text("{", encoding="utf-8")
+    workspace.classification_mode.buttons[0].click()
+    assert not workspace.after_select.isChecked()
+    assert "未能保存" in workspace.statusBar().currentMessage()
+    assert path.read_text(encoding="utf-8") == "{"
+
+
 def test_first_upgrade_navigation_preserves_legacy_preferences_without_settings_edit(tmp_path):
     from PySide6.QtGui import QAction
     from PySide6.QtWidgets import QMainWindow
