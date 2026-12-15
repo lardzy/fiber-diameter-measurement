@@ -68,7 +68,7 @@ class MaterialCatalogDialog(QDialog):
     def __init__(self, parent=None, *, path=None):
         super().__init__(parent)
         self.path, self.catalog = path, MaterialCatalog.load(path)
-        self._initial = self.catalog.materials()
+        self._initial = self.catalog.display_materials()
         self._builtin = {item.id for item in built_in_materials()}
         self._editing_id, self._refreshing = None, False
         self.setWindowTitle("纤维类别库")
@@ -107,11 +107,33 @@ class MaterialCatalogDialog(QDialog):
         self.table = material_table(left)
         self.table.currentCellChanged.connect(self._selection_changed)
         self.table.cellDoubleClicked.connect(lambda *_: self.edit())
-        self.table.setSortingEnabled(True)
+        self.table.moveRequested.connect(self._move_to)
+        self.table.horizontalHeader().sortIndicatorChanged.connect(self._filter)
+        self.order_button = self.table.order_button(search_row, self._refresh)
         left_layout.addWidget(self.table, 1)
         self.count = _label("", left)
         left_layout.addWidget(self.count)
-        _button("编辑选中类别", self.edit, left_layout)
+        actions = QHBoxLayout()
+        _button("编辑选中类别", self.edit, actions)
+        actions.addStretch()
+
+        def order_action(text, tooltip, callback):
+            button = QToolButton(left)
+            button.setText(text)
+            button.setToolTip(tooltip)
+            button.clicked.connect(callback)
+            actions.addWidget(button)
+            return button
+
+        self.top_button = order_action("置顶", "移到全库第一位", lambda: self._move_to(0))
+        self.up_button = order_action("上移", "上移一位 (Alt+↑)", lambda: self._move_by(-1))
+        self.down_button = order_action("下移", "下移一位 (Alt+↓)", lambda: self._move_by(1))
+        self.bottom_button = order_action("置底", "移到全库最后一位", lambda: self._move_to(self.table.rowCount() - 1))
+        left_layout.addLayout(actions)
+        for key, delta in (("Alt+Up", -1), ("Alt+Down", 1)):
+            shortcut = QShortcut(QKeySequence(key), self.table)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(lambda value=delta: self._move_by(value))
         self.editor = MaterialParameterEditor(right)
         self.editor.changed.connect(lambda: self.status.setText("草稿尚未保存；保存类别库后供以后选用。"))
         for key in ("name", "aliases", "density", "lower", "upper", "source", "measured_target", "count_target"):
@@ -143,6 +165,21 @@ class MaterialCatalogDialog(QDialog):
                 self.table.selectRow(row)
                 self.table.blockSignals(blocked)
                 return
+
+    def _move_by(self, offset):
+        if self.table.dragEnabled():
+            self._move_to(self.table.currentRow() + offset)
+
+    def _move_to(self, target):
+        row = self.table.currentRow()
+        if (row < 0 or self.table.isRowHidden(row) or self.table.horizontalHeader().sortIndicatorSection() >= 0
+                or self._row_id(row) != self._editing_id or not self._flush_editor()):
+            return
+        if self.catalog.move(self._editing_id, target):
+            self._refresh(self._editing_id)
+            self.table.scrollToItem(self.table.currentItem())
+            self.table.setFocus()
+            self.status.setText("顺序已调整，点击“保存类别库”后生效。")
 
     def _flush_editor(self):
         if self.editor.original is None:
@@ -180,15 +217,13 @@ class MaterialCatalogDialog(QDialog):
         status = "内置" if material.id in self._builtin else "自定义"
         if material.density is None or material.density <= 0:
             status += " · 待确认密度"
-        sorting = self.table.isSortingEnabled()
-        self.table.setSortingEnabled(False)
         for row in range(self.table.rowCount()):
             if self._row_id(row) == material.id:
                 for column, text in enumerate((material.name, number_text(material.density), range_text(material), status)):
                     self.table.item(row, column).setText(text)
                     self.table.item(row, column).setToolTip(material_summary(material))
                 break
-        self.table.setSortingEnabled(sorting)
+        self.table.apply_sort()
         self._filter()
 
     def _load_editor(self, key):
@@ -206,11 +241,9 @@ class MaterialCatalogDialog(QDialog):
         self.delete_button.setEnabled(item is not None)
 
     def _refresh(self, selected=None):
-        items = self.catalog.materials()
+        items = self.catalog.display_materials()
         selected = selected or self._editing_id or (items[0].id if items else None)
         self._refreshing = True
-        sorting = self.table.isSortingEnabled()
-        self.table.setSortingEnabled(False)
         self.table.setRowCount(len(items))
         for row, item in enumerate(items):
             status = "内置" if item.id in self._builtin else "自定义"
@@ -218,9 +251,10 @@ class MaterialCatalogDialog(QDialog):
                 status += " · 待确认密度"
             for column, text in enumerate((item.name, number_text(item.density), range_text(item), status)):
                 cell = table_item(text, item.id, numeric=column in (1, 2))
+                cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsDropEnabled)
                 cell.setToolTip(f"{item.name}\n别名：{'、'.join(item.aliases) or '无'}\n{material_summary(item)}\n来源：{source_text(item)}")
                 self.table.setItem(row, column, cell)
-        self.table.setSortingEnabled(sorting)
+        self.table.apply_sort()
         self._select_id(selected)
         self._refreshing = False
         if self.editor.original is None or self._editing_id != selected:
@@ -240,7 +274,23 @@ class MaterialCatalogDialog(QDialog):
                       or kind == "incomplete" and (material.density is None or material.density <= 0))
             self.table.setRowHidden(row, not match)
             visible += bool(match)
-        self.count.setText(f"显示 {visible} / {self.table.rowCount()} 类")
+        total = self.table.rowCount()
+        row = self.table.currentRow()
+        sorted_by_column = self.table.horizontalHeader().sortIndicatorSection() >= 0
+        filtered = bool(query) or kind != "all"
+        selected = row >= 0 and not self.table.isRowHidden(row) and not sorted_by_column
+        self.top_button.setEnabled(selected and row > 0)
+        self.bottom_button.setEnabled(selected and row < total - 1)
+        self.up_button.setEnabled(self.top_button.isEnabled() and not filtered)
+        self.down_button.setEnabled(self.bottom_button.isEnabled() and not filtered)
+        self.table.setDragEnabled(not filtered and not sorted_by_column)
+        if sorted_by_column:
+            hint = "临时排序，恢复库顺序后可调整"
+        elif filtered:
+            hint = "可在全库置顶或置底，清除筛选后可拖动"
+        else:
+            hint = "拖动行或按 Alt+↑ / ↓ 调整顺序"
+        self.count.setText(f"显示 {visible} / {total} 类 · {hint}")
 
     def _unique_name(self, base):
         existing = {m.name.casefold() for m in self.catalog.materials()}
@@ -314,7 +364,7 @@ class MaterialCatalogDialog(QDialog):
         if not self._flush_editor():
             return
         try:
-            if self.catalog.materials() != self._initial:
+            if self.catalog.display_materials() != self._initial:
                 self.catalog.save(self.path)
         except (OSError, ValueError) as error:
             self.status.setText(f"类别库未保存：{error}")
@@ -350,15 +400,19 @@ class TrialMaterialsDialog(QDialog):
         left_layout, right_layout = QVBoxLayout(left), QVBoxLayout(right)
         left_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(4)
         self.search = QLineEdit(left)
         self.search.setPlaceholderText("搜索名称或别名，勾选即可加入")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._filter)
-        left_layout.addWidget(self.search)
+        search_row = QHBoxLayout()
+        search_row.addWidget(self.search, 1)
+        left_layout.addLayout(search_row)
         self.table = material_table(left, selectable=True)
         self.table.itemChanged.connect(self._checked)
         self.table.cellDoubleClicked.connect(self._candidate_activated)
-        self.table.setSortingEnabled(True)
+        self.table.horizontalHeader().sortIndicatorChanged.connect(self._filter)
+        self.order_button = self.table.order_button(search_row, self._refresh)
         left_layout.addWidget(self.table, 1)
         self.catalog_count = _label("", left)
         left_layout.addWidget(self.catalog_count)
@@ -490,12 +544,16 @@ class TrialMaterialsDialog(QDialog):
             self.list.setFixedHeight(min(252, max(72, len(self._materials) * 48 + 4)))
             self.selected_title.setText(f"已选顺序 · {len(self._materials)}/9")
             self.count.setText(f"已选 {len(self._materials)}/9 类" + (" · " + "、".join(m.name for m in self._materials) if self._materials else ""))
-            candidates = list(self.catalog.materials())
+            candidates = list(self.catalog.display_materials())
             known = {m.id for m in candidates}
             candidates += [m for m in self._materials if m.id not in known]
             selected_by_id = {m.id: m for m in self._materials}
-            sorting = self.table.isSortingEnabled()
-            self.table.setSortingEnabled(False)
+            # Rebuilding a sorted table can put a different category under
+            # the keyboard cursor, even a row hidden by the current search.
+            current = self.table.currentItem()
+            current_id = current.data(Qt.ItemDataRole.UserRole) if current is not None else None
+            column_to_restore = self.table.currentColumn()
+            focus_item = None
             self.table.setRowCount(len(candidates))
             for row, candidate in enumerate(candidates):
                 material = selected_by_id.get(candidate.id, candidate)
@@ -513,8 +571,15 @@ class TrialMaterialsDialog(QDialog):
                     item = table_item(text, material.id, numeric=column in (2, 3))
                     item.setToolTip(f"{material.name}\n别名：{'、'.join(material.aliases) or '无'}\n{material_summary(material)}\n{locks.get(material.id, '')}")
                     self.table.setItem(row, column, item)
-            self.table.setSortingEnabled(sorting)
+                if material.id == current_id:
+                    focus_item = self.table.item(row, column_to_restore)
+            self.table.apply_sort()
             self._filter()
+            if current_id is not None:
+                if focus_item is not None and not self.table.isRowHidden(focus_item.row()):
+                    self.table.setCurrentItem(focus_item)
+                else:
+                    self.table.setCurrentCell(-1, -1)
         finally:
             self._refreshing = False
         self._selected_changed()
@@ -529,6 +594,8 @@ class TrialMaterialsDialog(QDialog):
             match = query in " ".join((material.name, *material.aliases)).casefold()
             self.table.setRowHidden(row, not match)
             visible += match
+        if self.table.currentRow() >= 0 and self.table.isRowHidden(self.table.currentRow()):
+            self.table.setCurrentCell(-1, -1)
         self.catalog_count.setText(f"显示 {visible} / {self.table.rowCount()} 类")
 
     def _checked(self, item):

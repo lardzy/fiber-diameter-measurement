@@ -5,9 +5,10 @@ from copy import deepcopy
 from dataclasses import replace
 import json
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, Qt, Signal
+from PySide6.QtGui import QCursor, QDrag
 from PySide6.QtWidgets import (QApplication, QComboBox, QFormLayout, QHeaderView,
-    QLabel, QLineEdit, QScrollArea, QSplitter, QStackedWidget, QTableWidget,
+    QLabel, QLineEdit, QScrollArea, QSplitter, QStackedWidget, QStyle, QTableWidget,
     QTableWidgetItem, QTabWidget, QToolButton, QPlainTextEdit, QVBoxLayout, QWidget)
 from fdm.ui.widgets import NoWheelComboBox
 
@@ -85,6 +86,9 @@ class ResponsiveMaterialPanes(QWidget):
                 self.tabs.removeTab(0)
             self.splitter.addWidget(self.left)
             self.splitter.addWidget(self.right)
+            # removeTab hides its page, even after it is reparented.
+            self.left.show()
+            self.right.show()
             self.splitter.setSizes([580, 420])
             self.stack.setCurrentWidget(self.splitter)
 
@@ -227,14 +231,100 @@ class MaterialParameterEditor(QWidget):
             provenance=provenance, measured_target=target(self.measured_target), count_target=target(self.count_target))
 
 
+class _MaterialTable(QTableWidget):
+    """The header sorts a temporary view, never the underlying catalog."""
+
+    def __init__(self, columns, parent):
+        super().__init__(0, columns, parent)
+        header = self.horizontalHeader()
+        header.setSectionsClickable(True)
+        header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+        header.sortIndicatorChanged.connect(self.apply_sort)
+
+    def apply_sort(self):
+        # Sort only after all cells are populated. In particular, enabling
+        # automatic sorting would re-order rows while checkboxes are filled.
+        header = self.horizontalHeader()
+        column = header.sortIndicatorSection()
+        header.setSortIndicatorShown(column >= 0)
+        if column >= 0:
+            self.sortItems(column, header.sortIndicatorOrder())
+
+    def order_button(self, layout, refresh):
+        button = QToolButton(self)
+        button.setText("恢复库顺序")
+        button.setToolTip("取消临时列排序，按类别库顺序显示")
+        layout.addWidget(button)
+        button.hide()
+        header = self.horizontalHeader()
+        header.sortIndicatorChanged.connect(lambda column, _: button.setVisible(column >= 0))
+
+        def reset():
+            header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+            refresh()
+
+        button.clicked.connect(reset)
+        return button
+
+
+class _CandidateTable(_MaterialTable):
+    def update_row_height(self):
+        check = self.style().pixelMetric(QStyle.PixelMetric.PM_IndicatorHeight, None, self)
+        height = max(26, self.fontMetrics().height() + 6, check + 6)
+        self.verticalHeader().setDefaultSectionSize(height)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self.update_row_height()
+
+
+class _CatalogTable(_MaterialTable):
+    moveRequested = Signal(int)
+
+    def startDrag(self, supported_actions):
+        # The dialog owns the draft. Let Qt show the insertion line and scroll,
+        # but never let QTableWidget clear or overwrite individual source cells.
+        row = self.currentRow()
+        if row < 0 or not self.dragEnabled():
+            return
+        drag = QDrag(self)
+        drag.setMimeData(self.model().mimeData(self.selectedIndexes()))
+        rect = self.viewport().rect()
+        rect.setY(self.rowViewportPosition(row))
+        rect.setHeight(self.rowHeight(row))
+        drag.setPixmap(self.viewport().grab(rect))
+        # Keep the row aligned with the table, just below the insertion line.
+        drag.setHotSpot(QPoint(self.viewport().mapFromGlobal(QCursor.pos()).x(), -4))
+        drag.exec(Qt.DropAction.MoveAction)
+
+    def dropEvent(self, event):
+        if event.source() is not self or not self.dragEnabled():
+            event.ignore()
+            return
+        y = event.position().toPoint().y()
+        row = self.rowAt(y)
+        if row < 0:
+            row = self.rowCount()
+        elif y >= self.rowViewportPosition(row) + self.rowHeight(row) / 2:
+            row += 1
+        if row > self.currentRow():
+            row -= 1
+        event.setDropAction(Qt.DropAction.MoveAction)
+        event.accept()
+        self.stopAutoScroll()
+        self.setState(self.State.NoState)
+        self.viewport().update()
+        self.moveRequested.emit(row)
+
+
 def material_table(parent=None, *, selectable=False):
     titles = ["名称", "密度 g/cm³", "直径范围 μm", "状态"]
     if selectable:
         titles.insert(0, "选用")
-    table = QTableWidget(0, len(titles), parent)
+    table = (_CandidateTable if selectable else _CatalogTable)(len(titles), parent)
     table.setHorizontalHeaderLabels(titles)
     table.verticalHeader().hide()
-    table.verticalHeader().setDefaultSectionSize(34)
     table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
     table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
     table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -246,7 +336,13 @@ def material_table(parent=None, *, selectable=False):
     header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
     header.setSectionResizeMode(1 if selectable else 0, QHeaderView.ResizeMode.Stretch)
     if selectable:
+        table.update_row_height()
         table.setColumnHidden(4, True)  # status remains available in tooltips and the selected list
+    else:
+        table.verticalHeader().setDefaultSectionSize(34)
+        table.setDragDropMode(QTableWidget.DragDropMode.InternalMove)
+        table.setDragDropOverwriteMode(False)
+        table.setDefaultDropAction(Qt.DropAction.MoveAction)
     return table
 
 

@@ -9,9 +9,12 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from fdm.live_experiment.controller import LiveExperimentController
+from fdm.live_experiment.excel_live import project_inputs
+from fdm.live_experiment.excel_template import ExportSnapshot, TemplateProfile
 from fdm.live_experiment.material_catalog import MaterialCatalog
 from fdm.live_experiment.material_combinations import MaterialCombinations
 from fdm.live_experiment.models import ExperimentSession, MaterialSnapshot
+from fdm.live_experiment.presentation import category_number
 from fdm.ui.material_catalog import MaterialCatalogDialog, TrialMaterialsDialog
 from fdm.ui.material_components import MaterialParameterEditor
 
@@ -71,6 +74,37 @@ def test_search_aliases_never_reorders_existing_or_replaces_trial_parameters(pic
     picker._materials[0] = replace(picker._materials[0], density=1.23456789)
     assert picker.set_selected("wool", True)
     assert picker.materials()[0].density == 1.23456789
+
+
+def test_saved_catalog_order_only_changes_candidates_for_existing_trial(tmp_path):
+    catalog = MaterialCatalog()
+    session = trial()
+    session.set_materials([
+        replace(catalog.get("wool"), density=1.25),
+        MaterialSnapshot("local", "本次纤维", 1.4),
+        catalog.get("cotton"),
+    ])
+    session.add_measurement(21, "wool")
+    before = project_inputs(ExportSnapshot.capture(session), "template.xlt", TemplateProfile())
+
+    catalog.move("polyester", 0)
+    catalog.move("cotton", 1)
+    path = catalog.save(tmp_path / "库.json")
+    dialog = TrialMaterialsDialog(session, catalog=MaterialCatalog.load(path), combinations_path=tmp_path / "组合.json")
+    try:
+        assert [cell(dialog, key).row() for key in ("polyester", "cotton", "wool")] == [0, 1, 2]
+        assert cell(dialog, "local").row() == dialog.table.rowCount() - 1
+        assert cell(dialog, "wool", 2).text() == "1.25"
+        selected_ids = [dialog.list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(dialog.list.count())]
+        assert selected_ids == ["wool", "local", "cotton"]
+        dialog.accept()
+        assert dialog.result() == QDialog.DialogCode.Accepted
+        session.set_materials(dialog.materials())
+        assert category_number(session, session.active_operator_id, "warp", "wool") == 1
+        assert project_inputs(ExportSnapshot.capture(session), "template.xlt", TemplateProfile()) == before
+    finally:
+        dialog.close()
+        dialog.deleteLater()
 
 
 def test_same_region_editor_roundtrips_full_precision_and_draft_cancel(picker):
@@ -166,12 +200,15 @@ def test_responsive_tabs_keep_editor_draft_and_footer_accessible(picker):
 
 
 def test_combinations_only_store_ids_append_atomically_and_keep_existing_parameters(picker, tmp_path):
+    picker.catalog.move("nylon", 0)
     picker._materials[0] = replace(picker._materials[0], density=1.2345)
+    picker._refresh()
     assert picker.save_combination("毛绒")
-    value = json.loads((tmp_path / "组合.json").read_text())
+    value = json.loads((tmp_path / "组合.json").read_text(encoding="utf-8"))
     assert value == {"version": 1, "combinations": [{"name": "毛绒", "material_ids": ["wool", "cashmere"]}]}
     picker.combinations.set("新增", ["cashmere", "cotton", "nylon"])
     assert picker.add_combination("新增")
+    assert cell(picker, "nylon").row() == 0
     assert [m.id for m in picker.materials()] == ["wool", "cashmere", "cotton", "nylon"]
     assert picker.materials()[0].density == 1.2345
     before = picker.materials()
@@ -217,10 +254,10 @@ def test_unchanged_library_and_trial_do_not_write_or_add_revision(tmp_path, monk
 
 
 def test_controller_material_locks_can_be_scoped_by_owner_and_direction():
-    first = SimpleNamespace(material_id="wool", operator_id="a", direction="warp")
-    second = SimpleNamespace(material_id="cotton", operator_id="b", direction="weft")
+    first = SimpleNamespace(material_id="wool", operator_id="a", direction="warp", range_original_material_id=None)
+    second = SimpleNamespace(material_id="cotton", operator_id="b", direction="weft", range_original_material_id=None)
     controller = SimpleNamespace(_jobs=[(first, None)], pending_classification=[(second, None)],
-                                 _confirmation=None, _candidate_queue=[])
+                                 _confirmation=None, _candidate_queue=[], _range_batches=[])
     assert LiveExperimentController.materials_in_use(controller) == {"wool", "cotton"}
     assert LiveExperimentController.materials_in_use(controller, operator_id="a", direction="warp") == {"wool"}
     assert not LiveExperimentController.materials_in_use(controller, operator_id="a", direction="weft")

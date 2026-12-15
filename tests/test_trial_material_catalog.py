@@ -50,6 +50,64 @@ def test_catalog_rename_copy_delete_and_restart_leave_trial_snapshots_intact(tmp
     assert restored.get(copied.id) is not None
 
 
+def test_catalog_display_order_roundtrips_without_reordering_definitions(tmp_path):
+    path = tmp_path / "类别库.json"
+    catalog = MaterialCatalog()
+    definitions = catalog.materials()
+    assert catalog.display_materials() == definitions
+    assert catalog.move("cotton", 0)
+    assert catalog.move("polyester", 1)
+    assert catalog.move("wool", len(definitions) - 1)
+    expected = [item.id for item in definitions if item.id not in {"wool", "cotton", "polyester"}]
+    expected = ["cotton", "polyester", *expected, "wool"]
+    assert [item.id for item in catalog.display_materials()] == expected
+    assert not catalog.move("cotton", 0)
+    assert not catalog.move("cotton", -1)
+    assert not catalog.move("cotton", len(definitions))
+    assert not catalog.move("unknown", 1)
+    catalog.display_materials()[0].provenance.clear()
+    catalog.save(path)
+
+    reopened = MaterialCatalog.load(path)
+    assert reopened.materials() == definitions
+    assert [item.id for item in reopened.display_materials()] == expected
+
+
+def test_catalog_display_order_handles_old_files_and_stale_ids(tmp_path):
+    path = tmp_path / "类别库.json"
+    items = [MaterialSnapshot("custom", "自定义"), MaterialSnapshot("wool", "绵羊毛"),
+             MaterialSnapshot("cotton", "棉")]
+    payload = {"version": 1, "materials": [item.to_dict() for item in items]}
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert MaterialCatalog.load(path).display_materials() == tuple(items)
+
+    payload["display_order"] = ["cotton", "unknown", "cotton", None, []]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    catalog = MaterialCatalog.load(path)
+    assert catalog.materials() == tuple(items)
+    assert catalog.display_materials() == (items[2], items[0], items[1])
+
+
+def test_catalog_display_order_survives_edits_deletion_and_restoring_builtins():
+    catalog = MaterialCatalog()
+    catalog.move("cashmere", 0)
+    ids = [item.id for item in catalog.display_materials()]
+    catalog.upsert(replace(catalog.get("cashmere"), name="细绒"))
+    assert catalog.display_materials()[0].name == "细绒"
+    catalog.upsert(MaterialSnapshot("custom", "自定义"))
+    copied = catalog.duplicate("cashmere", "另一种绒")
+    assert [item.id for item in catalog.display_materials()] == [*ids, "custom", copied.id]
+
+    catalog.delete("custom")
+    catalog.delete("cotton")
+    ids.remove("cotton")
+    catalog.restore_builtin("cashmere")
+    assert catalog.display_materials()[0].name == "山羊绒"
+    assert [item.id for item in catalog.display_materials()] == [*ids, copied.id]
+    catalog.restore_builtin()
+    assert [item.id for item in catalog.display_materials()] == [*ids, copied.id, "cotton"]
+
+
 def test_catalog_validation_cannot_partially_replace_definition(tmp_path):
     catalog = MaterialCatalog()
     old = catalog.get("wool")
