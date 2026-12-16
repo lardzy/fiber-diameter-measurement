@@ -34,6 +34,7 @@ from fdm.services.digital_slide_calibration import (
     DigitalSlideCalibrationEstimate,
     DigitalSlideCalibrationPair,
     DigitalSlideCalibrationSession,
+    DigitalSlideCalibrationSourceError,
 )
 from fdm.services.digital_slide_store import DIGITAL_SLIDE_SUFFIX
 from fdm.settings import AppSettings
@@ -937,6 +938,22 @@ class DigitalSlideCalibrationDialog(QDialog):
         except DigitalSlideCacheCancelled:
             progress.close()
             return
+        except DigitalSlideCalibrationSourceError as exc:
+            progress.close()
+            # Also invalidate an already queued result from the previous
+            # source; its worker may have finished before the open request.
+            self._estimate_generation += 1
+            self._estimate_cancel.set()
+            for combo in (self._focus_combo, self._pair_combo):
+                combo.blockSignals(True)
+                combo.clear()
+                combo.blockSignals(False)
+            self._load_selected_pair()
+            self._applied_values = {}
+            self._source_label.setText("该切片不能用于采集标定")
+            self._result_label.setPlainText(str(exc))
+            self._show_error(str(exc))
+            return
         except Exception as exc:  # noqa: BLE001 - normalize file/cache errors
             progress.close()
             self._show_error(str(exc))
@@ -946,7 +963,7 @@ class DigitalSlideCalibrationDialog(QDialog):
         self._focus_combo.blockSignals(True)
         self._focus_combo.clear()
         for index, focus_z in enumerate(manifest.focus_levels):
-            self._focus_combo.addItem(f"第 {index + 1} 层（Z={focus_z}）", index)
+            self._focus_combo.addItem(manifest.focus_label(index), index)
         middle = max(0, len(manifest.focus_levels) // 2)
         self._focus_combo.setCurrentIndex(middle if self._focus_combo.count() else -1)
         self._focus_combo.blockSignals(False)

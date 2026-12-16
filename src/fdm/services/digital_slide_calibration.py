@@ -21,6 +21,10 @@ CALIBRATION_AXIS_X = "x"
 CALIBRATION_AXIS_Y = "y"
 
 
+class DigitalSlideCalibrationSourceError(ValueError):
+    """The slide's tile semantics do not describe acquisition fields."""
+
+
 @dataclass(frozen=True, slots=True)
 class DigitalSlideCalibrationPair:
     reference: DigitalSlideTileDescriptor
@@ -122,6 +126,12 @@ class DigitalSlideCalibrationSession:
         try:
             store.open_read_only()
             manifest = store.read_manifest()
+            dsx = manifest.metadata.get("dsx")
+            if isinstance(dsx, dict) and dsx.get("tile_role") == "derived_rendered_chunks":
+                raise DigitalSlideCalibrationSourceError(
+                    "该 DSX 派生切片由融合后的显示渲染块组成，不能用于采集像素步距或电机步距标定。"
+                    "DSX 坐标标定需要原始视场图像及其对应的物理坐标，不能使用此融合渲染切片。"
+                )
         except Exception:
             store.close()
             raise
@@ -320,4 +330,5 @@ __all__ = [
     "DigitalSlideCalibrationEstimate",
     "DigitalSlideCalibrationPair",
     "DigitalSlideCalibrationSession",
+    "DigitalSlideCalibrationSourceError",
 ]

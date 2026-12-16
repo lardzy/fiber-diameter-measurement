@@ -2415,6 +2415,8 @@ class DigitalSlideCanvas(DocumentCanvas):
         return target
 
     def _focus_label(self, index: int) -> str:
+        if self._slide_manifest is not None and isinstance(self._slide_manifest.metadata.get("dsx"), dict):
+            return self._slide_manifest.focus_label(index)
         return f"焦层={index + 1}"
 
     def _overview_target_focus_index(self) -> int:

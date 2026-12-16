@@ -280,7 +280,7 @@ class TrialSlides(QObject):
             mode = view.get("display_mode", w.display_binding.store.preferences.mode)
             canvas.display_mode = mode if mode in ("fit", "pixel", "magnification", "percent") else "pixel"
             canvas.set_slide_document(doc, store, source_stat=revision, source_identity=entry["path"])
-            ruler = CalibrationSnapshot(**entry["calibration"]) if entry.get("calibration") else None
+            ruler = self._saved_ruler(entry, manifest)
             if not w._stop_source():
                 raise RuntimeError("请稍后重新切换图像来源。")
         except Exception:
@@ -320,6 +320,16 @@ class TrialSlides(QObject):
         w._refresh_ruler_choices()
         w._changed()
         self.notice("滚轮切焦 · Ctrl + 滚轮缩放 · 中键拖动或方向键平移 · 在“切换来源”中切回相机")
+
+    def _saved_ruler(self, entry, manifest):
+        if entry.get("calibration"):
+            return CalibrationSnapshot(**entry["calibration"])
+        if "dsx" in manifest.metadata:
+            from fdm.dsx.processing import viewing_calibration
+            value = viewing_calibration(manifest)
+            if value is not None:
+                return CalibrationSnapshot.from_calibration(value)
+        return None
 
     def _update_button(self):
         entry = self.session.slide_sources.get(self.source_id, {})

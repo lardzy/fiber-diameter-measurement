@@ -138,6 +138,19 @@ class DigitalSlideManifest:
     created_at: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    def focus_label(self, index: int) -> str:
+        dsx = self.metadata.get("dsx", {})
+        if isinstance(dsx, dict) and dsx.get("schema") == "fdm.dsx.slide/1" and dsx.get("coordinate_unit") == "um":
+            positions = dsx.get("focus_positions_um", [])
+            if isinstance(positions, list) and 0 <= index < len(positions):
+                from fdm.dsx.plan import decimal_um
+                try:
+                    value = decimal_um(positions[index])
+                    return f"第 {index + 1} 层（Z={value:f} µm）"
+                except (ValueError, TypeError):
+                    pass
+        return f"第 {index + 1} 层（Z={self.focus_levels[index]}）"
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "version": self.version,

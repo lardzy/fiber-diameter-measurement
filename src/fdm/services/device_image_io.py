@@ -7,8 +7,10 @@ from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from collections.abc import Callable, Iterator
+from copy import deepcopy
 import hashlib
 import xml.etree.ElementTree as ET
 import zipfile
@@ -64,6 +66,7 @@ class DeviceChannel:
     display_transform: DisplayTransform | None = None
     device: str = ""
     layout: dict | None = None
+    dsx_metadata: dict | None = None
 
     @property
     def identity(self) -> str:
@@ -94,6 +97,7 @@ class DeviceChannel:
             "dimensions": [self.width, self.height], "layout": self.layout,
             "calibration_evidence": self.calibration_evidence,
             "calibration_issue": self.calibration_issue,
+            "dsx_metadata": deepcopy(self.dsx_metadata),
             "original_display_transform": self.display_transform.to_dict() if self.display_transform else None,
         }
 
@@ -178,19 +182,143 @@ def _oir_channels(path, fingerprint, dataset, label, members, layout, cancelled)
         return result
 
 
+def _dsx_xml_sources(page, page_index):
+    """Read the two distinct Olympus XML containers without merging their roots."""
+    sources = []
+
+    def add(source, payload, expected_root):
+        record = {"source": source, "page_index": page_index, "root_tag": None,
+                  "status": "parsed", "fields": {}}
+        try:
+            if isinstance(payload, str):
+                payload = payload.rstrip("\0")
+            root = ET.fromstring(payload)
+            record["root_tag"] = root.tag.rsplit("}", 1)[-1]
+            if record["root_tag"] != expected_root:
+                raise ValueError("Unexpected Olympus XML root")
+
+            def visit(node, parts):
+                if len(node):
+                    for child in node:
+                        visit(child, [*parts, child.tag.rsplit("}", 1)[-1]])
+                else:
+                    # Retain repeated leaves; do not silently overwrite conflicting values.
+                    record["fields"].setdefault("/".join(parts), []).append((node.text or "").strip())
+
+            for child in root:
+                visit(child, [child.tag.rsplit("}", 1)[-1]])
+        except (ET.ParseError, ValueError, TypeError):
+            record["status"] = "invalid_xml"
+        sources.append(record)
+
+    description = page.description or ""
+    if page_index == 0 or description.lstrip().startswith("<"):
+        add("ImageDescription", description, "TiffTagDescData")
+    exif = page.tags.get("ExifTag")
+    if exif is not None:
+        values = exif.value
+        if isinstance(values, dict) and "MakerNote" in values:
+            add("Exif.MakerNote", values["MakerNote"], "ExifTagDescData")
+    direct = page.tags.get("MakerNote")
+    if direct is not None:
+        add("MakerNote", direct.value, "ExifTagDescData")
+    return sources
+
+
+def _dsx_field_sources(sources, path):
+    return [{"source": doc["source"], "page_index": doc["page_index"],
+             "xml_path": f'/{doc["root_tag"]}/{path}', "value": raw}
+            for doc in sources if doc["status"] == "parsed"
+            for raw in doc["fields"].get(path, [])]
+
+
+def _dsx_resolve(records, *, numeric=False):
+    if not records:
+        return None, False
+    values = [r["value"] for r in records]
+    comparable = [_dsx_decimal(v) if _dsx_decimal(v) is not None else v for v in values] if numeric else values
+    return values[0], any(v != comparable[0] for v in comparable[1:])
+
+
+def _dsx_decimal(raw):
+    try:
+        result = Decimal(raw)
+        return result if result.is_finite() else None
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+
+
+def _dsx_metadata(sources, pages, page_index, kind):
+    # Keep settings as raw vendor strings. Saved settings can be inactive, and
+    # neither ZSliceTotal nor the number of TIFF IFDs proves a raw focal stack.
+    groups = ("ExtendSettingInfo/", "AcquistionCommonSettingInfo/",
+              "ObsevationSettingInfo/", "ImageProcessing/", "StagePositionInfo/")
+    scalar_fields = {"AE", "AELock", "AEMode", "AETargetValue", "Binning", "BinningLevel",
+                     "CameraName", "ActualMagnificationFor1xZoom", "CcdMaximumPixels",
+                     "ShakeCorrectionMarginSize"}
+    paths = sorted({p for doc in sources for p in doc["fields"]
+                    if p.startswith(groups) or p in scalar_fields})
+    fields = {p: _dsx_field_sources(sources, p) for p in paths}
+    resolved = {p: _dsx_resolve(rs) for p, rs in fields.items()}
+    conflicts = [p for p, (_, conflict) in resolved.items() if conflict]
+    image_type = resolved.get("AcquistionCommonSettingInfo/ImageType", (None, False))
+    image_type = None if image_type[1] else image_type[0]
+    role = "height_map" if kind == "height" else {
+        "ColorSnap": "color_snapshot", "ColorExtendHeight": "extended_focus_color",
+        "ColorExtend": "extended_focus_color",
+    }.get(image_type, "color_image")
+    return {
+        "version": 1, "image_type": image_type, "page_role": role,
+        "raw_z_stack_verified": False,
+        "stack_evidence": "Saved image/settings are not per-frame acquisition or position evidence.",
+        "acquisition_parameters": {p: v for p, (v, conflict) in resolved.items()
+                                   if not p.startswith("StagePositionInfo/") and not conflict},
+        "stage_position": {p.removeprefix("StagePositionInfo/"): v
+                           for p, (v, conflict) in resolved.items()
+                           if p.startswith("StagePositionInfo/") and not conflict},
+        "position_semantics": "Raw saved vendor values; units, freshness and step mapping are not asserted.",
+        "field_sources": fields, "conflicting_fields": conflicts,
+        "xml_sources": [{k: v for k, v in doc.items() if k != "fields"} for doc in sources],
+        "page_index": page_index, "pages": pages,
+    }
+
+
 def _inspect_dsx(path, fingerprint, cancelled):
     result = []
     with tifffile.TiffFile(path) as tiff:
-        root = ET.fromstring(tiff.pages[0].description)
-        issue = ""
-        correction = {a: value(root, f"ImageCommonCalibrationValue{a.upper()}") for a in "xyz"}
-        if any(v is not None and number(v) != 1000000 for v in correction.values()):
-            issue = "非默认 DSX 公共标定系数尚未验证"
+        documents = []
         for i, page in enumerate(tiff.pages):
             cancellation_check(cancelled)
-            kind = "color" if i == 0 and value(root, "emImageData") == "Color" else page.description.lower()
+            documents.append(_dsx_xml_sources(page, i))
+        if not documents or documents[0][0]["status"] != "parsed":
+            raise ValueError("DSX ImageDescription XML 缺失或无效")
+        pages = [{"page_index": i, "description": p.description if not p.description.lstrip().startswith("<") else "TiffTagDescData",
+                  "shape": list(p.shape), "dtype": str(p.dtype),
+                  "role": {"THUMBNAIL": "thumbnail_preview", "MAPIMAGE": "map_preview",
+                           "HEIGHT": "height_map"}.get(p.description.upper(), "color_image" if i == 0 else "unclassified")}
+                 for i, p in enumerate(tiff.pages)]
+        for i, page in enumerate(tiff.pages):
+            cancellation_check(cancelled)
+            local_sources = documents[i] or documents[0]
+            em_data, _ = _dsx_resolve(_dsx_field_sources(local_sources, "emImageData"))
+            kind = "color" if em_data == "Color" and (i == 0 or documents[i]) else page.description.lower()
             if kind not in {"color", "height"}:
                 continue
+            sources = documents[0] if i == 0 else [*documents[0], *documents[i]]
+            issues = []
+            if any(doc["status"] != "parsed" for doc in sources):
+                issues.append("DSX 元数据 XML 无法解析，公共标定系数未核验")
+            correction_sources = {a: _dsx_field_sources(sources, f"ImageCommonCalibrationValue{a.upper()}") for a in "xyz"}
+            correction = {}
+            for axis, records in correction_sources.items():
+                raw, conflict = _dsx_resolve(records, numeric=True)
+                correction[axis] = None if conflict else raw
+                if conflict:
+                    issues.append(f"DSX 公共标定系数 {axis.upper()} 来源冲突")
+                elif raw is not None and _dsx_decimal(raw) is None:
+                    issues.append(f"DSX 公共标定系数 {axis.upper()} 无效")
+                elif raw is not None and _dsx_decimal(raw) != 1000000:
+                    issues.append("非默认 DSX 公共标定系数尚未验证")
             orientation = page.tags.get("Orientation")
             if orientation is not None and orientation.value != 1:
                 raise ValueError("尚不支持此 DSX 图像方向")
@@ -199,13 +327,28 @@ def _inspect_dsx(path, fingerprint, cancelled):
             ):
                 raise ValueError("尚不支持此 DSX 像素布局")
             prefix = kind.title()
-            raw = {a: value(root, f"{prefix}ImageData/{prefix}DataPerPixel{a.upper()}") for a in "xyz"}
+            raw, pixel_sources = {}, {}
+            for axis in "xyz":
+                field = f"{prefix}ImageData/{prefix}DataPerPixel{axis.upper()}"
+                # An explicit page-local scale belongs to that page, not to IFD 0.
+                records = _dsx_field_sources(documents[i], field) or _dsx_field_sources(documents[0], field)
+                pixel_sources[axis] = records
+                raw[axis], conflict = _dsx_resolve(records, numeric=True)
+                if conflict:
+                    raw[axis] = None
+                    issues.append(f"DSX 图层 {axis.upper()} 像素标定来源冲突")
             scale = {a: number(v) / 1e6 if number(v) is not None else None for a, v in raw.items()}
-            cal, problem = _calibration(scale["x"], scale["y"], "DSX 图层内置标定", issue)
+            issues = list(dict.fromkeys(issues))
+            cal, problem = _calibration(scale["x"], scale["y"], "DSX 图层内置标定", "；".join(issues))
+            status = "unverified" if issues else "default" if all(correction[a] is not None for a in "xyz") else "missing_or_partial"
             result.append(DeviceChannel(path, fingerprint, "main", "", kind,
                 int(page.shape[1]), int(page.shape[0]), page_index=i, calibration=cal,
                 calibration_issue=problem, device="DSX1000",
-                calibration_evidence={"raw_pm": raw, "pixel_size_um": scale, "common_calibration": correction}))
+                calibration_evidence={"raw_pm": raw, "pixel_size_um": scale, "common_calibration": correction,
+                                      "common_calibration_status": status,
+                                      "common_calibration_sources": correction_sources,
+                                      "pixel_size_sources": pixel_sources, "metadata_issues": issues},
+                dsx_metadata=_dsx_metadata(sources, pages, i, kind)))
     return result
 
 

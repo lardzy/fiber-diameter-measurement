@@ -1,0 +1,3 @@
+# Keep the captured DSX interface and instruction records byte-identical.
+*.json -text
+*.txt -text -whitespace

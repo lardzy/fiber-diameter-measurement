@@ -1,0 +1,44 @@
+Evidence ev_6c4cba2f875f0b0c60edece0ca1a75f6f2461f9039685dca328ff80adb176d67
+Artifact SHA256 509f90651420b31bbca28161ffe2639c467bb5c1a2fd99af265d966b67f7766a
+MVID 634ab81e-15f5-4f07-aadd-d59983ef1f5c
+Static CIL; no target execution.
+
+METHOD 0x06000150 Olympus.LI.Triumph.Application.DomainController.Initialize.InitializeController.ReInitializeSystem
+signature {"raw_length": 3, "raw_sha256": "19e1bd1daf2ae492b895802f55c905ef2d25aea509c6010868e218adb408c010", "resolved_sha256": "19e1bd1daf2ae492b895802f55c905ef2d25aea509c6010868e218adb408c010", "kind": "method", "parse_status": "decoded", "calling_convention": "default has-this", "generic_parameter_count": null, "parameter_count": 0, "return_type": "i4", "parameter_types": [], "field_type": null, "issue": null}
+body {"status": "present", "header_format": "fat", "rva": 42992, "file_offset": 35312, "max_stack": 2, "init_locals": true, "local_var_sig_token": "0x11000005", "il_size": 10, "il_sha256": "1379afe4f17ae762e4d8abefad5b694820e39eb93d03632668333ba33519cda1", "normalized_il_sha256": "294df4d6abf5c988fc332ee298f5275fe15fe1059eea65d61fb2ce3d77dda987", "instruction_count": 6, "decoded_instruction_count": 6, "truncated_instructions": 0, "opcode_counts": {"ldarg.0": 1, "ldc.i4.4": 1, "call": 1, "stloc.0": 1, "ldloc.0": 1, "ret": 1}, "exception_regions": [], "issue": null}
+IL_0000 ldarg.0                       
+IL_0001 ldc.i4.4                      
+IL_0002 call           0x06000004     Olympus.LI.Triumph.Application.DomainController.Controller._ExecuteRunScenario
+IL_0007 stloc.0                       
+IL_0008 ldloc.0                       
+IL_0009 ret                           
+
+METHOD 0x06000151 Olympus.LI.Triumph.Application.DomainController.Initialize.InitializeController.ReInitCancelFinalizeApplication
+signature {"raw_length": 3, "raw_sha256": "19e1bd1daf2ae492b895802f55c905ef2d25aea509c6010868e218adb408c010", "resolved_sha256": "19e1bd1daf2ae492b895802f55c905ef2d25aea509c6010868e218adb408c010", "kind": "method", "parse_status": "decoded", "calling_convention": "default has-this", "generic_parameter_count": null, "parameter_count": 0, "return_type": "i4", "parameter_types": [], "field_type": null, "issue": null}
+body {"status": "present", "header_format": "fat", "rva": 43016, "file_offset": 35336, "max_stack": 2, "init_locals": true, "local_var_sig_token": "0x11000005", "il_size": 11, "il_sha256": "4c40f752f716de2393770dc56d34755dae40996bcf35b675194a0677ec228f64", "normalized_il_sha256": "ceb12b667b0543aff9b599d2d40c5ff00078e13ef456a1e974a9fa6eacb57de9", "instruction_count": 6, "decoded_instruction_count": 6, "truncated_instructions": 0, "opcode_counts": {"ldarg.0": 1, "ldc.i4.s": 1, "call": 1, "stloc.0": 1, "ldloc.0": 1, "ret": 1}, "exception_regions": [], "issue": null}
+IL_0000 ldarg.0                       
+IL_0001 ldc.i4.s       13             
+IL_0003 call           0x06000004     Olympus.LI.Triumph.Application.DomainController.Controller._ExecuteRunScenario
+IL_0008 stloc.0                       
+IL_0009 ldloc.0                       
+IL_000a ret                           
+
+METHOD 0x06000152 Olympus.LI.Triumph.Application.DomainController.Initialize.InitializeController.FinalizeSystem
+signature {"raw_length": 3, "raw_sha256": "19e1bd1daf2ae492b895802f55c905ef2d25aea509c6010868e218adb408c010", "resolved_sha256": "19e1bd1daf2ae492b895802f55c905ef2d25aea509c6010868e218adb408c010", "kind": "method", "parse_status": "decoded", "calling_convention": "default has-this", "generic_parameter_count": null, "parameter_count": 0, "return_type": "i4", "parameter_types": [], "field_type": null, "issue": null}
+body {"status": "present", "header_format": "fat", "rva": 43040, "file_offset": 35360, "max_stack": 2, "init_locals": true, "local_var_sig_token": "0x11000005", "il_size": 11, "il_sha256": "0244be509bf614092c0da2047b765002639f83b05efa658a973c7fa5346d3310", "normalized_il_sha256": "b2a050e4e53824151785bb1be80d986088957437c3d2ec2defed7fc5d7a6b2b7", "instruction_count": 6, "decoded_instruction_count": 6, "truncated_instructions": 0, "opcode_counts": {"ldarg.0": 1, "ldc.i4.s": 1, "call": 1, "stloc.0": 1, "ldloc.0": 1, "ret": 1}, "exception_regions": [], "issue": null}
+IL_0000 ldarg.0                       
+IL_0001 ldc.i4.s       11             
+IL_0003 call           0x06000004     Olympus.LI.Triumph.Application.DomainController.Controller._ExecuteRunScenario
+IL_0008 stloc.0                       
+IL_0009 ldloc.0                       
+IL_000a ret                           
+
+METHOD 0x06000153 Olympus.LI.Triumph.Application.DomainController.Initialize.InitializeController.FinalizeApplication
+signature {"raw_length": 3, "raw_sha256": "19e1bd1daf2ae492b895802f55c905ef2d25aea509c6010868e218adb408c010", "resolved_sha256": "19e1bd1daf2ae492b895802f55c905ef2d25aea509c6010868e218adb408c010", "kind": "method", "parse_status": "decoded", "calling_convention": "default has-this", "generic_parameter_count": null, "parameter_count": 0, "return_type": "i4", "parameter_types": [], "field_type": null, "issue": null}
+body {"status": "present", "header_format": "fat", "rva": 43064, "file_offset": 35384, "max_stack": 2, "init_locals": true, "local_var_sig_token": "0x11000005", "il_size": 14, "il_sha256": "725b00217e929b0ee2a458c56e6b66c19043c62258394a451b525fa616a0b6ae", "normalized_il_sha256": "9fa602d2a9833c1f3abb8d187cf02342fd786b98c8626decd7c2fb5df6a55216", "instruction_count": 6, "decoded_instruction_count": 6, "truncated_instructions": 0, "opcode_counts": {"ldarg.0": 1, "ldc.i4": 1, "call": 1, "stloc.0": 1, "ldloc.0": 1, "ret": 1}, "exception_regions": [], "issue": null}
+IL_0000 ldarg.0                       
+IL_0001 ldc.i4         4223           
+IL_0006 call           0x06000005     Olympus.LI.Triumph.Application.DomainController.Controller._ExecuteRunScenario
+IL_000b stloc.0                       
+IL_000c ldloc.0                       
+IL_000d ret                           

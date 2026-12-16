@@ -223,7 +223,8 @@ def test_review_and_reports_keep_same_image_rectangle(harness):
 
 
 def test_digital_slide_entry_probes_no_real_motor_and_returns_to_measurement(harness):
-    harness.window.digital_slide_action.trigger()
+    with patch("fdm.ui.main_window.QInputDialog.getItem", return_value=("自研设备工作台", True)):
+        harness.window.digital_slide_action.trigger()
     workflow.wait_ready(harness.window._capture_manager.is_preview_active)
     harness.backend.tick()
     assert harness.window._digital_slide_mode

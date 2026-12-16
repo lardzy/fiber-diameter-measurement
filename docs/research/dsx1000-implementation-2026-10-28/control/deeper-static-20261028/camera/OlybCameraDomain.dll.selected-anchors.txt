@@ -1,0 +1,1771 @@
+RETAINED ANCHOR PROJECTION — NOT COMPLETE CIL
+evidence_id=ev_834f41d1d8bf823d3b53aa85461b76af8c1dbbe939c362670a25b7cdfa0611a9
+subject={"name": "OlybCameraDomain.dll", "digest": {"sha256": "ccecfd020f6543bba5e9cb8f04268452784a7bd98a07185d2430b075d9930988"}, "local_path": "/Volumes/LARD/2.中转/OLYMPUS/OLYMPUS/DSX-BSW/DSX-BSW-CTRL/OlybCameraDomain.dll", "format": "pe", "architecture": "x86"}
+
+METHOD 0x06000016 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_SetDeviceEventHandler
+{"il_size": 471, "il_sha256": "ff9196e87f2b36411e50265fa3f3865e0c482733646f856bc1e25761c1420a44", "instruction_count": 110, "decoded_instruction_count": 110, "truncated_instructions": 0, "opcode_counts": {"call": 20, "callvirt": 35, "ldarg.0": 15, "ldftn": 15, "newobj": 15, "stloc.0": 1, "ldstr": 1, "stloc.1": 1, "ldloc.1": 2, "brtrue.s": 1, "ldloca.s": 1, "pop": 1, "ldloc.0": 1, "ret": 1}, "exception_regions": [], "issue": null}
+IL_0000: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_0005: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_000b: ldftn 0x06000098 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveExposureMode
+IL_0011: newobj 0x0a0000aa System.EventHandler`1:.ctor
+IL_0016: callvirt 0x0a0000ab Olympus.LI.Triumph.Device.Camera.ACameraBase:add_ExpModeEventHandler
+IL_001b: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_0020: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_0026: ldftn 0x0600009b Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveManualExposureTime
+IL_002c: newobj 0x0a0000ac System.EventHandler`1:.ctor
+IL_0031: callvirt 0x0a0000ad Olympus.LI.Triumph.Device.Camera.ACameraBase:add_ExpManualExposureTimeEventHandler
+IL_0036: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_003b: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_0041: ldftn 0x0600009c Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveWhiteBalanceRoi
+IL_0047: newobj 0x0a0000ae System.EventHandler`1:.ctor
+IL_004c: callvirt 0x0a0000af Olympus.LI.Triumph.Device.Camera.ACameraBase:add_WhiteBalanceRoiEventHandler
+IL_0051: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_0056: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_005c: ldftn 0x0600009d Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveWhiteBalanceGain
+IL_0062: newobj 0x0a0000b0 System.EventHandler`1:.ctor
+IL_0067: callvirt 0x0a0000b1 Olympus.LI.Triumph.Device.Camera.ACameraBase:add_WhiteBalanceGainEventHandler
+IL_006c: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_0071: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_0077: ldftn 0x0600009e Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveLiveApicalAntihalation
+IL_007d: newobj 0x0a0000b2 System.EventHandler`1:.ctor
+IL_0082: callvirt 0x0a0000b3 Olympus.LI.Triumph.Device.Camera.ACameraBase:add_LiveApicalAntihalationEventHandler
+IL_0087: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_008c: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_0092: ldftn 0x0600009f Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveLiveApicalParameter
+IL_0098: newobj 0x0a0000b4 System.EventHandler`1:.ctor
+IL_009d: callvirt 0x0a0000b5 Olympus.LI.Triumph.Device.Camera.ACameraBase:add_LiveApicalGetParameterEventHandler
+IL_00a2: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_00a7: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_00ad: ldftn 0x060000a1 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveLiveColorAdjustment
+IL_00b3: newobj 0x0a0000b6 System.EventHandler`1:.ctor
+IL_00b8: callvirt 0x0a0000b7 Olympus.LI.Triumph.Device.Camera.ACameraBase:add_LiveColorAdjustmentEventHandler
+IL_00bd: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_00c2: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_00c8: ldftn 0x060000a2 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveSensitivity
+IL_00ce: newobj 0x0a0000b8 System.EventHandler`1:.ctor
+IL_00d3: callvirt 0x0a0000b9 Olympus.LI.Triumph.Device.Camera.ACameraBase:add_ExpIsoEventHandler
+IL_00d8: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_00dd: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_00e3: ldftn 0x06000099 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveAETarget
+IL_00e9: newobj 0x0a0000ba System.EventHandler`1:.ctor
+IL_00ee: callvirt 0x0a0000bb Olympus.LI.Triumph.Device.Camera.ACameraBase:add_AETargetValueEventHandler
+IL_00f3: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_00f8: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_00fe: ldftn 0x0600009a Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveAERegion
+IL_0104: newobj 0x0a0000bc System.EventHandler`1:.ctor
+IL_0109: callvirt 0x0a0000bd Olympus.LI.Triumph.Device.Camera.ACameraBase:add_AERegionEventHandler
+IL_010e: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_0113: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_0119: ldftn 0x060000a7 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveEdgeMode
+IL_011f: newobj 0x0a0000be System.EventHandler`1:.ctor
+IL_0124: callvirt 0x0a0000bf Olympus.LI.Triumph.Device.Camera.ACameraBase:add_IPEdgeModeEventHandler
+IL_0129: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_012e: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_0134: ldftn 0x060000a8 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveContrastMode
+IL_013a: newobj 0x0a0000c0 System.EventHandler`1:.ctor
+IL_013f: callvirt 0x0a0000c1 Olympus.LI.Triumph.Device.Camera.ACameraBase:add_IPContrastModeEventHandler
+IL_0144: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_0149: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_014f: ldftn 0x060000a9 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveGammaMode
+IL_0155: newobj 0x0a0000c2 System.EventHandler`1:.ctor
+IL_015a: callvirt 0x0a0000c3 Olympus.LI.Triumph.Device.Camera.ACameraBase:add_IPLuminanceLevelEventHandler
+IL_015f: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_0164: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_016a: ldftn 0x060000ab Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveColorMode
+IL_0170: newobj 0x0a0000c4 System.EventHandler`1:.ctor
+IL_0175: callvirt 0x0a0000c5 Olympus.LI.Triumph.Device.Camera.ACameraBase:add_IPColorEventHandler
+IL_017a: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_017f: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_0184: callvirt 0x0a0000c6 Olympus.LI.Triumph.Device.Camera.ACameraBase:get_LiveMonitoringTimerInterval
+IL_018a: call 0x0a0000c7 System.Configuration.ConfigurationManager:get_AppSettings
+IL_018f: ldstr 0x700003f6 'LIVEMONITORINGTIMER_INTERVAL'
+IL_0194: callvirt 0x0a0000c8 System.Collections.Specialized.NameValueCollection:Get
+IL_019b: call 0x0a0000a1 System.String:IsNullOrEmpty
+IL_01a0: brtrue.s 427 
+IL_01a3: ldloca.s 0 
+IL_01a5: call 0x0a0000c9 System.Int32:TryParse
+IL_01ab: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_01b0: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_01b6: callvirt 0x0a0000ca Olympus.LI.Triumph.Device.Camera.ACameraBase:set_LiveMonitoringTimerInterval
+IL_01bb: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_01c0: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_01c6: ldftn 0x06000093 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_UnExpectedLiveStopError
+IL_01cc: newobj 0x0a0000cb System.EventHandler`1:.ctor
+IL_01d1: callvirt 0x0a0000cc Olympus.LI.Triumph.Device.Camera.ACameraBase:add_UnExpectedLiveStopEventHandler
+
+METHOD 0x0600001b Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:StartLive
+{"il_size": 123, "il_sha256": "9b83a1ad97f86f417fbdff995440f976ca8c7943c5423455fcc71f915ab2574b", "instruction_count": 40, "decoded_instruction_count": 40, "truncated_instructions": 0, "opcode_counts": {"ldc.i4.0": 2, "stloc.1": 1, "ldarg.0": 3, "dup": 1, "stloc.2": 1, "ldloca.s": 1, "call": 9, "ldsfld": 2, "bne.un.s": 1, "callvirt": 5, "ldftn": 1, "newobj": 1, "ldarg.1": 1, "leave.s": 2, "stloc.0": 1, "ldstr": 1, "ldloc.0": 1, "rethrow": 1, "ldloc.1": 1, "brfalse.s": 1, "ldloc.2": 1, "endfinally": 1, "ret": 1}, "exception_regions": [{"flags": 0, "try_offset": 51, "try_length": 25, "handler_offset": 76, "handler_length": 24, "class_token": "0x0100007d", "filter_offset": null}, {"flags": 2, "try_offset": 2, "try_length": 110, "handler_offset": 112, "handler_length": 10, "class_token": null, "filter_offset": null}], "issue": null}
+IL_0005: ldloca.s 1 
+IL_0007: call 0x0a0000d4 System.Threading.Monitor:Enter
+IL_000c: call 0x0600000a Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:get_CurrentState
+IL_0011: ldsfld 0x04000002 Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:CAMERA_IDLE
+IL_0016: bne.un.s 110 
+IL_0018: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_001d: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_0023: ldftn 0x06000094 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveInputFrameBuffer
+IL_0029: newobj 0x0a0000d5 System.EventHandler`1:.ctor
+IL_002e: callvirt 0x0a0000d6 Olympus.LI.Triumph.Device.Camera.ACameraBase:add_LiveInputFrameEventHandler
+IL_0036: call 0x06000090 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_OutputLog
+IL_003b: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_0040: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_0045: callvirt 0x0a0000d7 Olympus.LI.Triumph.Device.Camera.ACameraBase:StartLive
+IL_004a: leave.s 100 
+IL_004d: ldstr 0x7000046c 'Task: StartLive: {0}'
+IL_0053: callvirt 0x0a000042 System.Exception:get_Message
+IL_0058: call 0x0a000050 System.String:Format
+IL_005d: call 0x0a0000d2 Olympus.Mis.Core.Logging.Logger:WorkFlowErrorLog
+IL_0064: ldsfld 0x04000003 Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:CAMERA_LIVE
+IL_0069: call 0x0600000b Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:set_CurrentState
+IL_006e: leave.s 122 
+IL_0071: brfalse.s 121 
+IL_0074: call 0x0a0000d8 System.Threading.Monitor:Exit
+
+METHOD 0x0600001c Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:StopLive
+{"il_size": 142, "il_sha256": "fd49b601b82c2d5fd39182d53dc2bd0f62d6e4ea82ba9c8eedff563097e7def8", "instruction_count": 45, "decoded_instruction_count": 45, "truncated_instructions": 0, "opcode_counts": {"ldc.i4.0": 1, "stloc.2": 1, "ldarg.0": 2, "dup": 1, "stloc.3": 1, "ldloca.s": 1, "call": 10, "ldsfld": 2, "bne.un.s": 1, "callvirt": 6, "ldftn": 1, "newobj": 1, "leave.s": 3, "stloc.0": 1, "ldstr": 2, "ldloc.0": 1, "rethrow": 2, "stloc.1": 1, "ldloc.1": 1, "endfinally": 2, "ldloc.2": 1, "brfalse.s": 1, "ldloc.3": 1, "ret": 1}, "exception_regions": [{"flags": 0, "try_offset": 24, "try_length": 44, "handler_offset": 68, "handler_length": 24, "class_token": "0x0100007d", "filter_offset": null}, {"flags": 0, "try_offset": 24, "try_length": 44, "handler_offset": 92, "handler_length": 24, "class_token": "0x01000067", "filter_offset": null}, {"flags": 2, "try_offset": 24, "try_length": 94, "handler_offset": 118, "handler_length": 11, "class_token": null, "filter_offset": null}, {"flags": 2, "try_offset": 2, "try_length": 129, "handler_offset": 131, "handler_length": 10, "class_token": null, "filter_offset": null}], "issue": null}
+IL_0005: ldloca.s 2 
+IL_0007: call 0x0a0000d4 System.Threading.Monitor:Enter
+IL_000c: call 0x0600000a Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:get_CurrentState
+IL_0011: ldsfld 0x04000003 Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:CAMERA_LIVE
+IL_0016: bne.un.s 129 
+IL_0018: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_001d: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_0023: ldftn 0x06000094 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveInputFrameBuffer
+IL_0029: newobj 0x0a0000d5 System.EventHandler`1:.ctor
+IL_002e: callvirt 0x0a0000d9 Olympus.LI.Triumph.Device.Camera.ACameraBase:remove_LiveInputFrameEventHandler
+IL_0033: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_0038: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_003d: callvirt 0x0a0000da Olympus.LI.Triumph.Device.Camera.ACameraBase:StopLive
+IL_0042: leave.s 116 
+IL_0045: ldstr 0x70000496 'Task: StopLive: {0}'
+IL_004b: callvirt 0x0a000042 System.Exception:get_Message
+IL_0050: call 0x0a000050 System.String:Format
+IL_0055: call 0x0a0000d2 Olympus.Mis.Core.Logging.Logger:WorkFlowErrorLog
+IL_005d: ldstr 0x70000496 'Task: StopLive: {0}'
+IL_0063: callvirt 0x0a000042 System.Exception:get_Message
+IL_0068: call 0x0a000050 System.String:Format
+IL_006d: call 0x0a0000d2 Olympus.Mis.Core.Logging.Logger:WorkFlowErrorLog
+IL_0074: leave.s 129 
+IL_0076: ldsfld 0x04000002 Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:CAMERA_IDLE
+IL_007b: call 0x0600000b Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:set_CurrentState
+IL_0081: leave.s 141 
+IL_0084: brfalse.s 140 
+IL_0087: call 0x0a0000d8 System.Threading.Monitor:Exit
+
+METHOD 0x06000056 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:StartPreviewLiveTask
+{"il_size": 213, "il_sha256": "0a5c3693ef777cacb4b35b47b6d3d6af4ad9d42eee9eff9fc7ad4f9e9fc7ccfa", "instruction_count": 53, "decoded_instruction_count": 53, "truncated_instructions": 0, "opcode_counts": {"call": 14, "ldarg.0": 3, "ldftn": 3, "newobj": 3, "callvirt": 15, "ldc.i4.4": 1, "ldc.i4.0": 1, "ldsfld": 1, "leave.s": 1, "stloc.0": 1, "ldc.i4.s": 2, "ldstr": 2, "ldloc.0": 1, "rethrow": 2, "stloc.1": 1, "ldloc.1": 1, "ret": 1}, "exception_regions": [{"flags": 0, "try_offset": 82, "try_length": 48, "handler_offset": 130, "handler_length": 41, "class_token": "0x0100007d", "filter_offset": null}, {"flags": 0, "try_offset": 82, "try_length": 48, "handler_offset": 171, "handler_length": 41, "class_token": "0x01000067", "filter_offset": null}], "issue": null}
+IL_0000: call 0x0a000114 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CurrentFrameDao
+IL_0006: ldftn 0x060000a3 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceivePreviewImageBuffer
+IL_000c: newobj 0x0a000115 System.EventHandler`1:.ctor
+IL_0011: callvirt 0x0a000116 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:add_EntityUpdateHandler
+IL_0016: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_001b: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_0021: ldftn 0x06000095 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceivePreviewDeviceInputFrame
+IL_0027: newobj 0x0a0000d5 System.EventHandler`1:.ctor
+IL_002c: callvirt 0x0a0000d6 Olympus.LI.Triumph.Device.Camera.ACameraBase:add_LiveInputFrameEventHandler
+IL_0031: call 0x0a0001b5 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_ExceptionNotifierDao
+IL_0037: ldftn 0x060000a4 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceivePreviewExceptionNotifier
+IL_003d: newobj 0x0a0001b6 System.EventHandler`1:.ctor
+IL_0042: callvirt 0x0a0001b7 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:add_EntityUpdateHandler
+IL_0047: call 0x0a0001b8 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewEventDao
+IL_004d: callvirt 0x0a0001b9 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewEventDao:UpdateEvent
+IL_0052: call 0x0a0001ba Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewImageDao
+IL_0057: callvirt 0x0a0001bb Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewImageDao:ResetFrameCounter
+IL_005c: call 0x0a0001ba Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewImageDao
+IL_0062: callvirt 0x0a0001bc Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewImageDao:set_IsPreviewImageReceived
+IL_0067: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_006c: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_0071: callvirt 0x0a0000d7 Olympus.LI.Triumph.Device.Camera.ACameraBase:StartLive
+IL_0076: ldsfld 0x04000003 Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:CAMERA_LIVE
+IL_007b: call 0x0600000b Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:set_CurrentState
+IL_0080: leave.s 212 
+IL_0083: call 0x0a0001b8 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewEventDao
+IL_0088: ldc.i4.s 11 
+IL_008a: callvirt 0x0a0001b9 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewEventDao:UpdateEvent
+IL_008f: ldstr 0x70000ffd 'StartPreviewLive() in StartLive() is failed. Exception message is '
+IL_0095: callvirt 0x0a000042 System.Exception:get_Message
+IL_009a: callvirt 0x0a000057 System.Object:ToString
+IL_009f: call 0x0a000050 System.String:Format
+IL_00a4: call 0x0a000043 Olympus.Mis.Core.Logging.Logger:ErrorLog
+IL_00ac: call 0x0a0001b8 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewEventDao
+IL_00b1: ldc.i4.s 11 
+IL_00b3: callvirt 0x0a0001b9 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewEventDao:UpdateEvent
+IL_00b8: ldstr 0x70000ffd 'StartPreviewLive() in StartLive() is failed. Exception message is '
+IL_00be: callvirt 0x0a000042 System.Exception:get_Message
+IL_00c3: callvirt 0x0a000057 System.Object:ToString
+IL_00c8: call 0x0a000050 System.String:Format
+IL_00cd: call 0x0a000043 Olympus.Mis.Core.Logging.Logger:ErrorLog
+
+METHOD 0x06000057 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:WaitForPreviewLiveImageTask
+{"il_size": 12, "il_sha256": "5351a1dcc332c0f2c830ee049c78b7e11ebfac0884adaa60cd8d6a9ebbd5efdb", "instruction_count": 4, "decoded_instruction_count": 4, "truncated_instructions": 0, "opcode_counts": {"call": 1, "ldc.i4.1": 1, "callvirt": 1, "ret": 1}, "exception_regions": [], "issue": null}
+IL_0000: call 0x0a0001ba Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewImageDao
+IL_0006: callvirt 0x0a0001bd Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewImageDao:WaitForPreviewImage
+
+METHOD 0x06000058 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:StopPreviewLiveTask
+{"il_size": 7, "il_sha256": "1190ce7af0769f182578b4731d51c01b9744a6681d6242705e77e220e672611a", "instruction_count": 3, "decoded_instruction_count": 3, "truncated_instructions": 0, "opcode_counts": {"ldarg.0": 1, "call": 1, "ret": 1}, "exception_regions": [], "issue": null}
+IL_0001: call 0x0600008e Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_StopPreviewLiveProcess
+
+METHOD 0x06000059 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:StopPreviewLiveEmergencyTask
+{"il_size": 7, "il_sha256": "b9c146e60a26c55bfed76ecc9976838a2fbd93594cee2ad903a1fbb96b9e79ca", "instruction_count": 3, "decoded_instruction_count": 3, "truncated_instructions": 0, "opcode_counts": {"ldarg.0": 1, "call": 1, "ret": 1}, "exception_regions": [], "issue": null}
+IL_0001: call 0x0600008f Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_StopPreviewEmergencyProcess
+
+METHOD 0x0600005a Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:CompletePreviewLiveTask
+{"il_size": 12, "il_sha256": "4d4926689ced0017fe8dd14b7502c94c6b93f83ee63c8097c652d922c8b29420", "instruction_count": 4, "decoded_instruction_count": 4, "truncated_instructions": 0, "opcode_counts": {"call": 1, "ldc.i4.7": 1, "callvirt": 1, "ret": 1}, "exception_regions": [], "issue": null}
+IL_0000: call 0x0a0001b8 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewEventDao
+IL_0006: callvirt 0x0a0001b9 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewEventDao:UpdateEvent
+
+METHOD 0x0600006c Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetAcquisitionAeStabilizedTask
+{"il_size": 414, "il_sha256": "37cff348876cc24dbc2e074e95e68f31d32f7f2748424e37930206f32c65bf70", "instruction_count": 111, "decoded_instruction_count": 111, "truncated_instructions": 0, "opcode_counts": {"call": 22, "callvirt": 31, "stloc.0": 1, "ldloc.0": 2, "brtrue.s": 3, "ret": 3, "stloc.1": 1, "ldloc.1": 1, "brfalse.s": 1, "ldsfld": 3, "beq.s": 1, "ldstr": 3, "newobj": 5, "throw": 1, "ldarg.0": 9, "ldc.i4.0": 4, "stfld": 3, "ldfld": 3, "pop": 2, "ldftn": 3, "stloc.2": 1, "ldloc.2": 1, "ldc.i4.1": 1, "leave.s": 2, "stloc.3": 1, "ldloc.3": 1, "rethrow": 1, "endfinally": 1}, "exception_regions": [{"flags": 0, "try_offset": 170, "try_length": 184, "handler_offset": 354, "handler_length": 29, "class_token": "0x0100007d", "filter_offset": null}, {"flags": 2, "try_offset": 170, "try_length": 215, "handler_offset": 385, "handler_length": 28, "class_token": null, "filter_offset": null}], "issue": null}
+IL_0000: call 0x0a0001da Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_AcquisitionConditionDao
+IL_0005: callvirt 0x0a0001db Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:GetFirst
+IL_000c: callvirt 0x0a0001f4 Olympus.LI.Triumph.Workflow.MemoryDatabase.Acquisition.AcquisitionCondition:get_HalationPreviousState
+IL_0011: brtrue.s 28 
+IL_0014: callvirt 0x0a0001f3 Olympus.LI.Triumph.Workflow.MemoryDatabase.Acquisition.AcquisitionCondition:get_AePreviousState
+IL_0019: brtrue.s 28 
+IL_001c: call 0x0a00004c Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_HdrDao
+IL_0021: callvirt 0x0a00020a Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:GetFirst
+IL_0028: callvirt 0x0a0001c1 Olympus.LI.Triumph.Workflow.MemoryDatabase.HdrEntity:get_HdrEnabled
+IL_002d: brfalse.s 48 
+IL_0030: call 0x0600000a Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:get_CurrentState
+IL_0035: ldsfld 0x04000002 Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:CAMERA_IDLE
+IL_003a: beq.s 111 
+IL_003c: ldstr 0x7000138b 'WaitForAeStabilizationTask() error. CameraState must be CAMERA_IDLE. CurrentState is {0}.'
+IL_0041: call 0x0600000a Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:get_CurrentState
+IL_0046: callvirt 0x0a000057 System.Object:ToString
+IL_004b: call 0x0a000050 System.String:Format
+IL_0050: call 0x0a000043 Olympus.Mis.Core.Logging.Logger:ErrorLog
+IL_0055: ldstr 0x7000138b 'WaitForAeStabilizationTask() error. CameraState must be CAMERA_IDLE. CurrentState is {0}.'
+IL_005a: call 0x0600000a Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:get_CurrentState
+IL_005f: callvirt 0x0a000057 System.Object:ToString
+IL_0064: call 0x0a000050 System.String:Format
+IL_0069: newobj 0x0a0000a3 Olympus.LI.Triumph.Workflow.ExceptionObject.StatusException:.ctor
+IL_0071: stfld 0x04000049 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_iAcquisitionAeCounter
+IL_0079: newobj 0x0a0000a6 System.Threading.EventWaitHandle:.ctor
+IL_007e: stfld 0x0400004a Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ewhAcquisitionAeWaitHandle
+IL_0084: ldfld 0x0400004a Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ewhAcquisitionAeWaitHandle
+IL_0089: callvirt 0x0a000113 System.Threading.EventWaitHandle:Reset
+IL_008f: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_0094: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_009a: ldftn 0x06000096 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveAeStabilizationDeviceInputFrame
+IL_00a0: newobj 0x0a0000d5 System.EventHandler`1:.ctor
+IL_00a5: callvirt 0x0a0000d6 Olympus.LI.Triumph.Device.Camera.ACameraBase:add_LiveInputFrameEventHandler
+IL_00aa: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_00af: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_00b4: callvirt 0x0a0000d7 Olympus.LI.Triumph.Device.Camera.ACameraBase:StartLive
+IL_00b9: ldsfld 0x04000003 Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:CAMERA_LIVE
+IL_00be: call 0x0600000b Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:set_CurrentState
+IL_00c3: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_00c8: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_00cd: callvirt 0x0a0001e5 Olympus.LI.Triumph.Device.Camera.ACameraBase:GetExpMode
+IL_00d4: brtrue.s 230 
+IL_00d6: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_00db: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_00e1: callvirt 0x0a000017 Olympus.LI.Triumph.Device.Camera.ACameraBase:SetExpMode
+IL_00e7: ldfld 0x0400004a Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ewhAcquisitionAeWaitHandle
+IL_00ec: callvirt 0x0a000117 System.Threading.WaitHandle:WaitOne
+IL_00f2: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_00f7: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_00fd: ldftn 0x06000096 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveAeStabilizationDeviceInputFrame
+IL_0103: newobj 0x0a0000d5 System.EventHandler`1:.ctor
+IL_0108: callvirt 0x0a0000d9 Olympus.LI.Triumph.Device.Camera.ACameraBase:remove_LiveInputFrameEventHandler
+IL_010e: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_0113: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_0118: callvirt 0x0a00002a Olympus.LI.Triumph.Device.Camera.ACameraBase:GetAEShutterSpeedEx
+IL_011d: stfld 0x04000038 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_tmpAeExposureTime
+IL_0122: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_0127: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_012d: callvirt 0x0a000017 Olympus.LI.Triumph.Device.Camera.ACameraBase:SetExpMode
+IL_0132: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_0137: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_013d: ldfld 0x04000038 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_tmpAeExposureTime
+IL_0142: callvirt 0x0a00002b Olympus.LI.Triumph.Device.Camera.ACameraBase:SetExpManualExposureTime
+IL_0147: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_014c: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_0151: callvirt 0x0a0000da Olympus.LI.Triumph.Device.Camera.ACameraBase:StopLive
+IL_0156: ldsfld 0x04000002 Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:CAMERA_IDLE
+IL_015b: call 0x0600000b Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:set_CurrentState
+IL_0160: leave.s 383 
+IL_0163: ldstr 0x70001440 'WaitForAeStabilizationTask() is failed. Exception message is '
+IL_0169: callvirt 0x0a000042 System.Exception:get_Message
+IL_016e: callvirt 0x0a000057 System.Object:ToString
+IL_0173: call 0x0a000050 System.String:Format
+IL_0178: call 0x0a000043 Olympus.Mis.Core.Logging.Logger:ErrorLog
+IL_017f: leave.s 413 
+IL_0181: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_0186: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_018c: ldftn 0x06000096 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveAeStabilizationDeviceInputFrame
+IL_0192: newobj 0x0a0000d5 System.EventHandler`1:.ctor
+IL_0197: callvirt 0x0a0000d9 Olympus.LI.Triumph.Device.Camera.ACameraBase:remove_LiveInputFrameEventHandler
+
+METHOD 0x0600006e Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:FrameRateMeasureTask
+{"il_size": 458, "il_sha256": "154806a6c0bf266934bdccec5b67b43df023e5a4a4cbded03c7a9b3da527b909", "instruction_count": 152, "decoded_instruction_count": 152, "truncated_instructions": 0, "opcode_counts": {"call": 10, "callvirt": 14, "stloc.0": 1, "ldarg.0": 24, "ldloc.0": 1, "stfld": 3, "ldstr": 3, "ldfld": 20, "box": 4, "ldc.i4.0": 2, "ldc.i4.1": 1, "newobj": 4, "pop": 3, "ldftn": 2, "ldloca.s": 3, "initobj": 1, "stloc.1": 1, "conv.r.un": 2, "conv.r8": 2, "div": 2, "ldc.r8": 3, "mul": 2, "stloc.2": 1, "ldloc.2": 9, "stloc.3": 9, "bgt.un.s": 7, "br": 1, "br.s": 6, "stloc.s": 2, "ldloc.s": 5, "ldloc.3": 1, "ldc.i4": 1, "ldflda": 1, "ret": 1}, "exception_regions": [], "issue": null}
+IL_0000: call 0x0a00020b Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_AFConditionDao
+IL_0005: callvirt 0x0a00020c Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:GetFirst
+IL_000d: callvirt 0x0a00020d Olympus.LI.Triumph.Workflow.MemoryDatabase.AFConditionEntity:get_FrameCountForFrameRateMeasure
+IL_0012: stfld 0x04000041 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ui32FrameCountMax
+IL_0017: ldstr 0x700014bc 'framerate measure count is {0}'
+IL_001d: ldfld 0x04000041 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ui32FrameCountMax
+IL_0022: box 0x010000e7 
+IL_0027: call 0x0a000050 System.String:Format
+IL_002c: call 0x0a0000cf Olympus.Mis.Core.Logging.Logger:WorkFlowInfoLog
+IL_0033: stfld 0x0400003e Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ui32FrameCounter
+IL_003b: ldstr 0x70000636 'WE_AF_AESETTLE_FRAMERATE_WAIT'
+IL_0040: newobj 0x0a0000df System.Threading.EventWaitHandle:.ctor
+IL_0045: stfld 0x04000042 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ewhAFWaitHandl
+IL_004b: ldfld 0x04000042 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ewhAFWaitHandl
+IL_0050: callvirt 0x0a000113 System.Threading.EventWaitHandle:Reset
+IL_0056: call 0x0a000114 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CurrentFrameDao
+IL_005c: ldftn 0x060000a5 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_AFReceiveFrameHadler_MeasureFrameRate
+IL_0062: newobj 0x0a000115 System.EventHandler`1:.ctor
+IL_0067: callvirt 0x0a000116 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:add_EntityUpdateHandler
+IL_006d: ldfld 0x04000042 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ewhAFWaitHandl
+IL_0072: callvirt 0x0a000117 System.Threading.WaitHandle:WaitOne
+IL_0078: call 0x0a000114 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CurrentFrameDao
+IL_007e: ldftn 0x060000a5 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_AFReceiveFrameHadler_MeasureFrameRate
+IL_0084: newobj 0x0a000115 System.EventHandler`1:.ctor
+IL_0089: callvirt 0x0a000118 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:remove_EntityUpdateHandler
+IL_008e: ldloca.s 1 
+IL_0090: initobj 0x0100000a 
+IL_0096: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_009b: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_00a0: callvirt 0x0a00020e Olympus.LI.Triumph.Device.Camera.ACameraBase:GetExpManualExposureTime
+IL_00a6: ldloca.s 1 
+IL_00a8: ldfld 0x0a0000ec CAM_RATIONAL:_UiNumerator
+IL_00af: ldloca.s 1 
+IL_00b1: ldfld 0x0a0000ea CAM_RATIONAL:_UiDenominator
+IL_00b9: ldc.r8 1000 
+IL_00c8: ldfld 0x04000026 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_AE_TIME_FOR_FRAMERATE_60
+IL_00cd: bgt.un.s 219 
+IL_00d0: ldfld 0x0400002d Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_FRAMERATE_60
+IL_00d6: br 349 
+IL_00dd: ldfld 0x04000027 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_AE_TIME_FOR_FRAMERATE_30
+IL_00e2: bgt.un.s 237 
+IL_00e5: ldfld 0x0400002e Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_FRAMERATE_30
+IL_00eb: br.s 349 
+IL_00ef: ldfld 0x04000028 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_AE_TIME_FOR_FRAMERATE_20
+IL_00f4: bgt.un.s 255 
+IL_00f7: ldfld 0x0400002f Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_FRAMERATE_20
+IL_00fd: br.s 349 
+IL_0101: ldfld 0x04000029 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_AE_TIME_FOR_FRAMERATE_15
+IL_0106: bgt.un.s 273 
+IL_0109: ldfld 0x04000030 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_FRAMERATE_15
+IL_010f: br.s 349 
+IL_0113: ldfld 0x0400002a Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_AE_TIME_FOR_FRAMERATE_12
+IL_0118: bgt.un.s 291 
+IL_011b: ldfld 0x04000031 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_FRAMERATE_12
+IL_0121: br.s 349 
+IL_0125: ldfld 0x0400002b Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_AE_TIME_FOR_FRAMERATE_8
+IL_012a: bgt.un.s 309 
+IL_012d: ldfld 0x04000032 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_FRAMERATE_8
+IL_0133: br.s 349 
+IL_0137: ldfld 0x0400002c Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_AE_TIME_FOR_FRAMERATE_7
+IL_013c: bgt.un.s 327 
+IL_013f: ldfld 0x04000033 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_FRAMERATE_7
+IL_0145: br.s 349 
+IL_0147: ldc.r8 1 
+IL_0152: ldc.r8 1000 
+IL_015d: call 0x0a00020f Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_AFShareInfoDao
+IL_0162: callvirt 0x0a000210 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:GetFirst
+IL_0167: stloc.s 4 
+IL_0169: ldloc.s 4 
+IL_016c: callvirt 0x0a000211 Olympus.LI.Triumph.Workflow.MemoryDatabase.AFShareInfo:set_MeasuremntFrameRate
+IL_0171: call 0x0a00020f Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_AFShareInfoDao
+IL_0176: ldloc.s 4 
+IL_0178: callvirt 0x0a000212 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:Update
+IL_017d: ldc.i4 128 
+IL_0182: newobj 0x0a0000a5 System.Text.StringBuilder:.ctor
+IL_0187: stloc.s 5 
+IL_0189: ldloc.s 5 
+IL_018b: ldstr 0x700014fa 'Count = {0}, Time = {1}, Framerate = {2}'
+IL_0191: ldfld 0x04000041 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ui32FrameCountMax
+IL_0196: box 0x010000e7 
+IL_019c: ldflda 0x04000040 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_tsTimeSpan
+IL_01a1: call 0x0a000213 System.TimeSpan:get_Seconds
+IL_01a6: box 0x0100005d 
+IL_01ab: ldloc.s 4 
+IL_01ad: callvirt 0x0a000214 Olympus.LI.Triumph.Workflow.MemoryDatabase.AFShareInfo:get_MeasuremntFrameRate
+IL_01b2: box 0x0100009e 
+IL_01b7: callvirt 0x0a000215 System.Text.StringBuilder:AppendFormat
+IL_01bd: ldloc.s 5 
+IL_01bf: callvirt 0x0a000057 System.Object:ToString
+IL_01c4: call 0x0a0000cf Olympus.Mis.Core.Logging.Logger:WorkFlowInfoLog
+
+METHOD 0x0600006f Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:AeSettlingWaitTask
+{"il_size": 69, "il_sha256": "f6209f254add1ef9b234e28df4c65aa9615f6cf9c284048bc2f1ca4dfc07683d", "instruction_count": 26, "decoded_instruction_count": 26, "truncated_instructions": 0, "opcode_counts": {"call": 2, "callvirt": 6, "brtrue.s": 1, "ret": 2, "stloc.0": 1, "ldarg.1": 2, "brfalse.s": 1, "isinst": 1, "stloc.1": 2, "br.s": 1, "ldloc.0": 1, "ldc.i4.0": 1, "newobj": 1, "stloc.2": 1, "ldloc.2": 1, "ldloc.1": 1, "pop": 1}, "exception_regions": [], "issue": null}
+IL_0000: call 0x0a0000e1 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_AutoExposureDao
+IL_0005: callvirt 0x0a0000f8 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.SingleXmlDao`2:Get
+IL_000a: callvirt 0x0a000029 Olympus.LI.Triumph.Workflow.MemoryDatabase.AutoExposure:get_AeEnabled
+IL_000f: brtrue.s 18 
+IL_0012: call 0x0a00020b Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_AFConditionDao
+IL_0017: callvirt 0x0a00020c Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:GetFirst
+IL_001e: brfalse.s 46 
+IL_0021: isinst 0x010000da 
+IL_0026: callvirt 0x0a0001d2 Olympus.LI.Triumph.Workflow.ScenarioDefinition.Live.SetAeSettlingWaitParam:get_AEWaitFrameNum
+IL_002c: br.s 53 
+IL_002f: callvirt 0x0a000216 Olympus.LI.Triumph.Workflow.MemoryDatabase.AFConditionEntity:get_FrameCountForAESettling
+IL_0036: newobj 0x0a0001d3 Olympus.LI.Triumph.Workflow.MemoryDatabase.Current.CurrentFrame.AEStateGoodExposedWaiter:.ctor
+IL_003e: callvirt 0x0a0001d4 Olympus.LI.Triumph.Workflow.MemoryDatabase.Current.CurrentFrame.AEStateGoodExposedWaiter:WaitToAEGoodExposed
+
+METHOD 0x06000083 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:WaitApplyingAspectRatioTask
+{"il_size": 195, "il_sha256": "fa3479b5ee32f598751a1a48a81d660943d25247e87425239e8ae220b796fd72", "instruction_count": 56, "decoded_instruction_count": 56, "truncated_instructions": 0, "opcode_counts": {"call": 7, "ldsfld": 2, "beq.s": 1, "bne.un": 1, "ldarg.1": 1, "isinst": 1, "stloc.0": 1, "ldloc.0": 2, "brfalse": 2, "callvirt": 14, "ldarg.0": 4, "ldftn": 2, "newobj": 3, "ldfld": 2, "pop": 1, "stloc.1": 1, "ldloc.1": 1, "stloc.2": 1, "stloc.3": 1, "ldloc.3": 4, "ldloc.2": 3, "ret": 1}, "exception_regions": [], "issue": null}
+IL_0000: call 0x0600000a Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:get_CurrentState
+IL_0005: ldsfld 0x04000003 Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:CAMERA_LIVE
+IL_000a: beq.s 27 
+IL_000c: call 0x0600000a Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:get_CurrentState
+IL_0011: ldsfld 0x04000009 Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:CAMERA_HDR_LIVE
+IL_0016: bne.un 194 
+IL_001c: isinst 0x010000fa 
+IL_0023: brfalse 194 
+IL_0029: callvirt 0x0a000246 Olympus.LI.Triumph.Workflow.ScenarioDefinition.Live.SetWaitApplyingAspectRatioParam:get_IsWait
+IL_002e: brfalse 194 
+IL_0033: call 0x0a000114 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CurrentFrameDao
+IL_0039: ldftn 0x06000084 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveForApplyingAspectRatioInputFrame
+IL_003f: newobj 0x0a000115 System.EventHandler`1:.ctor
+IL_0044: callvirt 0x0a000116 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:add_EntityUpdateHandler
+IL_004a: ldfld 0x04000051 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ewhApplyingAspectRatio
+IL_0050: ldfld 0x04000036 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_APPLYING_ASPECTRATIO_WAIT_TIMEOUT
+IL_0055: callvirt 0x0a000247 System.Threading.WaitHandle:WaitOne
+IL_005b: call 0x0a000114 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CurrentFrameDao
+IL_0061: ldftn 0x06000084 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveForApplyingAspectRatioInputFrame
+IL_0067: newobj 0x0a000115 System.EventHandler`1:.ctor
+IL_006c: callvirt 0x0a000118 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:remove_EntityUpdateHandler
+IL_0071: call 0x0a000248 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_ObservationConditionDao
+IL_0076: callvirt 0x0a000249 Olympus.LI.Triumph.Workflow.MemoryDatabase.ObservationConditionDao:GetObservationCondition
+IL_007c: call 0x0a00024a Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_LiveAspectRatioDao
+IL_0082: callvirt 0x0a00024b Olympus.LI.Triumph.Workflow.MemoryDatabase.ObservationCondition:get_ObservationMode
+IL_0087: callvirt 0x0a00024c Olympus.LI.Triumph.Workflow.MemoryDatabase.Live.LiveAspectRatioDao:GetLiveAspectRatio
+IL_008d: call 0x0a00024d Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_AspectRatioUpdatedDao
+IL_0092: newobj 0x0a00024e Olympus.LI.Triumph.Workflow.MemoryDatabase.Live.AspectRatioUpdated:.ctor
+IL_009a: callvirt 0x0a00024f Olympus.LI.Triumph.Workflow.MemoryDatabase.Live.LiveAspectRatio:get_AspectRatio
+IL_009f: callvirt 0x0a000250 Olympus.LI.Triumph.Workflow.MemoryDatabase.Live.AspectRatioUpdated:set_AspectRatio
+IL_00a6: callvirt 0x0a000251 Olympus.LI.Triumph.Workflow.MemoryDatabase.Live.LiveAspectRatio:get_TrimmedImageSizeX
+IL_00ab: callvirt 0x0a000252 Olympus.LI.Triumph.Workflow.MemoryDatabase.Live.AspectRatioUpdated:set_ImageWidth
+IL_00b2: callvirt 0x0a000253 Olympus.LI.Triumph.Workflow.MemoryDatabase.Live.LiveAspectRatio:get_TrimmedImageSizeY
+IL_00b7: callvirt 0x0a000254 Olympus.LI.Triumph.Workflow.MemoryDatabase.Live.AspectRatioUpdated:set_ImageHeight
+IL_00bd: callvirt 0x0a000255 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:UpdateOrCreate
+
+METHOD 0x06000084 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveForApplyingAspectRatioInputFrame
+{"il_size": 92, "il_sha256": "08011609a9a5ae197759fcabd3eecb467e74d50fe79c053d66cfd2d1aace814e", "instruction_count": 29, "decoded_instruction_count": 29, "truncated_instructions": 0, "opcode_counts": {"ldarg.2": 3, "callvirt": 12, "brfalse.s": 1, "call": 2, "stloc.0": 1, "ldloc.0": 1, "stloc.1": 1, "ldloc.1": 2, "bne.un.s": 2, "ldarg.0": 1, "ldfld": 1, "pop": 1, "ret": 1}, "exception_regions": [], "issue": null}
+IL_0001: callvirt 0x0a000256 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.EntityUpdateEventArgs`1:get_Entity
+IL_0006: callvirt 0x0a000257 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:get_IsFiltered
+IL_000b: brfalse.s 91 
+IL_000d: call 0x0a000248 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_ObservationConditionDao
+IL_0012: callvirt 0x0a000249 Olympus.LI.Triumph.Workflow.MemoryDatabase.ObservationConditionDao:GetObservationCondition
+IL_0018: call 0x0a00024a Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_LiveAspectRatioDao
+IL_001e: callvirt 0x0a00024b Olympus.LI.Triumph.Workflow.MemoryDatabase.ObservationCondition:get_ObservationMode
+IL_0023: callvirt 0x0a00024c Olympus.LI.Triumph.Workflow.MemoryDatabase.Live.LiveAspectRatioDao:GetLiveAspectRatio
+IL_002a: callvirt 0x0a000256 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.EntityUpdateEventArgs`1:get_Entity
+IL_002f: callvirt 0x0a000258 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:get_ImageSizeX
+IL_0035: callvirt 0x0a000251 Olympus.LI.Triumph.Workflow.MemoryDatabase.Live.LiveAspectRatio:get_TrimmedImageSizeX
+IL_003a: bne.un.s 91 
+IL_003d: callvirt 0x0a000256 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.EntityUpdateEventArgs`1:get_Entity
+IL_0042: callvirt 0x0a000259 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:get_ImageSizeY
+IL_0048: callvirt 0x0a000253 Olympus.LI.Triumph.Workflow.MemoryDatabase.Live.LiveAspectRatio:get_TrimmedImageSizeY
+IL_004d: bne.un.s 91 
+IL_0050: ldfld 0x04000051 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ewhApplyingAspectRatio
+IL_0055: callvirt 0x0a0000e0 System.Threading.EventWaitHandle:Set
+
+METHOD 0x06000088 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_WaitFrames
+{"il_size": 102, "il_sha256": "b1c6ece27438d61a176dac223ded993e81c8e6f2c87bdc5454fd5be6f58895f8", "instruction_count": 38, "decoded_instruction_count": 38, "truncated_instructions": 0, "opcode_counts": {"ldarg.0": 6, "ldarg.1": 1, "stfld": 3, "ldc.i4.0": 2, "ldc.i4.1": 1, "ldarg.3": 1, "newobj": 3, "dup": 1, "stloc.0": 1, "ldloc.0": 1, "stloc.1": 1, "call": 2, "ldftn": 2, "callvirt": 4, "ldfld": 1, "ldarg.2": 1, "pop": 1, "leave.s": 1, "ldloc.1": 2, "brfalse.s": 1, "endfinally": 1, "ret": 1}, "exception_regions": [{"flags": 2, "try_offset": 32, "try_length": 59, "handler_offset": 91, "handler_length": 10, "class_token": null, "filter_offset": null}], "issue": null}
+IL_0002: stfld 0x04000044 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ui32WbFrameCountMax
+IL_0009: stfld 0x04000043 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ui32WbFrameCounter
+IL_0012: newobj 0x0a0000df System.Threading.EventWaitHandle:.ctor
+IL_0019: stfld 0x04000045 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ewhWBWaitHandl
+IL_0020: call 0x0a000114 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CurrentFrameDao
+IL_0026: ldftn 0x060000aa Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_WBReceiveFrameHadler_SettlingWait
+IL_002c: newobj 0x0a000115 System.EventHandler`1:.ctor
+IL_0031: callvirt 0x0a000116 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:add_EntityUpdateHandler
+IL_0037: ldfld 0x04000045 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ewhWBWaitHandl
+IL_003d: callvirt 0x0a000247 System.Threading.WaitHandle:WaitOne
+IL_0043: call 0x0a000114 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CurrentFrameDao
+IL_0049: ldftn 0x060000aa Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_WBReceiveFrameHadler_SettlingWait
+IL_004f: newobj 0x0a000115 System.EventHandler`1:.ctor
+IL_0054: callvirt 0x0a000118 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:remove_EntityUpdateHandler
+IL_0059: leave.s 101 
+IL_005c: brfalse.s 100 
+IL_005f: callvirt 0x0a00025f System.IDisposable:Dispose
+
+METHOD 0x0600008e Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_StopPreviewLiveProcess
+{"il_size": 108, "il_sha256": "86fef1a0bede5413ab05cec2fbca22e233aa285104f971566a1fd23ca84ff0dc", "instruction_count": 25, "decoded_instruction_count": 25, "truncated_instructions": 0, "opcode_counts": {"call": 6, "callvirt": 7, "ldarg.0": 3, "ldftn": 3, "newobj": 3, "ldsfld": 1, "ldc.i4.6": 1, "ret": 1}, "exception_regions": [], "issue": null}
+IL_0000: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_0005: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_000b: ldftn 0x06000095 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceivePreviewDeviceInputFrame
+IL_0011: newobj 0x0a0000d5 System.EventHandler`1:.ctor
+IL_0016: callvirt 0x0a0000d9 Olympus.LI.Triumph.Device.Camera.ACameraBase:remove_LiveInputFrameEventHandler
+IL_001b: call 0x0a000114 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CurrentFrameDao
+IL_0021: ldftn 0x060000a3 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceivePreviewImageBuffer
+IL_0027: newobj 0x0a000115 System.EventHandler`1:.ctor
+IL_002c: callvirt 0x0a000118 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:remove_EntityUpdateHandler
+IL_0031: call 0x0a0001b5 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_ExceptionNotifierDao
+IL_0037: ldftn 0x060000a4 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceivePreviewExceptionNotifier
+IL_003d: newobj 0x0a0001b6 System.EventHandler`1:.ctor
+IL_0042: callvirt 0x0a000276 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:remove_EntityUpdateHandler
+IL_0047: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_004c: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_0051: callvirt 0x0a0000da Olympus.LI.Triumph.Device.Camera.ACameraBase:StopLive
+IL_0056: ldsfld 0x04000002 Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:CAMERA_IDLE
+IL_005b: call 0x0600000b Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:set_CurrentState
+IL_0060: call 0x0a0001b8 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewEventDao
+IL_0066: callvirt 0x0a0001b9 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewEventDao:UpdateEvent
+
+METHOD 0x0600008f Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_StopPreviewEmergencyProcess
+{"il_size": 152, "il_sha256": "2b45ae72aca77a466449e2f20220c87c84c8df76caa1a8b854f6fad9264d80c9", "instruction_count": 38, "decoded_instruction_count": 38, "truncated_instructions": 0, "opcode_counts": {"call": 8, "callvirt": 9, "ldarg.0": 5, "ldftn": 3, "newobj": 3, "ldsfld": 2, "bne.un.s": 1, "ldc.i4.0": 1, "ldfld": 2, "brfalse.s": 1, "pop": 1, "ldc.i4.s": 1, "ret": 1}, "exception_regions": [], "issue": null}
+IL_0000: call 0x0a0000a8 Olympus.LI.Triumph.Device.Camera.DPController:get_Instance
+IL_0005: callvirt 0x0a0000a9 Olympus.LI.Triumph.Device.Camera.DPController:get_CameraInstance
+IL_000b: ldftn 0x06000095 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceivePreviewDeviceInputFrame
+IL_0011: newobj 0x0a0000d5 System.EventHandler`1:.ctor
+IL_0016: callvirt 0x0a0000d9 Olympus.LI.Triumph.Device.Camera.ACameraBase:remove_LiveInputFrameEventHandler
+IL_001b: call 0x0a000114 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CurrentFrameDao
+IL_0021: ldftn 0x060000a3 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceivePreviewImageBuffer
+IL_0027: newobj 0x0a000115 System.EventHandler`1:.ctor
+IL_002c: callvirt 0x0a000118 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:remove_EntityUpdateHandler
+IL_0031: call 0x0a0001b5 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_ExceptionNotifierDao
+IL_0037: ldftn 0x060000a4 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceivePreviewExceptionNotifier
+IL_003d: newobj 0x0a0001b6 System.EventHandler`1:.ctor
+IL_0042: callvirt 0x0a000276 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:remove_EntityUpdateHandler
+IL_0047: call 0x0600000a Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:get_CurrentState
+IL_004c: ldsfld 0x04000003 Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:CAMERA_LIVE
+IL_0051: bne.un.s 98 
+IL_0053: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_0058: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_005d: callvirt 0x0a0000da Olympus.LI.Triumph.Device.Camera.ACameraBase:StopLive
+IL_0062: ldsfld 0x04000002 Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:CAMERA_IDLE
+IL_0067: call 0x0600000b Olympus.LI.Triumph.Workflow.CameraDomain.CameraState:set_CurrentState
+IL_006c: call 0x0a0001ba Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewImageDao
+IL_0072: callvirt 0x0a0001bd Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewImageDao:WaitForPreviewImage
+IL_0078: ldfld 0x04000042 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ewhAFWaitHandl
+IL_007d: brfalse.s 139 
+IL_0080: ldfld 0x04000042 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ewhAFWaitHandl
+IL_0085: callvirt 0x0a0000e0 System.Threading.EventWaitHandle:Set
+IL_008b: call 0x0a0001b8 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewEventDao
+IL_0090: ldc.i4.s 24 
+IL_0092: callvirt 0x0a0001b9 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewEventDao:UpdateEvent
+
+METHOD 0x06000094 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveInputFrameBuffer
+{"il_size": 407, "il_sha256": "899c8b94ab6170de4183a5580acc2872cb3e51e6bf46b5ae21a61bffbdb4dab1", "instruction_count": 139, "decoded_instruction_count": 139, "truncated_instructions": 0, "opcode_counts": {"ldarg.0": 8, "ldc.i4.0": 4, "stfld": 4, "call": 6, "callvirt": 40, "stloc.0": 1, "ldfld": 9, "ble.s": 1, "ldloc.0": 1, "ldc.i4.s": 1, "bne.un.s": 2, "ldc.i4.1": 3, "sub": 1, "br.s": 1, "dup": 1, "add": 1, "brtrue": 1, "ldarg.2": 11, "stloc.1": 1, "ldloc.1": 3, "newobj": 1, "stloc.2": 1, "ldloc.2": 12, "conv.u2": 2, "stloc.3": 1, "ldloc.3": 3, "brfalse.s": 2, "stloc.s": 2, "ldloc.s": 7, "conv.r.un": 2, "conv.r8": 2, "ldc.r8": 1, "mul": 1, "div": 1, "ret": 1}, "exception_regions": [], "issue": null}
+IL_0002: stfld 0x0400004c Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_bFpsDecimation
+IL_0007: call 0x0a00027f Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_SystemStatusDao
+IL_000c: callvirt 0x0a000280 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:GetFirst
+IL_0013: ldfld 0x0400004d Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_i32FpsDecimation
+IL_0019: ble.s 83 
+IL_001c: callvirt 0x0a000281 Olympus.LI.Triumph.Workflow.MemoryDatabase.SystemStatusEntity:get_SystemStatus
+IL_0021: ldc.i4.s 21 
+IL_0023: bne.un.s 83 
+IL_0026: ldfld 0x0400004e Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_i32CountForFpsDecimation
+IL_002c: ldfld 0x0400004d Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_i32FpsDecimation
+IL_0033: bne.un.s 62 
+IL_0037: stfld 0x0400004e Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_i32CountForFpsDecimation
+IL_003c: br.s 83 
+IL_0040: stfld 0x0400004c Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_bFpsDecimation
+IL_0047: ldfld 0x0400004e Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_i32CountForFpsDecimation
+IL_004e: stfld 0x0400004e Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_i32CountForFpsDecimation
+IL_0054: ldfld 0x0400004c Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_bFpsDecimation
+IL_0059: brtrue 406 
+IL_005f: callvirt 0x0a000282 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_FrameBuffer
+IL_0066: callvirt 0x0a000283 Olympus.LI.Triumph.Device.Camera.IFrameBuffer:get_Id
+IL_006c: callvirt 0x0a000284 Olympus.LI.Triumph.Device.Camera.IFrameBuffer:get_FrameNo
+IL_0072: callvirt 0x0a000285 Olympus.LI.Triumph.Device.Camera.IFrameBuffer:get_ImageBufferHeader
+IL_0077: newobj 0x0a000286 Olympus.LI.Triumph.Workflow.MemoryDatabase.CurrentFrame:.ctor
+IL_007f: callvirt 0x0a000287 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_LiveImageWidth
+IL_0085: callvirt 0x0a000288 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_ImageSizeX
+IL_008c: callvirt 0x0a000289 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_LiveImageHeight
+IL_0092: callvirt 0x0a00028a Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_ImageSizeY
+IL_0099: callvirt 0x0a00028b Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_EMId
+IL_009e: callvirt 0x0a00028c Olympus.LI.Triumph.Workflow.MemoryDatabase.CurrentFrame:set_CallbackID
+IL_00a5: callvirt 0x0a00028d Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_CamByte
+IL_00aa: callvirt 0x0a00028e Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_CamByte
+IL_00b1: callvirt 0x0a00028f Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_RotationCount
+IL_00b6: callvirt 0x0a000290 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_RotationCount
+IL_00bd: callvirt 0x0a000291 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_HdrExposureTime
+IL_00c2: ldfld 0x0a0000ea CAM_RATIONAL:_UiDenominator
+IL_00c7: callvirt 0x0a000292 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_Denominator
+IL_00ce: callvirt 0x0a000291 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_HdrExposureTime
+IL_00d3: ldfld 0x0a0000ec CAM_RATIONAL:_UiNumerator
+IL_00d8: callvirt 0x0a000293 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_Numerator
+IL_00df: callvirt 0x0a000294 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_ImageFrameType
+IL_00e6: callvirt 0x0a000295 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_AEStatus
+IL_00eb: callvirt 0x0a000296 Olympus.LI.Triumph.Workflow.MemoryDatabase.CurrentFrame:set_AEStatus
+IL_00f0: call 0x0a000114 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CurrentFrameDao
+IL_00f5: callvirt 0x0a000297 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:GetFirst
+IL_00fc: brfalse.s 278 
+IL_0100: callvirt 0x0a000298 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:get_SumShiftX
+IL_0105: callvirt 0x0a000299 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_SumShiftX
+IL_010c: callvirt 0x0a00029a Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:get_SumShiftY
+IL_0111: callvirt 0x0a00029b Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_SumShiftY
+IL_0116: call 0x0a000114 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CurrentFrameDao
+IL_011c: callvirt 0x0a00029c Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:UpdateOrCreate
+IL_0121: call 0x0a0000e1 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_AutoExposureDao
+IL_0126: callvirt 0x0a0000f8 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.SingleXmlDao`2:Get
+IL_012b: stloc.s 4 
+IL_012d: ldloc.s 4 
+IL_012f: callvirt 0x0a000029 Olympus.LI.Triumph.Workflow.MemoryDatabase.AutoExposure:get_AeEnabled
+IL_0134: brfalse.s 406 
+IL_0136: call 0x0a0000e6 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_ExposureDao
+IL_013b: callvirt 0x0a0001d5 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.SingleDao`2:Get
+IL_0140: stloc.s 5 
+IL_0142: ldloc.s 5 
+IL_0145: callvirt 0x0a000291 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_HdrExposureTime
+IL_014a: ldfld 0x0a0000ea CAM_RATIONAL:_UiDenominator
+IL_014f: callvirt 0x0a0001ce Olympus.LI.Triumph.Workflow.MemoryDatabase.Exposure:set_Denominator
+IL_0154: ldloc.s 5 
+IL_0157: callvirt 0x0a000291 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_HdrExposureTime
+IL_015c: ldfld 0x0a0000ec CAM_RATIONAL:_UiNumerator
+IL_0161: callvirt 0x0a0001cd Olympus.LI.Triumph.Workflow.MemoryDatabase.Exposure:set_Numerator
+IL_0166: ldloc.s 5 
+IL_0168: ldloc.s 5 
+IL_016a: callvirt 0x0a0000eb Olympus.LI.Triumph.Workflow.MemoryDatabase.Exposure:get_Numerator
+IL_0171: ldc.r8 1000000 
+IL_017b: ldloc.s 5 
+IL_017d: callvirt 0x0a0000e9 Olympus.LI.Triumph.Workflow.MemoryDatabase.Exposure:get_Denominator
+IL_0185: callvirt 0x0a0001cf Olympus.LI.Triumph.Workflow.MemoryDatabase.Exposure:set_Speed
+IL_018a: call 0x0a0000e6 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_ExposureDao
+IL_018f: ldloc.s 5 
+IL_0191: callvirt 0x0a0001d0 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:UpdateOrCreate
+
+METHOD 0x06000095 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceivePreviewDeviceInputFrame
+{"il_size": 624, "il_sha256": "5f8bd4f3c2854010e1bda3701ea5a0e3b048eb38c2e3f692895ef56c303f0da2", "instruction_count": 201, "decoded_instruction_count": 201, "truncated_instructions": 0, "opcode_counts": {"call": 12, "callvirt": 57, "stloc.0": 1, "ldloc.0": 2, "brtrue": 1, "newobj": 3, "stloc.s": 5, "ldc.i4.1": 5, "bne.un": 1, "ldarg.2": 18, "ceq": 1, "stloc.1": 1, "ldstr": 1, "ldc.i4.4": 1, "newarr": 1, "ldloc.s": 21, "ldc.i4.0": 3, "box": 4, "stelem.ref": 4, "ldc.i4.2": 1, "ldloc.1": 2, "ldc.i4.3": 2, "ldfld": 10, "conv.r.un": 6, "conv.r8": 6, "ldc.r8": 3, "mul": 3, "div": 3, "beq.s": 2, "ret": 3, "brtrue.s": 1, "stloc.2": 1, "ldloc.2": 6, "stfld": 1, "ldftn": 1, "stloc.3": 1, "ldloc.3": 5, "conv.u2": 2}, "exception_regions": [], "issue": null}
+IL_0000: call 0x0a0001ac Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewCurrentInfoDao
+IL_0005: callvirt 0x0a0001ad Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:GetFirst
+IL_000c: callvirt 0x0a0001d1 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewCurrentInfo:get_IsHdrLive
+IL_0011: brtrue 464 
+IL_0016: newobj 0x060000f9 <>c__DisplayClass17:.ctor
+IL_001b: stloc.s 4 
+IL_001d: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_0022: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_0027: callvirt 0x0a0001e5 Olympus.LI.Triumph.Device.Camera.ACameraBase:GetExpMode
+IL_002d: bne.un 195 
+IL_0032: call 0x0a0001ba Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewImageDao
+IL_0038: callvirt 0x0a000295 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_AEStatus
+IL_0040: callvirt 0x0a00029d Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewImageDao:IsUpdateAutoExposuredPreviewImage
+IL_0046: ldstr 0x7000236c 'PreviewImageID= {0}, AE-Status={1}, StabilizedStatus= {2}, Expo-Speed= {3} ms.'
+IL_004c: newarr 0x01000073 
+IL_0051: stloc.s 7 
+IL_0053: ldloc.s 7 
+IL_0057: callvirt 0x0a0001c5 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewCurrentInfo:get_CurrentPreviewImageID
+IL_005c: box 0x010000e7 
+IL_0062: ldloc.s 7 
+IL_0066: callvirt 0x0a000295 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_AEStatus
+IL_006b: box 0x01000111 
+IL_0071: ldloc.s 7 
+IL_0075: box 0x01000112 
+IL_007b: ldloc.s 7 
+IL_007f: callvirt 0x0a000291 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_HdrExposureTime
+IL_0084: ldfld 0x0a0000ec CAM_RATIONAL:_UiNumerator
+IL_008b: ldc.r8 1000 
+IL_0096: callvirt 0x0a000291 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_HdrExposureTime
+IL_009b: ldfld 0x0a0000ea CAM_RATIONAL:_UiDenominator
+IL_00a3: box 0x0100009e 
+IL_00a9: ldloc.s 7 
+IL_00ab: call 0x0a00012d System.String:Format
+IL_00b0: call 0x0a0000fd Olympus.Mis.Core.Logging.Logger:DebugLog
+IL_00b6: stloc.s 8 
+IL_00b8: ldloc.s 8 
+IL_00bb: beq.s 208 
+IL_00bd: ldloc.s 8 
+IL_00c0: beq.s 208 
+IL_00c3: call 0x0a0001ba Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewImageDao
+IL_00c8: callvirt 0x0a00029e Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewImageDao:IsUpdateManualExposuredPreviewImage
+IL_00cd: brtrue.s 208 
+IL_00d0: call 0x0a0000e6 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_ExposureDao
+IL_00d5: callvirt 0x0a0001d5 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.SingleDao`2:Get
+IL_00dd: callvirt 0x0a000291 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_HdrExposureTime
+IL_00e2: ldfld 0x0a0000ea CAM_RATIONAL:_UiDenominator
+IL_00e7: callvirt 0x0a0001ce Olympus.LI.Triumph.Workflow.MemoryDatabase.Exposure:set_Denominator
+IL_00ee: callvirt 0x0a000291 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_HdrExposureTime
+IL_00f3: ldfld 0x0a0000ec CAM_RATIONAL:_UiNumerator
+IL_00f8: callvirt 0x0a0001cd Olympus.LI.Triumph.Workflow.MemoryDatabase.Exposure:set_Numerator
+IL_00ff: callvirt 0x0a0000eb Olympus.LI.Triumph.Workflow.MemoryDatabase.Exposure:get_Numerator
+IL_0106: ldc.r8 1000000 
+IL_0111: callvirt 0x0a0000e9 Olympus.LI.Triumph.Workflow.MemoryDatabase.Exposure:get_Denominator
+IL_0119: callvirt 0x0a0001cf Olympus.LI.Triumph.Workflow.MemoryDatabase.Exposure:set_Speed
+IL_011e: call 0x0a0000e6 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_ExposureDao
+IL_0124: callvirt 0x0a0001d0 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:UpdateOrCreate
+IL_0129: ldloc.s 4 
+IL_012b: call 0x0a0001ac Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewCurrentInfoDao
+IL_0130: callvirt 0x0a0001ad Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:GetFirst
+IL_0135: callvirt 0x0a0001c5 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewCurrentInfo:get_CurrentPreviewImageID
+IL_013a: stfld 0x04000085 <>c__DisplayClass17:currentId
+IL_013f: call 0x0a0001ae Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewExecutiveConditionDao
+IL_0144: callvirt 0x0a0001c6 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:FindAll
+IL_0149: ldloc.s 4 
+IL_014b: ldftn 0x060000fa <>c__DisplayClass17:<_ReceivePreviewDeviceInputFrame>b__16
+IL_0151: newobj 0x0a0001c7 System.Predicate`1:.ctor
+IL_0156: callvirt 0x0a0001c8 System.Collections.Generic.List`1:Find
+IL_015d: callvirt 0x0a0001c9 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewExecutiveCondition:get_Exposure
+IL_0163: callvirt 0x0a000291 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_HdrExposureTime
+IL_0168: ldfld 0x0a0000ea CAM_RATIONAL:_UiDenominator
+IL_016d: callvirt 0x0a0001ce Olympus.LI.Triumph.Workflow.MemoryDatabase.Exposure:set_Denominator
+IL_0173: callvirt 0x0a0001c9 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewExecutiveCondition:get_Exposure
+IL_0179: callvirt 0x0a000291 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_HdrExposureTime
+IL_017e: ldfld 0x0a0000ec CAM_RATIONAL:_UiNumerator
+IL_0183: callvirt 0x0a0001cd Olympus.LI.Triumph.Workflow.MemoryDatabase.Exposure:set_Numerator
+IL_0189: callvirt 0x0a0001c9 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewExecutiveCondition:get_Exposure
+IL_018f: callvirt 0x0a000291 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_HdrExposureTime
+IL_0194: ldfld 0x0a0000ec CAM_RATIONAL:_UiNumerator
+IL_019b: ldc.r8 1000000 
+IL_01a6: callvirt 0x0a000291 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_HdrExposureTime
+IL_01ab: ldfld 0x0a0000ea CAM_RATIONAL:_UiDenominator
+IL_01b3: callvirt 0x0a0001cf Olympus.LI.Triumph.Workflow.MemoryDatabase.Exposure:set_Speed
+IL_01b9: callvirt 0x0a0001c9 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewExecutiveCondition:get_Exposure
+IL_01bf: callvirt 0x0a00029f Olympus.LI.Triumph.Workflow.MemoryDatabase.Exposure:set_HasUpdated
+IL_01c4: call 0x0a0001ae Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewExecutiveConditionDao
+IL_01cb: callvirt 0x0a0001d8 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewExecutiveConditionDao:Update
+IL_01d1: callvirt 0x0a000282 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_FrameBuffer
+IL_01d6: stloc.s 5 
+IL_01d8: ldloc.s 5 
+IL_01da: callvirt 0x0a000283 Olympus.LI.Triumph.Device.Camera.IFrameBuffer:get_Id
+IL_01df: ldloc.s 5 
+IL_01e1: callvirt 0x0a000284 Olympus.LI.Triumph.Device.Camera.IFrameBuffer:get_FrameNo
+IL_01e6: ldloc.s 5 
+IL_01e8: callvirt 0x0a000285 Olympus.LI.Triumph.Device.Camera.IFrameBuffer:get_ImageBufferHeader
+IL_01ed: newobj 0x0a000286 Olympus.LI.Triumph.Workflow.MemoryDatabase.CurrentFrame:.ctor
+IL_01f2: stloc.s 6 
+IL_01f4: ldloc.s 6 
+IL_01f7: callvirt 0x0a000287 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_LiveImageWidth
+IL_01fd: callvirt 0x0a000288 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_ImageSizeX
+IL_0202: ldloc.s 6 
+IL_0205: callvirt 0x0a000289 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_LiveImageHeight
+IL_020b: callvirt 0x0a00028a Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_ImageSizeY
+IL_0210: ldloc.s 6 
+IL_0213: callvirt 0x0a00028b Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_EMId
+IL_0218: callvirt 0x0a00028c Olympus.LI.Triumph.Workflow.MemoryDatabase.CurrentFrame:set_CallbackID
+IL_021d: ldloc.s 6 
+IL_0220: callvirt 0x0a00028d Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_CamByte
+IL_0225: callvirt 0x0a00028e Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_CamByte
+IL_022a: ldloc.s 6 
+IL_022d: callvirt 0x0a00028f Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_RotationCount
+IL_0232: callvirt 0x0a000290 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_RotationCount
+IL_0237: ldloc.s 6 
+IL_023a: callvirt 0x0a000291 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_HdrExposureTime
+IL_023f: ldfld 0x0a0000ea CAM_RATIONAL:_UiDenominator
+IL_0244: callvirt 0x0a000292 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_Denominator
+IL_0249: ldloc.s 6 
+IL_024c: callvirt 0x0a000291 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_HdrExposureTime
+IL_0251: ldfld 0x0a0000ec CAM_RATIONAL:_UiNumerator
+IL_0256: callvirt 0x0a000293 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_Numerator
+IL_025b: ldloc.s 6 
+IL_025e: callvirt 0x0a000294 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_ImageFrameType
+IL_0263: call 0x0a000114 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CurrentFrameDao
+IL_0268: ldloc.s 6 
+IL_026a: callvirt 0x0a00029c Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:UpdateOrCreate
+
+METHOD 0x06000096 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceiveAeStabilizationDeviceInputFrame
+{"il_size": 246, "il_sha256": "633b6c70140f141009b2a060e1a65034d5b0bd42d5ee9516961bc979f25e7d6c", "instruction_count": 84, "decoded_instruction_count": 84, "truncated_instructions": 0, "opcode_counts": {"ldarg.2": 9, "callvirt": 23, "stloc.0": 1, "ldstr": 1, "ldloc.0": 2, "box": 3, "ldarg.0": 6, "ldfld": 8, "call": 3, "stloc.1": 1, "ldloc.1": 3, "newobj": 1, "stloc.2": 1, "ldloc.2": 9, "conv.u2": 2, "ldc.i4.0": 1, "ldc.i4.1": 2, "beq.s": 1, "bge.s": 1, "dup": 1, "add": 1, "stfld": 1, "ret": 2, "pop": 1}, "exception_regions": [], "issue": null}
+IL_0001: callvirt 0x0a000295 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_AEStatus
+IL_0007: ldstr 0x7000240b 'AE Status = {0}. Retry count = {1} / {2}.'
+IL_000d: box 0x01000111 
+IL_0012: callvirt 0x0a000057 System.Object:ToString
+IL_0018: ldfld 0x04000049 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_iAcquisitionAeCounter
+IL_001d: box 0x0100005d 
+IL_0023: ldfld 0x04000025 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_STABILIZATION_AE_RETRYCOUNT
+IL_0028: box 0x0100005d 
+IL_002d: call 0x0a0002a0 System.String:Format
+IL_0032: call 0x0a0000cf Olympus.Mis.Core.Logging.Logger:WorkFlowInfoLog
+IL_0038: callvirt 0x0a000282 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_FrameBuffer
+IL_003f: callvirt 0x0a000283 Olympus.LI.Triumph.Device.Camera.IFrameBuffer:get_Id
+IL_0045: callvirt 0x0a000284 Olympus.LI.Triumph.Device.Camera.IFrameBuffer:get_FrameNo
+IL_004b: callvirt 0x0a000285 Olympus.LI.Triumph.Device.Camera.IFrameBuffer:get_ImageBufferHeader
+IL_0050: newobj 0x0a000286 Olympus.LI.Triumph.Workflow.MemoryDatabase.CurrentFrame:.ctor
+IL_0058: callvirt 0x0a000287 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_LiveImageWidth
+IL_005e: callvirt 0x0a000288 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_ImageSizeX
+IL_0065: callvirt 0x0a000289 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_LiveImageHeight
+IL_006b: callvirt 0x0a00028a Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_ImageSizeY
+IL_0072: callvirt 0x0a00028b Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_EMId
+IL_0077: callvirt 0x0a00028c Olympus.LI.Triumph.Workflow.MemoryDatabase.CurrentFrame:set_CallbackID
+IL_007e: callvirt 0x0a00028d Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_CamByte
+IL_0083: callvirt 0x0a00028e Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_CamByte
+IL_008a: callvirt 0x0a00028f Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_RotationCount
+IL_008f: callvirt 0x0a000290 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_RotationCount
+IL_0096: callvirt 0x0a000291 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_HdrExposureTime
+IL_009b: ldfld 0x0a0000ea CAM_RATIONAL:_UiDenominator
+IL_00a0: callvirt 0x0a000292 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_Denominator
+IL_00a7: callvirt 0x0a000291 Olympus.LI.Triumph.Device.Camera.Parameter.InputFrameEventArgs:get_HdrExposureTime
+IL_00ac: ldfld 0x0a0000ec CAM_RATIONAL:_UiNumerator
+IL_00b1: callvirt 0x0a000293 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_Numerator
+IL_00b8: callvirt 0x0a000294 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_ImageFrameType
+IL_00bd: call 0x0a000114 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CurrentFrameDao
+IL_00c3: callvirt 0x0a00029c Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:UpdateOrCreate
+IL_00ca: beq.s 233 
+IL_00cd: ldfld 0x04000049 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_iAcquisitionAeCounter
+IL_00d3: ldfld 0x04000025 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_STABILIZATION_AE_RETRYCOUNT
+IL_00d8: bge.s 233 
+IL_00dc: ldfld 0x04000049 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_iAcquisitionAeCounter
+IL_00e3: stfld 0x04000049 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_iAcquisitionAeCounter
+IL_00ea: ldfld 0x0400004a Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ewhAcquisitionAeWaitHandle
+IL_00ef: callvirt 0x0a0000e0 System.Threading.EventWaitHandle:Set
+
+METHOD 0x060000a3 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:_ReceivePreviewImageBuffer
+{"il_size": 398, "il_sha256": "569d6d617d1995dd8f29b7d1f6d766245b048fb34e2c8305f27a901a5c491ffe", "instruction_count": 122, "decoded_instruction_count": 122, "truncated_instructions": 0, "opcode_counts": {"call": 16, "callvirt": 45, "brfalse.s": 2, "ldstr": 3, "ldc.i4.0": 3, "newarr": 2, "ret": 4, "ldarg.2": 7, "brtrue.s": 3, "stloc.0": 1, "ldloc.0": 11, "ldc.i4.1": 2, "stloc.1": 2, "ldloc.1": 14, "newobj": 1, "bne.un.s": 1, "ldc.i4.2": 1, "br.s": 1, "ldc.i4.5": 1, "stloc.2": 1, "ldloca.s": 1}, "exception_regions": [], "issue": null}
+IL_0000: call 0x0a0001ba Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewImageDao
+IL_0005: callvirt 0x0a0002ce Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewImageDao:get_IsPreviewImageReceived
+IL_000a: brfalse.s 34 
+IL_000c: ldstr 0x7000245f '_ReceivePreviewImageBuffer(): PreviewImage is already update.'
+IL_0012: newarr 0x01000073 
+IL_0017: call 0x0a00012d System.String:Format
+IL_001c: call 0x0a0000cf Olympus.Mis.Core.Logging.Logger:WorkFlowInfoLog
+IL_0023: callvirt 0x0a000256 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.EntityUpdateEventArgs`1:get_Entity
+IL_0028: callvirt 0x0a000257 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:get_IsFiltered
+IL_002d: brtrue.s 48 
+IL_0030: call 0x0a0001ac Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewCurrentInfoDao
+IL_0035: callvirt 0x0a0001ad Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:GetFirst
+IL_003c: callvirt 0x0a0001d1 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewCurrentInfo:get_IsHdrLive
+IL_0041: brfalse.s 80 
+IL_0043: call 0x0a0001ba Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewImageDao
+IL_0048: callvirt 0x0a0002cf Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewImageDao:IsUpdateHdrPreviewImage
+IL_004d: brtrue.s 80 
+IL_0050: call 0x0a0001ba Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewImageDao
+IL_0056: callvirt 0x0a0001bc Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewImageDao:set_IsPreviewImageReceived
+IL_005b: ldstr 0x700024db '_ReceivePreviewImageBuffer() is Enable update.'
+IL_0061: newarr 0x01000073 
+IL_0066: call 0x0a00012d System.String:Format
+IL_006b: call 0x0a0000cf Olympus.Mis.Core.Logging.Logger:WorkFlowInfoLog
+IL_0070: call 0x0a0001ba Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewImageDao
+IL_0075: callvirt 0x0a0002d0 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:GetFirst
+IL_007c: brtrue.s 132 
+IL_007e: newobj 0x0a0002d1 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewImage:.ctor
+IL_0085: callvirt 0x0a0002d2 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewCurrentInfo:get_CurrentPreviewState
+IL_008b: bne.un.s 162 
+IL_008f: callvirt 0x0a0002d3 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewCurrentInfo:set_CurrentPreviewState
+IL_0096: callvirt 0x0a0002d2 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewCurrentInfo:get_CurrentPreviewState
+IL_009b: callvirt 0x0a0002d4 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewImage:set_CurrentPreviewState
+IL_00a0: br.s 174 
+IL_00a4: callvirt 0x0a0002d2 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewCurrentInfo:get_CurrentPreviewState
+IL_00a9: callvirt 0x0a0002d4 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewImage:set_CurrentPreviewState
+IL_00b0: callvirt 0x0a0001c5 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewCurrentInfo:get_CurrentPreviewImageID
+IL_00b5: callvirt 0x0a0002d5 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewImage:set_PreviewImageID
+IL_00bc: callvirt 0x0a0001b4 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewCurrentInfo:get_CurrentMicroscopyID
+IL_00c1: callvirt 0x0a0002d6 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewImage:set_MicroscopyID
+IL_00c8: callvirt 0x0a0002d7 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewCurrentInfo:get_CurrentImageCount
+IL_00cd: callvirt 0x0a0002d8 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewImage:set_CurrentImageCount
+IL_00d4: callvirt 0x0a0002d9 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewCurrentInfo:get_PreviewImageCount
+IL_00d9: callvirt 0x0a0002da Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewImage:set_PreviewImageCount
+IL_00e0: callvirt 0x0a000256 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.EntityUpdateEventArgs`1:get_Entity
+IL_00e5: callvirt 0x0a0002db Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:get_ImageBufferHeader
+IL_00ea: callvirt 0x0a0002dc Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_ImageBufferHeader
+IL_00f1: callvirt 0x0a000256 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.EntityUpdateEventArgs`1:get_Entity
+IL_00f6: callvirt 0x0a000258 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:get_ImageSizeX
+IL_00fb: callvirt 0x0a000288 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_ImageSizeX
+IL_0102: callvirt 0x0a000256 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.EntityUpdateEventArgs`1:get_Entity
+IL_0107: callvirt 0x0a000259 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:get_ImageSizeY
+IL_010c: callvirt 0x0a00028a Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_ImageSizeY
+IL_0113: callvirt 0x0a000256 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.EntityUpdateEventArgs`1:get_Entity
+IL_0118: callvirt 0x0a0002dd Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:get_CamByte
+IL_011d: callvirt 0x0a00028e Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_CamByte
+IL_0124: callvirt 0x0a000256 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.EntityUpdateEventArgs`1:get_Entity
+IL_0129: callvirt 0x0a0002de Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:get_ConvertType
+IL_012e: callvirt 0x0a0002df Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_ConvertType
+IL_0135: callvirt 0x0a000256 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.EntityUpdateEventArgs`1:get_Entity
+IL_013a: callvirt 0x0a000257 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:get_IsFiltered
+IL_013f: callvirt 0x0a0002e0 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_IsFiltered
+IL_0144: call 0x0a0001ac Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewCurrentInfoDao
+IL_014a: callvirt 0x0a0002e1 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:UpdateOrCreate
+IL_014f: call 0x0a0001ba Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewImageDao
+IL_0155: callvirt 0x0a0002e2 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:UpdateOrCreate
+IL_015a: call 0x0a0001b8 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewEventDao
+IL_0160: callvirt 0x0a0001b9 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewEventDao:UpdateEvent
+IL_0165: call 0x0a0001ba Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_PreviewImageDao
+IL_016b: callvirt 0x0a0001bd Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewImageDao:WaitForPreviewImage
+IL_0170: ldstr 0x70002539 '_ReceivePreviewImageBuffer()::PreviewImageIndex is {0}.'
+IL_0176: callvirt 0x0a0001c5 Olympus.LI.Triumph.Workflow.MemoryDatabase.Preview.PreviewCurrentInfo:get_CurrentPreviewImageID
+IL_017c: ldloca.s 2 
+IL_017e: call 0x0a0002e3 System.UInt32:ToString
+IL_0183: call 0x0a000050 System.String:Format
+IL_0188: call 0x0a0000cf Olympus.Mis.Core.Logging.Logger:WorkFlowInfoLog
+
+METHOD 0x060000c2 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:_SetDeviceEventHandler
+{"il_size": 55, "il_sha256": "7a71d2461c79ec0fe42a4ebb8ef60cea1b9b3b34f2fc348f642a82f42c6b62bd", "instruction_count": 13, "decoded_instruction_count": 13, "truncated_instructions": 0, "opcode_counts": {"call": 2, "callvirt": 4, "ldarg.0": 2, "ldftn": 2, "newobj": 2, "ret": 1}, "exception_regions": [], "issue": null}
+IL_0000: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_0005: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_000b: ldftn 0x060000d6 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:_ReceiveUpdateSnapProgress
+IL_0011: newobj 0x0a000338 System.EventHandler`1:.ctor
+IL_0016: callvirt 0x0a000339 Olympus.LI.Triumph.Device.Camera.ACameraBase:add_UpdateSnapProgressEventHandler
+IL_001b: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_0020: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_0026: ldftn 0x060000d3 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:_ReceiveInputSnap
+IL_002c: newobj 0x0a00033a System.EventHandler`1:.ctor
+IL_0031: callvirt 0x0a00033b Olympus.LI.Triumph.Device.Camera.ACameraBase:add_InputSnapEventHandler
+
+METHOD 0x060000c4 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:StartSnapTask
+{"il_size": 181, "il_sha256": "65676e5a59ceaca2be2597246600d45caa5820ccb553be6f3280b7314ffb3114", "instruction_count": 56, "decoded_instruction_count": 56, "truncated_instructions": 0, "opcode_counts": {"call": 12, "callvirt": 12, "stloc.0": 1, "ldstr": 3, "ldloc.0": 2, "box": 1, "ldarg.0": 1, "stloc.1": 1, "ldloc.1": 1, "ldc.i4.s": 1, "beq.s": 1, "stloc.2": 2, "ldloc.2": 5, "brtrue.s": 1, "newobj": 1, "ldc.i4.3": 1, "ldnull": 1, "ldc.i4.0": 2, "ret": 2, "leave.s": 1, "stloc.3": 1, "ldloc.3": 1, "rethrow": 1, "newarr": 1}, "exception_regions": [{"flags": 0, "try_offset": 118, "try_length": 17, "handler_offset": 135, "handler_length": 24, "class_token": "0x0100007d", "filter_offset": null}], "issue": null}
+IL_0000: call 0x0a0001da Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_AcquisitionConditionDao
+IL_0005: callvirt 0x0a0001db Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:GetFirst
+IL_000b: ldstr 0x700028ba 'start StartSnapTask: CCDmode={0}'
+IL_0011: callvirt 0x0a00033f Olympus.LI.Triumph.Workflow.MemoryDatabase.Acquisition.AcquisitionCondition:get_CCdMode
+IL_0016: box 0x01000030 
+IL_001b: call 0x0a000050 System.String:Format
+IL_0020: call 0x0a000233 Olympus.Mis.Core.Logging.Logger:StepLog
+IL_0027: call 0x060000d8 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:_CheckSnapDiskSpace
+IL_002e: ldc.i4.s 30 
+IL_0030: beq.s 118 
+IL_0032: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_0037: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_003c: callvirt 0x0a000340 Olympus.LI.Triumph.Device.Camera.ACameraBase:SiaStopProgress
+IL_0041: call 0x0a000341 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CurrentSnapDao
+IL_0046: callvirt 0x0a000342 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:GetFirst
+IL_004d: brtrue.s 85 
+IL_004f: newobj 0x0a000343 Olympus.LI.Triumph.Workflow.MemoryDatabase.Snap.CurrentSnap:.ctor
+IL_0057: callvirt 0x0a000344 Olympus.LI.Triumph.Workflow.MemoryDatabase.Snap.CurrentSnap:set_State
+IL_005e: callvirt 0x0a0002dc Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_ImageBufferHeader
+IL_0065: callvirt 0x0a0002e0 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_IsFiltered
+IL_006a: call 0x0a000341 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CurrentSnapDao
+IL_0070: callvirt 0x0a000345 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:UpdateOrCreate
+IL_0076: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_007b: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_0080: callvirt 0x0a000346 Olympus.LI.Triumph.Device.Camera.ACameraBase:SiaCapture
+IL_0085: leave.s 159 
+IL_0088: ldstr 0x700028fc 'Task: StartSnapTask: {0}'
+IL_008e: callvirt 0x0a000042 System.Exception:get_Message
+IL_0093: call 0x0a000050 System.String:Format
+IL_0098: call 0x0a0000d2 Olympus.Mis.Core.Logging.Logger:WorkFlowErrorLog
+IL_009f: ldstr 0x7000292e 'end StartSnapTask'
+IL_00a5: newarr 0x01000073 
+IL_00aa: call 0x0a00012d System.String:Format
+IL_00af: call 0x0a000233 Olympus.Mis.Core.Logging.Logger:StepLog
+
+METHOD 0x060000c5 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:StopSnapTask
+{"il_size": 128, "il_sha256": "8c173dc39b996f0c82ce8d7c61f4acee099e53f74b0c7861ccd996248674040f", "instruction_count": 42, "decoded_instruction_count": 42, "truncated_instructions": 0, "opcode_counts": {"call": 7, "callvirt": 10, "stloc.0": 2, "ldloc.0": 5, "brtrue.s": 1, "newobj": 1, "ldc.i4.2": 1, "ldnull": 1, "ldc.i4.0": 1, "leave.s": 2, "stloc.1": 1, "ldloc.1": 3, "ldc.i4.4": 1, "bne.un.s": 1, "ldstr": 2, "br.s": 1, "rethrow": 1, "ret": 1}, "exception_regions": [{"flags": 0, "try_offset": 0, "try_length": 69, "handler_offset": 69, "handler_length": 58, "class_token": "0x0100006b", "filter_offset": null}], "issue": null}
+IL_0000: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_0005: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_000a: callvirt 0x0a000347 Olympus.LI.Triumph.Device.Camera.ACameraBase:SiaStop
+IL_000f: call 0x0a000341 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CurrentSnapDao
+IL_0014: callvirt 0x0a000342 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:GetFirst
+IL_001b: brtrue.s 35 
+IL_001d: newobj 0x0a000343 Olympus.LI.Triumph.Workflow.MemoryDatabase.Snap.CurrentSnap:.ctor
+IL_0025: callvirt 0x0a000344 Olympus.LI.Triumph.Workflow.MemoryDatabase.Snap.CurrentSnap:set_State
+IL_002c: callvirt 0x0a0002dc Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_ImageBufferHeader
+IL_0033: callvirt 0x0a000348 Olympus.LI.Triumph.Workflow.MemoryDatabase.Snap.CurrentSnap:set_SnapType
+IL_0038: call 0x0a000341 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CurrentSnapDao
+IL_003e: callvirt 0x0a000345 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:UpdateOrCreate
+IL_0043: leave.s 127 
+IL_0047: callvirt 0x0a000044 Olympus.LI.Triumph.Device.Exception.DeviceException:get_ErrorID
+IL_004d: bne.un.s 102 
+IL_004f: ldstr 0x70002952 '[Unexpected Error]SnapService.StopSnapTask: Got a Camera status error, but ignored it.'
+IL_0055: callvirt 0x0a000042 System.Exception:get_Message
+IL_005a: call 0x0a000111 System.String:Concat
+IL_005f: call 0x0a0002ed Olympus.Mis.Core.Logging.Logger:WarningLog
+IL_0064: br.s 125 
+IL_0066: ldstr 0x70002a01 'Task: StopSnapTask: {0}'
+IL_006c: callvirt 0x0a000042 System.Exception:get_Message
+IL_0071: call 0x0a000050 System.String:Format
+IL_0076: call 0x0a0000d2 Olympus.Mis.Core.Logging.Logger:WorkFlowErrorLog
+IL_007d: leave.s 127 
+
+METHOD 0x060000c6 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:SetCcdModeTask
+{"il_size": 120, "il_sha256": "c02670b0c73f2b07931de0c2125e72080d972c28727bd93b65748d2c10379e7f", "instruction_count": 38, "decoded_instruction_count": 38, "truncated_instructions": 0, "opcode_counts": {"ldarg.1": 2, "brtrue.s": 1, "ldc.i4.0": 2, "newobj": 2, "starg.s": 1, "castclass": 1, "stloc.0": 1, "ldstr": 3, "ldloc.0": 2, "callvirt": 4, "box": 1, "call": 7, "ldarg.0": 1, "leave.s": 1, "stloc.1": 1, "ldloc.1": 2, "ldc.i4.s": 1, "bne.un.s": 1, "throw": 1, "rethrow": 1, "newarr": 1, "ret": 1}, "exception_regions": [{"flags": 0, "try_offset": 44, "try_length": 14, "handler_offset": 58, "handler_length": 40, "class_token": "0x0100006b", "filter_offset": null}], "issue": null}
+IL_0001: brtrue.s 11 
+IL_0004: newobj 0x0a000349 Olympus.LI.Triumph.Workflow.ScenarioDefinition.Snap.SetCcdModeParam:.ctor
+IL_0009: starg.s 1 
+IL_000c: castclass 0x0100012f 
+IL_0012: ldstr 0x70002a31 'start SetCcdModeTask: CCDmode={0}'
+IL_0018: callvirt 0x0a00034a Olympus.LI.Triumph.Workflow.ScenarioDefinition.Snap.SetCcdModeParam:get_CcdMode
+IL_001d: box 0x01000030 
+IL_0022: call 0x0a000050 System.String:Format
+IL_0027: call 0x0a000233 Olympus.Mis.Core.Logging.Logger:StepLog
+IL_002e: callvirt 0x0a00034a Olympus.LI.Triumph.Workflow.ScenarioDefinition.Snap.SetCcdModeParam:get_CcdMode
+IL_0033: call 0x060000c7 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:_SetCcdMode
+IL_0038: leave.s 98 
+IL_003b: ldstr 0x70002a75 'Task: SetCcdModeTask: {0}'
+IL_0041: callvirt 0x0a000042 System.Exception:get_Message
+IL_0046: call 0x0a000050 System.String:Format
+IL_004b: call 0x0a0000d2 Olympus.Mis.Core.Logging.Logger:WorkFlowErrorLog
+IL_0051: callvirt 0x0a000044 Olympus.LI.Triumph.Device.Exception.DeviceException:get_ErrorID
+IL_0056: ldc.i4.s 93 
+IL_0058: bne.un.s 96 
+IL_005a: newobj 0x0a00034b Olympus.LI.Triumph.Workflow.ExceptionObject.WorkflowCameraSetImageSizeException:.ctor
+IL_0062: ldstr 0x70002aa9 'end SetCcdModeTask'
+IL_0068: newarr 0x01000073 
+IL_006d: call 0x0a00012d System.String:Format
+IL_0072: call 0x0a000233 Olympus.Mis.Core.Logging.Logger:StepLog
+
+METHOD 0x060000c7 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:_SetCcdMode
+{"il_size": 182, "il_sha256": "ad67fa29322960ab1bd41344502760965c112c165175575182a276bc442de08c", "instruction_count": 64, "decoded_instruction_count": 64, "truncated_instructions": 0, "opcode_counts": {"call": 8, "ldc.i4.2": 1, "newarr": 1, "stloc.s": 2, "ldloc.s": 4, "ldc.i4.0": 2, "callvirt": 12, "box": 2, "stelem.ref": 2, "ldc.i4.1": 2, "ldarg.1": 2, "stloc.0": 1, "ldloc.0": 4, "brtrue.s": 1, "newobj": 2, "stloc.1": 1, "ldloc.1": 2, "ldstr": 2, "pop": 1, "throw": 1, "stloc.3": 1, "dup": 1, "ldloca.s": 1, "stloc.2": 1, "ldloc.2": 2, "leave.s": 1, "ldloc.3": 1, "brfalse.s": 1, "endfinally": 1, "ret": 1}, "exception_regions": [{"flags": 2, "try_offset": 123, "try_length": 47, "handler_offset": 170, "handler_length": 11, "class_token": null, "filter_offset": null}], "issue": null}
+IL_0000: call 0x0a00034c Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CameraSiaImageSizeDao
+IL_0006: newarr 0x01000073 
+IL_000b: stloc.s 4 
+IL_000d: ldloc.s 4 
+IL_0010: call 0x0a00025a Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoHelper:GetCameraMaster
+IL_0015: callvirt 0x0a00025b Olympus.LI.Triumph.Workflow.MemoryDatabase.CameraMaster:get_CameraID
+IL_001a: box 0x01000105 
+IL_0020: ldloc.s 4 
+IL_0024: box 0x01000030 
+IL_002a: ldloc.s 4 
+IL_002c: callvirt 0x0a00034d Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:Find
+IL_0033: brtrue.s 88 
+IL_0035: newobj 0x0a000054 System.Text.StringBuilder:.ctor
+IL_003c: ldstr 0x70000e77 'Error : Workflow Data is invalid. [{0}]'
+IL_0041: ldstr 0x70002acf 'CameraSiaImageSize'
+IL_0046: callvirt 0x0a000055 System.Text.StringBuilder:AppendFormat
+IL_004d: callvirt 0x0a000057 System.Object:ToString
+IL_0052: newobj 0x0a000189 Olympus.LI.Triumph.Workflow.ExceptionObject.WorkflowCameraException:.ctor
+IL_0058: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_005d: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_0063: callvirt 0x0a00034e Olympus.LI.Triumph.Workflow.MemoryDatabase.CameraSiaImageSize:get_XSize
+IL_0069: callvirt 0x0a00034f Olympus.LI.Triumph.Workflow.MemoryDatabase.CameraSiaImageSize:get_YSize
+IL_006f: callvirt 0x0a000350 Olympus.LI.Triumph.Workflow.MemoryDatabase.CameraSiaImageSize:get_ShiftMode
+IL_0074: callvirt 0x0a000351 Olympus.LI.Triumph.Device.Camera.ACameraBase:SetSiaImageSizeAndMode
+IL_007b: call 0x0a0001da Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_AcquisitionConditionDao
+IL_0081: stloc.s 5 
+IL_0083: ldloca.s 3 
+IL_0085: call 0x0a0000d4 System.Threading.Monitor:Enter
+IL_008a: call 0x0a0001da Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_AcquisitionConditionDao
+IL_008f: callvirt 0x0a0001db Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:GetFirst
+IL_0097: callvirt 0x0a000352 Olympus.LI.Triumph.Workflow.MemoryDatabase.Acquisition.AcquisitionCondition:set_CCdMode
+IL_009c: call 0x0a0001da Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_AcquisitionConditionDao
+IL_00a3: callvirt 0x0a0001e3 Olympus.LI.Triumph.Workflow.MemoryDatabase.Acquisition.AcquisitionConditionDao:Update
+IL_00a8: leave.s 181 
+IL_00ab: brfalse.s 180 
+IL_00ad: ldloc.s 5 
+IL_00af: call 0x0a0000d8 System.Threading.Monitor:Exit
+
+METHOD 0x060000c8 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:RestoreCcdModeTask
+{"il_size": 72, "il_sha256": "a462d68c49b6e5da361bf1066673578402c97ad951414c4d5987242191705954", "instruction_count": 25, "decoded_instruction_count": 25, "truncated_instructions": 0, "opcode_counts": {"call": 3, "callvirt": 8, "stloc.0": 1, "ldloc.0": 4, "brtrue.s": 2, "ret": 3, "stloc.1": 1, "ldloc.1": 1, "beq.s": 1, "ldarg.0": 1}, "exception_regions": [], "issue": null}
+IL_0000: call 0x0a0000f9 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_ObservationConfigBackupDao
+IL_0005: callvirt 0x0a0000fa Olympus.LI.Triumph.Workflow.MemoryDatabase.Current.ObservationCondition.ObservationConfigBackupDao:GetForRestore
+IL_000c: brtrue.s 15 
+IL_0010: callvirt 0x0a000353 Olympus.LI.Triumph.Workflow.MemoryDatabase.Current.ObservationCondition.ObservationConfigBackup:get_AcquisitionCondition
+IL_0015: brtrue.s 24 
+IL_0018: call 0x0a0001da Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_AcquisitionConditionDao
+IL_001d: callvirt 0x0a000354 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.SingleXmlDao`2:Get
+IL_0024: callvirt 0x0a00033f Olympus.LI.Triumph.Workflow.MemoryDatabase.Acquisition.AcquisitionCondition:get_CCdMode
+IL_002a: callvirt 0x0a000353 Olympus.LI.Triumph.Workflow.MemoryDatabase.Current.ObservationCondition.ObservationConfigBackup:get_AcquisitionCondition
+IL_002f: callvirt 0x0a00033f Olympus.LI.Triumph.Workflow.MemoryDatabase.Acquisition.AcquisitionCondition:get_CCdMode
+IL_0034: beq.s 71 
+IL_0038: callvirt 0x0a000353 Olympus.LI.Triumph.Workflow.MemoryDatabase.Current.ObservationCondition.ObservationConfigBackup:get_AcquisitionCondition
+IL_003d: callvirt 0x0a00033f Olympus.LI.Triumph.Workflow.MemoryDatabase.Acquisition.AcquisitionCondition:get_CCdMode
+IL_0042: call 0x060000c7 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:_SetCcdMode
+
+METHOD 0x060000d3 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:_ReceiveInputSnap
+{"il_size": 328, "il_sha256": "2229dd5a647c986bc1ed4303ec72ff4317d584bc9e141b45f8a3c1c52a18a849", "instruction_count": 107, "decoded_instruction_count": 107, "truncated_instructions": 0, "opcode_counts": {"call": 10, "callvirt": 34, "stloc.0": 2, "ldloc.0": 16, "brtrue.s": 1, "newobj": 1, "ldc.i4.s": 2, "ldc.i4.1": 3, "ldarg.2": 4, "stloc.1": 1, "ldc.i4.2": 1, "newarr": 1, "stloc.s": 1, "ldloc.s": 3, "ldc.i4.0": 4, "box": 4, "stelem.ref": 2, "ldloc.1": 1, "stloc.2": 1, "ldloc.2": 4, "ldstr": 1, "stloc.3": 1, "ldloc.3": 3, "ldfld": 2, "bne.un.s": 1, "br.s": 1, "pop": 1, "ret": 1}, "exception_regions": [], "issue": null}
+IL_0000: call 0x0a000341 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CurrentSnapDao
+IL_0005: callvirt 0x0a000342 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:GetFirst
+IL_000c: brtrue.s 20 
+IL_000e: newobj 0x0a000343 Olympus.LI.Triumph.Workflow.MemoryDatabase.Snap.CurrentSnap:.ctor
+IL_0015: ldc.i4.s 100 
+IL_0017: callvirt 0x0a00035f Olympus.LI.Triumph.Workflow.MemoryDatabase.Snap.CurrentSnap:set_Progress
+IL_001e: callvirt 0x0a000344 Olympus.LI.Triumph.Workflow.MemoryDatabase.Snap.CurrentSnap:set_State
+IL_0025: callvirt 0x0a000360 Olympus.LI.Triumph.Device.Camera.Parameter.InputSnapEventArgs:get_ImageBufferHeader
+IL_002a: callvirt 0x0a0002dc Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_ImageBufferHeader
+IL_0031: callvirt 0x0a000361 Olympus.LI.Triumph.Device.Camera.Parameter.InputSnapEventArgs:get_EMConv
+IL_0036: callvirt 0x0a0002df Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_ConvertType
+IL_003d: callvirt 0x0a000362 Olympus.LI.Triumph.Device.Camera.Parameter.InputSnapEventArgs:get_CamByte
+IL_0042: callvirt 0x0a00028e Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_CamByte
+IL_0047: call 0x0a0001da Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_AcquisitionConditionDao
+IL_004c: callvirt 0x0a0001db Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:GetFirst
+IL_0052: call 0x0a00034c Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CameraSiaImageSizeDao
+IL_0058: newarr 0x01000073 
+IL_005d: stloc.s 4 
+IL_005f: ldloc.s 4 
+IL_0062: call 0x0a00025a Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoHelper:GetCameraMaster
+IL_0067: callvirt 0x0a00025b Olympus.LI.Triumph.Workflow.MemoryDatabase.CameraMaster:get_CameraID
+IL_006c: box 0x01000105 
+IL_0072: ldloc.s 4 
+IL_0076: callvirt 0x0a00033f Olympus.LI.Triumph.Workflow.MemoryDatabase.Acquisition.AcquisitionCondition:get_CCdMode
+IL_007b: box 0x01000030 
+IL_0081: ldloc.s 4 
+IL_0083: callvirt 0x0a00034d Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:Find
+IL_008b: callvirt 0x0a00034e Olympus.LI.Triumph.Workflow.MemoryDatabase.CameraSiaImageSize:get_XSize
+IL_0090: callvirt 0x0a000288 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_ImageSizeX
+IL_0097: callvirt 0x0a00034f Olympus.LI.Triumph.Workflow.MemoryDatabase.CameraSiaImageSize:get_YSize
+IL_009c: callvirt 0x0a00028a Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_ImageSizeY
+IL_00a3: callvirt 0x0a0002e0 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_IsFiltered
+IL_00aa: callvirt 0x0a000363 Olympus.LI.Triumph.Workflow.MemoryDatabase.Snap.CurrentSnap:set_Is3DComplete
+IL_00af: ldstr 0x70002ea0 '_ReceiveInputSnap: ImageSize(X,Y) = ({0},{1}) [pixels]'
+IL_00b5: callvirt 0x0a00034e Olympus.LI.Triumph.Workflow.MemoryDatabase.CameraSiaImageSize:get_XSize
+IL_00ba: box 0x01000108 
+IL_00c0: callvirt 0x0a00034f Olympus.LI.Triumph.Workflow.MemoryDatabase.CameraSiaImageSize:get_YSize
+IL_00c5: box 0x01000108 
+IL_00ca: call 0x0a0000a2 System.String:Format
+IL_00cf: call 0x0a000233 Olympus.Mis.Core.Logging.Logger:StepLog
+IL_00d4: call 0x0a0000e3 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_HdrConditionDao
+IL_00d9: callvirt 0x0a0000e4 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:GetFirst
+IL_00e1: callvirt 0x0a000364 Olympus.LI.Triumph.Workflow.MemoryDatabase.HdrCondition:get_CurrentRotationCount
+IL_00e6: callvirt 0x0a000290 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_RotationCount
+IL_00ed: callvirt 0x0a000365 Olympus.LI.Triumph.Workflow.MemoryDatabase.HdrCondition:get_Snapexptime
+IL_00f2: ldfld 0x0a0000ec CAM_RATIONAL:_UiNumerator
+IL_00f7: callvirt 0x0a000293 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_Numerator
+IL_00fe: callvirt 0x0a000365 Olympus.LI.Triumph.Workflow.MemoryDatabase.HdrCondition:get_Snapexptime
+IL_0103: ldfld 0x0a0000ea CAM_RATIONAL:_UiDenominator
+IL_0108: callvirt 0x0a000292 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.AImageEntityBase:set_Denominator
+IL_010d: call 0x0a000322 Olympus.LI.Triumph.Workflow.StateManage.StateManager:get_Instance
+IL_0112: callvirt 0x0a000366 Olympus.LI.Triumph.Workflow.StateManage.StateManager:get_CurrentState
+IL_0117: ldc.i4.s 24 
+IL_0119: bne.un.s 292 
+IL_011d: callvirt 0x0a000348 Olympus.LI.Triumph.Workflow.MemoryDatabase.Snap.CurrentSnap:set_SnapType
+IL_0122: br.s 299 
+IL_0126: callvirt 0x0a000348 Olympus.LI.Triumph.Workflow.MemoryDatabase.Snap.CurrentSnap:set_SnapType
+IL_012b: call 0x0a000367 Olympus.LI.Triumph.Image.ImageDataManager.ImageManager:get_Instance
+IL_0131: callvirt 0x0a000360 Olympus.LI.Triumph.Device.Camera.Parameter.InputSnapEventArgs:get_ImageBufferHeader
+IL_0136: callvirt 0x0a000368 Olympus.LI.Triumph.Image.ImageDataManager.ImageManager:GetImageBuffer
+IL_013c: call 0x0a000341 Olympus.LI.Triumph.Workflow.MemoryDatabase.DaoManager:get_CurrentSnapDao
+IL_0142: callvirt 0x0a000345 Olympus.LI.Triumph.Workflow.MemoryDatabase.Base.DaoBase`2:UpdateOrCreate
+
+METHOD 0x060000da Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:_WaitForExtendSnapIdle
+{"il_size": 158, "il_sha256": "f4752bb2f923c34ec71aacf6637a5d5f3f64aa07bebebcab7a12a374bcd9a63e", "instruction_count": 46, "decoded_instruction_count": 46, "truncated_instructions": 0, "opcode_counts": {"call": 12, "stloc.0": 1, "stloc.1": 2, "br.s": 1, "callvirt": 9, "brtrue.s": 1, "ldstr": 2, "box": 2, "ldc.i4.1": 1, "ret": 2, "ldarg.0": 1, "ldfld": 1, "ldc.i4.s": 1, "pop": 1, "ldloc.1": 1, "ldloc.0": 1, "stloc.2": 1, "ldloca.s": 1, "ldarg.1": 1, "conv.r.un": 1, "conv.r8": 1, "blt": 1, "ldc.i4.0": 1}, "exception_regions": [], "issue": null}
+IL_0000: call 0x0a000375 System.DateTime:get_Now
+IL_0006: call 0x0a000375 System.DateTime:get_Now
+IL_000c: br.s 133 
+IL_000e: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_0013: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_0018: callvirt 0x0a00010f Olympus.LI.Triumph.Device.Camera.ACameraBase:get_EMCurrentState
+IL_001d: brtrue.s 73 
+IL_001f: ldstr 0x70002ff0 '_WaitForExtendSnapIdle:  Waiting for kCAM_IDLE. EMCurrentState is {0}.'
+IL_0024: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_0029: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_002e: callvirt 0x0a00010f Olympus.LI.Triumph.Device.Camera.ACameraBase:get_EMCurrentState
+IL_0033: box 0x01000091 
+IL_0038: callvirt 0x0a000057 System.Object:ToString
+IL_003d: call 0x0a000050 System.String:Format
+IL_0042: call 0x0a000233 Olympus.Mis.Core.Logging.Logger:StepLog
+IL_004a: ldfld 0x04000078 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:_ewhRepeativeSnap
+IL_004f: ldc.i4.s 10 
+IL_0051: callvirt 0x0a000247 System.Threading.WaitHandle:WaitOne
+IL_0057: ldstr 0x70002ff0 '_WaitForExtendSnapIdle:  Waiting for kCAM_IDLE. EMCurrentState is {0}.'
+IL_005c: call 0x0a000015 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Instance
+IL_0061: callvirt 0x0a000016 Olympus.LI.Triumph.Device.DeviceControl.DeviceController:get_Camera
+IL_0066: callvirt 0x0a00010f Olympus.LI.Triumph.Device.Camera.ACameraBase:get_EMCurrentState
+IL_006b: box 0x01000091 
+IL_0070: callvirt 0x0a000057 System.Object:ToString
+IL_0075: call 0x0a000050 System.String:Format
+IL_007a: call 0x0a000233 Olympus.Mis.Core.Logging.Logger:StepLog
+IL_007f: call 0x0a000375 System.DateTime:get_Now
+IL_0087: call 0x0a000376 System.DateTime:op_Subtraction
+IL_008d: ldloca.s 2 
+IL_008f: call 0x0a0002ee System.TimeSpan:get_TotalMilliseconds
+IL_0097: blt 14 
+
+METHOD 0x060000e5 Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:SetTaskCommandBind
+{"il_size": 3558, "il_sha256": "2faf322de16bac2af050d3a091241299c344938f242b3361a7481cc580477389", "instruction_count": 891, "decoded_instruction_count": 891, "truncated_instructions": 0, "opcode_counts": {"ldarg.0": 254, "ldsfld": 127, "ldfld": 127, "ldftn": 126, "newobj": 127, "call": 127, "dup": 1, "ldvirtftn": 1, "ret": 1}, "exception_regions": [], "issue": null}
+IL_0001: ldsfld 0x0a00005a Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_ACQ_SNAP_SET_3CCDMODE
+IL_0007: ldfld 0x0400007c Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_snapService
+IL_000c: ldftn 0x060000c6 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:SetCcdModeTask
+IL_0012: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0017: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_001d: ldsfld 0x0a00005b Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_ACQ_SNAP_SET_PROGRESS
+IL_0023: ldfld 0x0400007c Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_snapService
+IL_0028: ldftn 0x060000c3 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:SetSnapProgress
+IL_002e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0033: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0039: ldsfld 0x0a000058 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_ACQ_SNAP_START
+IL_003f: ldfld 0x0400007c Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_snapService
+IL_0044: ldftn 0x060000c4 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:StartSnapTask
+IL_004a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_004f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0055: ldsfld 0x0a000059 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_ACQ_SNAP_STOP
+IL_005b: ldfld 0x0400007c Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_snapService
+IL_0060: ldftn 0x060000c5 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:StopSnapTask
+IL_0066: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_006b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0071: ldsfld 0x0a00005c Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_ACQ_SNAP_REPEATIVE_START
+IL_0077: ldfld 0x0400007c Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_snapService
+IL_007c: ldftn 0x060000c9 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:StartRepeativeSnapTask
+IL_0082: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0087: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_008d: ldsfld 0x0a00005d Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_ACQ_SNAP_REPEATIVE_STOP
+IL_0093: ldfld 0x0400007c Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_snapService
+IL_0098: ldftn 0x060000cb Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:StopRepeativeSnapTask
+IL_009e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_00a3: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_00a9: ldsfld 0x0a000381 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_ACQ_SNAP_REPEATIVE_END
+IL_00af: ldfld 0x0400007c Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_snapService
+IL_00b4: ldftn 0x060000cc Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:EndRepeativeSnapTask
+IL_00ba: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_00bf: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_00c5: ldsfld 0x0a000382 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_SNAP_IMAGEBYTE_SETHDR
+IL_00cb: ldfld 0x0400007c Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_snapService
+IL_00d0: ldftn 0x060000ce Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:SetSnapImageByteHdrTask
+IL_00d6: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_00db: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_00e1: ldsfld 0x0a000383 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_SNAP_BITSHIFT_SETHDR
+IL_00e7: ldfld 0x0400007c Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_snapService
+IL_00ec: ldftn 0x060000cf Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:SetSnapBitShiftHdrTask
+IL_00f2: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_00f7: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_00fd: ldsfld 0x0a000384 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_SNAP_IMAGEBYTE_RESET
+IL_0103: ldfld 0x0400007c Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_snapService
+IL_0108: ldftn 0x060000d0 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:ResetSnapImageByteTask
+IL_010e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0113: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0119: ldsfld 0x0a000385 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_ACQ_HDRSNAP_REPETITIVE_START
+IL_011f: ldfld 0x0400007c Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_snapService
+IL_0124: ldftn 0x060000d1 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:StartHdrRepetitiveSnapTask
+IL_012a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_012f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0135: ldsfld 0x0a000386 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_HDRSNAP_HIGHRESO_START
+IL_013b: ldfld 0x0400007c Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_snapService
+IL_0140: ldftn 0x060000cd Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:StartHdrHighResoSnapTask
+IL_0146: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_014b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0151: ldsfld 0x0a000387 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_ACQ_HDRLIVEBASE_REP_START
+IL_0157: ldfld 0x0400007c Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_snapService
+IL_015c: ldftn 0x060000d2 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:StartHdrRepetitiveLivebaseSnapTask
+IL_0162: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0167: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_016d: ldsfld 0x0a00005e Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_CAMERA_INITIALIZE
+IL_0173: ldfld 0x0400007b Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_cameraInitServie
+IL_0178: ldftn 0x060000e8 Olympus.LI.Triumph.Workflow.CameraDomain.CameraInitService:InitializeCameraTask
+IL_017e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0183: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0189: ldsfld 0x0a000388 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_CAMERA_INFO_GET
+IL_018f: ldfld 0x0400007b Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_cameraInitServie
+IL_0194: ldftn 0x060000e9 Olympus.LI.Triumph.Workflow.CameraDomain.CameraInitService:GetCameraInfoTask
+IL_019a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_019f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_01a5: ldsfld 0x0a00005f Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_LIVE_EVENTHANDLER_SET
+IL_01ab: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_01b0: ldftn 0x06000017 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetLiveEventHandler
+IL_01b6: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_01bb: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_01c1: ldsfld 0x0a000060 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_SNAP_EVENTHANDLER_SET
+IL_01c7: ldfld 0x0400007c Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_snapService
+IL_01cc: ldftn 0x060000c1 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:SetSnapEventHandler
+IL_01d2: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_01d7: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_01dd: ldsfld 0x0a000389 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_MOVIE_EVENTHANDLER_SET
+IL_01e3: ldfld 0x0400007e Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_movieService
+IL_01e8: ldftn 0x060000b4 Olympus.LI.Triumph.Workflow.CameraDomain.MovieService:SetMovieEventHandlerTask
+IL_01ee: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_01f3: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_01f9: ldsfld 0x0a000061 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_CAMERA_FINALIZE
+IL_01ff: ldfld 0x0400007b Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_cameraInitServie
+IL_0204: ldftn 0x060000ef Olympus.LI.Triumph.Workflow.CameraDomain.CameraInitService:ExitCameraTask
+IL_020a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_020f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0215: ldsfld 0x0a000074 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_IMAGE_CONVERT_SET
+IL_021b: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0220: ldftn 0x06000018 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetLiveConvertType
+IL_0226: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_022b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0231: ldsfld 0x0a000075 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_OBSERV_BINNING_SET
+IL_0237: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_023c: ldftn 0x06000019 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetLiveBinningMode
+IL_0242: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0247: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_024d: ldsfld 0x0a000065 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_OBSERV_LIVE_START
+IL_0253: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0258: ldftn 0x0600001b Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:StartLive
+IL_025e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0263: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0269: ldsfld 0x0a00009b Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_OBSERV_LIVE_STOP
+IL_026f: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0274: ldftn 0x0600001c Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:StopLive
+IL_027a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_027f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0285: ldsfld 0x0a00007a Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_EXPO_MODE_SET
+IL_028b: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0290: ldftn 0x06000026 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetExposureMode
+IL_0296: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_029b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_02a1: ldsfld 0x0a000077 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_EXPO_SHUTTER_SET
+IL_02a7: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_02ac: ldftn 0x06000027 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetManualExposureTime
+IL_02b2: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_02b7: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_02bd: ldsfld 0x0a000078 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_IMAGE_ORIENTATION_SET
+IL_02c3: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_02c8: ldftn 0x06000038 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetOrientation
+IL_02ce: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_02d3: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_02d9: ldsfld 0x0a000079 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_IMAGE_ORIENTATION_AUTOSET
+IL_02df: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_02e4: ldftn 0x06000039 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:AutoSetOrientationTask
+IL_02ea: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_02ef: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_02f5: ldsfld 0x0a000069 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_WB_REGION_SET
+IL_02fb: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0300: ldftn 0x0600003a Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetWhiteBalanceRoiTask
+IL_0306: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_030b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0311: ldsfld 0x0a00006a Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_WB_GAIN_SET
+IL_0317: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_031c: ldftn 0x0600003b Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetWhiteBalanceGainTask
+IL_0322: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0327: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_032d: ldsfld 0x0a00038a Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_WB_GAIN_OFFSET_ENABLE
+IL_0333: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0338: ldftn 0x0600003c Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:WhiteBalanceGainOffsetEnableTask
+IL_033e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0343: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0349: ldsfld 0x0a00038b Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_WB_GAIN_OFFSET_DISABLE
+IL_034f: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0354: ldftn 0x0600003d Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:WhiteBalanceGainOffsetDisableTask
+IL_035a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_035f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0365: ldsfld 0x0a00006b Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_WB_GAIN_RESET
+IL_036b: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0370: ldftn 0x0600003e Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:ResetWhiteBalanceGainTask
+IL_0376: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_037b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0381: ldsfld 0x0a00006c Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_WB_CALIBRATE
+IL_0387: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_038c: ldftn 0x06000040 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:CalibrateWhiteBalanceTask
+IL_0392: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0397: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_039d: ldsfld 0x0a000086 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_LIVE_ANTIHALATION_MODE_SET
+IL_03a3: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_03a8: ldftn 0x06000041 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetLiveApicalAntihalationTask
+IL_03ae: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_03b3: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_03b9: ldsfld 0x0a000087 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_LIVE_APICAL_PARAMETER_SET
+IL_03bf: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_03c4: ldftn 0x06000042 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetLiveApicalParameterTask
+IL_03ca: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_03cf: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_03d5: ldsfld 0x0a000088 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_LIVE_APICAL_PARAMETER_RESET
+IL_03db: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_03e0: ldftn 0x06000045 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:ResetLiveApicalParameterTask
+IL_03e6: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_03eb: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_03f1: ldsfld 0x0a000089 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_LIVE_APICAL_PARAMETER_GET
+IL_03f7: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_03fc: ldftn 0x06000046 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:GetLiveApicalParameterTask
+IL_0402: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0407: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_040d: ldsfld 0x0a00008d Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_LIVE_COLOR_ADJUSTMENT_SET
+IL_0413: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0418: ldftn 0x06000049 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetLiveColorAdjustmentTask
+IL_041e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0423: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0429: ldsfld 0x0a00008a Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_LIVE_COLOR_REGISTRATION_ADD
+IL_042f: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0434: ldftn 0x0600004a Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:AddLiveColorRegistrationTask
+IL_043a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_043f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0445: ldsfld 0x0a00008b Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_LIVE_COLOR_REGISTRATION_MOD
+IL_044b: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0450: ldftn 0x0600004b Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:ModLiveColorRegistrationTask
+IL_0456: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_045b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0461: ldsfld 0x0a00008c Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_LIVE_COLOR_REGISTRATION_DEL
+IL_0467: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_046c: ldftn 0x0600004c Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:DelLiveColorRegistrationTask
+IL_0472: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0477: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_047d: ldsfld 0x0a00008e Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_LIVE_APICAL_AE_PARAMETER_SET
+IL_0483: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0488: ldftn 0x06000047 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetApicalAutoExposureTask
+IL_048e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0493: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0499: ldsfld 0x0a00008f Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_LIVE_APICAL_STOP
+IL_049f: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_04a4: ldftn 0x06000048 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:StopLiveApicalTask
+IL_04aa: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_04af: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_04b5: ldsfld 0x0a00006d Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_HDR_EXPTIME_AUTOSET
+IL_04bb: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_04c0: ldftn 0x0600001f Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:AutoSetHdrExpTime
+IL_04c6: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_04cb: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_04d1: ldsfld 0x0a000070 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_OBSERV_BITSETTINGS_SAVE
+IL_04d7: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_04dc: ldftn 0x06000020 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SaveLiveBitSettings
+IL_04e2: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_04e7: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_04ed: ldsfld 0x0a000071 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_OBSERV_IMGBYTE_SETHDR
+IL_04f3: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_04f8: ldftn 0x06000021 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetHdrImageBytes
+IL_04fe: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0503: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0509: ldsfld 0x0a000072 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_OBSERV_BITSHIFT_SETHDR
+IL_050f: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0514: ldftn 0x06000022 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetHdrBitShift
+IL_051a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_051f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0525: ldsfld 0x0a000062 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_HDR_LIVE_START
+IL_052b: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0530: ldftn 0x0600001d Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:StartHdrLive
+IL_0536: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_053b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0541: ldsfld 0x0a000063 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_OBSERV_IMGBYTE_RETRIEVE
+IL_0547: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_054c: ldftn 0x06000023 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:RetrieveImageBytes
+IL_0552: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0557: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_055d: ldsfld 0x0a000064 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_OBSERV_BITSHIFT_RETRIEVE
+IL_0563: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0568: ldftn 0x06000024 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:RetrieveBitShift
+IL_056e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0573: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0579: ldsfld 0x0a000068 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_HDR_LIVE_STOP
+IL_057f: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0584: ldftn 0x0600001e Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:StopHdrLive
+IL_058a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_058f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0595: ldsfld 0x0a000073 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_EXPO_SENSITIVITY_SET
+IL_059b: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_05a0: ldftn 0x06000025 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetSensitivity
+IL_05a6: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_05ab: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_05b1: ldsfld 0x0a000085 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_AUTOEXPO_AE_ON
+IL_05b7: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_05bc: ldftn 0x0600002a Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:AutoExposureOn
+IL_05c2: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_05c7: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_05cd: ldsfld 0x0a000084 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_AUTOEXPO_AE_OFF
+IL_05d3: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_05d8: ldftn 0x0600002d Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:AutoExposureOff
+IL_05de: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_05e3: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_05e9: ldsfld 0x0a00006e Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_AUTOEXPO_ROI_AUTOSET
+IL_05ef: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_05f4: ldftn 0x06000030 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:AutoSetAutoExposureArea
+IL_05fa: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_05ff: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0605: ldsfld 0x0a00006f Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_AUTOEXPO_ROI_SET
+IL_060b: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0610: ldftn 0x06000031 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetAutoExposureArea
+IL_0616: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_061b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0621: ldsfld 0x0a00007b Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_AUTOEXPO_TARGET_AUTOSET
+IL_0627: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_062c: ldftn 0x06000032 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:AutoSetAutoExposureTarget
+IL_0632: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0637: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_063d: ldsfld 0x0a00007c Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_AUTOEXPO_TARGET_SET
+IL_0643: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0648: ldftn 0x06000033 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetAutoExposureTarget
+IL_064e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0653: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0659: ldsfld 0x0a00007d Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_AUTOEXPO_COEFF_AUTOSET
+IL_065f: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0664: ldftn 0x06000034 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:AutoSetAutoExposureCoefficient
+IL_066a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_066f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0675: ldsfld 0x0a00038c Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_AE_MOVIE_RECORD_PRESET
+IL_067b: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0680: ldftn 0x06000035 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetRecordingMovieAePresetTask
+IL_0686: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_068b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0691: ldsfld 0x0a00038d Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_AE_MOVIE_RECORD_RESTORE
+IL_0697: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_069c: ldftn 0x06000036 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetRecordingMovieAeRestoreTask
+IL_06a2: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_06a7: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_06ad: ldsfld 0x0a00038e Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_AUTOEXPO_ACQ_STABILIZED_SET
+IL_06b3: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_06b8: ldftn 0x0600006c Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetAcquisitionAeStabilizedTask
+IL_06be: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_06c3: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_06c9: ldsfld 0x0a000092 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_EXPTIME_MICROSCOPY_CHANGE
+IL_06cf: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_06d4: ldftn 0x0600004d Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:ExposureMicroscopyChangeTask
+IL_06da: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_06df: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_06e5: ldsfld 0x0a000093 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_WB_MICROSCOPY_CHANGE
+IL_06eb: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_06f0: ldftn 0x0600004e Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:WBMicroscopyChangeTask
+IL_06f6: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_06fb: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0701: ldsfld 0x0a000094 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_SENSITIVITY_MICROSCOPY_CHANGE
+IL_0707: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_070c: ldftn 0x0600004f Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SensitivityMicroscopyChangeTask
+IL_0712: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0717: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_071d: ldsfld 0x0a000097 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_APICAL_MICROSCOPY_CHANGE
+IL_0723: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0728: ldftn 0x06000050 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:ApicalMicroscopyChangeTask
+IL_072e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0733: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0739: ldsfld 0x0a000098 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_COLOR_MICROSCOPY_CHANGE
+IL_073f: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0744: ldftn 0x06000051 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:ColorMicroscopyChangeTask
+IL_074a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_074f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0755: ldsfld 0x0a000099 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_EDGE_MICROSCOPY_CHANGE
+IL_075b: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0760: ldftn 0x06000052 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:EdgeMicroscopyChangeTask
+IL_0766: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_076b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0771: ldsfld 0x0a000095 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_CONTRAST_MICROSCOPY_CHANGE
+IL_0777: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_077c: ldftn 0x06000053 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:ContrastMicroscopyChangeTask
+IL_0782: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0787: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_078d: ldsfld 0x0a000096 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_GAMMA_MICROSCOPY_CHANGE
+IL_0793: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0798: ldftn 0x06000054 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:GammaMicroscopyChangeTask
+IL_079e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_07a3: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_07a9: ldsfld 0x0a00038f Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_MONOCHROME_MICROSCOPY_CHANGE
+IL_07af: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_07b4: ldftn 0x06000055 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:MonochromeMicroscopyChangeTask
+IL_07ba: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_07bf: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_07c5: ldsfld 0x0a000066 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_PREVIEW_LIVE_START
+IL_07cb: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_07d0: ldftn 0x06000056 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:StartPreviewLiveTask
+IL_07d6: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_07db: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_07e1: ldsfld 0x0a00009c Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_PREVIEW_WAITFOR_LIVEIMAGE
+IL_07e7: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_07ec: ldftn 0x06000057 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:WaitForPreviewLiveImageTask
+IL_07f2: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_07f7: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_07fd: ldsfld 0x0a00009a Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_PREVIEW_LIVE_STOP
+IL_0803: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0808: ldftn 0x06000058 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:StopPreviewLiveTask
+IL_080e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0813: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0819: ldsfld 0x0a000390 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_PREVIEW_LIVE_COMPLETE
+IL_081f: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0824: ldftn 0x0600005a Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:CompletePreviewLiveTask
+IL_082a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_082f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0835: ldsfld 0x0a000391 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_PREVIEW_LIVE_BYTE_SET
+IL_083b: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0840: ldftn 0x0600005b Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetPreviewLiveByteTask
+IL_0846: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_084b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0851: ldsfld 0x0a000392 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_PREVIEW_LIVE_BYTE_REVERT
+IL_0857: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_085c: ldftn 0x0600005c Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:RevertPreviewLiveByteTask
+IL_0862: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0867: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_086d: ldsfld 0x0a000393 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_PREVIEW_LIVE_EXPOSURE_SET
+IL_0873: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0878: ldftn 0x0600005d Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetPreviewLiveExposureTask
+IL_087e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0883: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0889: ldsfld 0x0a000394 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_PREVIEW_LIVE_EXPOSURE_REVERT
+IL_088f: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0894: ldftn 0x0600005e Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:RevertPreviewLiveExposureTask
+IL_089a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_089f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_08a5: ldsfld 0x0a000395 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_PREVIEW_AE_WAIT_PRE_HDR
+IL_08ab: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_08b0: ldftn 0x06000060 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:WaitPreviewAePreHdrTask
+IL_08b6: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_08bb: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_08c1: ldsfld 0x0a000396 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_PREVIEW_LIVE_MONOCHROME_SET
+IL_08c7: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_08cc: ldftn 0x06000061 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetPreviewLiveMonochromeTask
+IL_08d2: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_08d7: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_08dd: ldsfld 0x0a000397 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_PREVIEW_LIVE_MONOCHROME_REVERT
+IL_08e3: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_08e8: ldftn 0x06000062 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:RevertPreviewLiveMonochromeTask
+IL_08ee: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_08f3: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_08f9: ldsfld 0x0a000398 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_PREVIEW_LIVE_APICAL_SET
+IL_08ff: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0904: ldftn 0x0600005f Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetPreviewApicalLiveTask
+IL_090a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_090f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0915: ldsfld 0x0a000399 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_PREVIEW_LIVE_EMERGENCY_STOP
+IL_091b: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0920: ldftn 0x06000059 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:StopPreviewLiveEmergencyTask
+IL_0926: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_092b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0931: ldsfld 0x0a00009d Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_AF_SENSITIVITY_SET
+IL_0937: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_093c: ldftn 0x0600006d Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:AfSensitivitySetTask
+IL_0942: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0947: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_094d: ldsfld 0x0a00009e Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_AF_FRAMERATE_MEASURE
+IL_0953: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0958: ldftn 0x0600006e Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:FrameRateMeasureTask
+IL_095e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0963: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0969: ldsfld 0x0a00039a Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_AF_EXPOSURE_CHANGE
+IL_096f: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0974: ldftn 0x06000070 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:AfExposureSetTask
+IL_097a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_097f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0985: ldsfld 0x0a00009f Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_AF_AESETTLING_WAIT
+IL_098b: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0990: ldftn 0x0600006f Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:AeSettlingWaitTask
+IL_0996: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_099b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_09a1: ldsfld 0x0a00039b Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_AF_APICAL_OFF
+IL_09a7: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_09ac: ldftn 0x06000072 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:AFApicalOffTask
+IL_09b2: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_09b7: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_09bd: ldsfld 0x0a00039c Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_AF_BINNING_SET
+IL_09c3: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_09c8: ldftn 0x06000071 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:BinningSetTask
+IL_09ce: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_09d3: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_09d9: ldsfld 0x0a00039d Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_AF_AEROI_CHANGE
+IL_09df: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_09e4: ldftn 0x06000073 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:AFAeRoiChangeTask
+IL_09ea: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_09ef: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_09f5: ldsfld 0x0a000076 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_EDGE_ENHANCEMENT_SET
+IL_09fb: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0a00: ldftn 0x06000074 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetEdgeModeTask
+IL_0a06: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0a0b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0a11: ldsfld 0x0a000081 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_CONTRAST_ENHANCEMENT_SET
+IL_0a17: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0a1c: ldftn 0x06000075 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetContrastModeTask
+IL_0a22: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0a27: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0a2d: ldsfld 0x0a00007e Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_GAMMA_TRANSFORM_SET
+IL_0a33: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0a38: ldftn 0x06000078 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetGammaTransformTask
+IL_0a3e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0a43: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0a49: ldsfld 0x0a00007f Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_GAMMA_TRANSFORM_DISABLE
+IL_0a4f: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0a54: ldftn 0x06000079 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:DisableGammaTransTask
+IL_0a5a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0a5f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0a65: ldsfld 0x0a000080 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_GAMMA_TRANSFORM_ENABLE
+IL_0a6b: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0a70: ldftn 0x0600007a Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:EnableGammaTransTask
+IL_0a76: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0a7b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0a81: ldsfld 0x0a000082 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_CONTRASTMODE_DISABLE
+IL_0a87: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0a8c: ldftn 0x06000076 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:DisableContrastModeTask
+IL_0a92: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0a97: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0a9d: ldsfld 0x0a000083 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_CONTRASTMODE_ENABLE
+IL_0aa3: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0aa8: ldftn 0x06000077 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:EnableContrastModeTask
+IL_0aae: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0ab3: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0ab9: ldsfld 0x0a000091 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_MONOCHROME_MODE_SET
+IL_0abf: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0ac4: ldftn 0x0600007b Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetMonochromeModeTask
+IL_0aca: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0acf: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0ad5: ldsfld 0x0a00039e Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_MONOCHROME_MODE_REAPPEARANCE
+IL_0adb: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0ae0: ldftn 0x0600007c Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:MonochromeModeReappearanceTask
+IL_0ae6: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0aeb: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0af1: ldsfld 0x0a00039f Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_EDGE_ACQ_PRESET
+IL_0af7: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0afc: ldftn 0x06000063 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetAcquisitionEdgePresetTask
+IL_0b02: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0b07: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0b0d: ldsfld 0x0a0003a0 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_EDGE_ACQ_RESTORE
+IL_0b13: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0b18: ldftn 0x06000064 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetAcquisitionEdgeRestoreTask
+IL_0b1e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0b23: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0b29: ldsfld 0x0a0003a1 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_AE_ACQ_PRESET
+IL_0b2f: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0b34: ldftn 0x06000065 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetAcquisitionAePresetTask
+IL_0b3a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0b3f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0b45: ldsfld 0x0a0003a2 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_AE_ACQ_RESTORE
+IL_0b4b: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0b50: ldftn 0x06000066 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetAcquisitionAeRestoreTask
+IL_0b56: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0b5b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0b61: ldsfld 0x0a0003a3 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_SENSITIVITY_ACQ_PRESET
+IL_0b67: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0b6c: ldftn 0x06000067 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetAcquisitionSensitivityPresetTask
+IL_0b72: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0b77: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0b7d: ldsfld 0x0a0003a4 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_SENSITIVITY_ACQ_RESTORE
+IL_0b83: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0b88: ldftn 0x06000068 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetAcquisitionSensitivityRestoreTask
+IL_0b8e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0b93: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0b99: ldsfld 0x0a0003a5 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_APICAL_ACQ_PRESET
+IL_0b9f: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0ba4: ldftn 0x06000069 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetAcquisitionApicalPresetTask
+IL_0baa: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0baf: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0bb5: ldsfld 0x0a0003a6 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_APICAL_ACQ_RESTORE
+IL_0bbb: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0bc0: ldftn 0x0600006a Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetAcquisitionApicalRestoreTask
+IL_0bc6: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0bcb: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0bd1: ldsfld 0x0a0003a7 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_APICAL_ACQ_PARAMETER_SAVE
+IL_0bd7: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0bdc: ldftn 0x0600006b Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:SetAcquisitionApicalParameterSaveTask
+IL_0be2: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0be7: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0bed: ldsfld 0x0a0003a8 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_LIVE_RESUME_DETAIL_SETTING_UPDATE
+IL_0bf3: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0bf8: ldftn 0x06000082 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:LiveResumeDetailSettingUpdateTask
+IL_0bfe: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0c03: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0c09: ldsfld 0x0a0003a9 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_LIVE_WAIT_APPLYING_ASPECTRATIO
+IL_0c0f: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0c14: ldftn 0x06000083 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:WaitApplyingAspectRatioTask
+IL_0c1a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0c1f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0c25: ldsfld 0x0a000067 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_MOVIE_RECORD_START
+IL_0c2b: ldfld 0x0400007e Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_movieService
+IL_0c30: ldftn 0x060000b5 Olympus.LI.Triumph.Workflow.CameraDomain.MovieService:RecordStartTask
+IL_0c36: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0c3b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0c41: ldsfld 0x0a0003aa Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_MOVIE_RECORD_STOP
+IL_0c47: ldfld 0x0400007e Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_movieService
+IL_0c4c: ldftn 0x060000b7 Olympus.LI.Triumph.Workflow.CameraDomain.MovieService:RecordStopTask
+IL_0c52: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0c57: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0c5d: ldsfld 0x0a0003ab Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_MOVIE_SET
+IL_0c63: ldfld 0x0400007e Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_movieService
+IL_0c68: ldftn 0x060000ba Olympus.LI.Triumph.Workflow.CameraDomain.MovieService:RecordSetTask
+IL_0c6e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0c73: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0c79: ldsfld 0x0a0003ac Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_CLB_AE_ROI_OPTIMIZATION
+IL_0c7f: ldfld 0x0400007f Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_calibrationService
+IL_0c84: ldftn 0x06000004 Olympus.LI.Triumph.Workflow.CameraDomain.CalibrationService:SetAeOptimizationTask
+IL_0c8a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0c8f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0c95: ldsfld 0x0a0003ad Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_CLB_IMAGE_CORRECTION_OFF
+IL_0c9b: ldfld 0x0400007f Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_calibrationService
+IL_0ca0: ldftn 0x06000005 Olympus.LI.Triumph.Workflow.CameraDomain.CalibrationService:SetImageCorrectionOffTask
+IL_0ca6: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0cab: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0cb1: ldsfld 0x0a0003ae Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_CLB_AUTOEXPOSURE_RESTORE
+IL_0cb7: ldfld 0x0400007f Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_calibrationService
+IL_0cbc: ldftn 0x06000006 Olympus.LI.Triumph.Workflow.CameraDomain.CalibrationService:RestoreAeRoiTask
+IL_0cc2: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0cc7: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0ccd: ldsfld 0x0a0003af Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_CLB_IMAGE_CORRECTION_RESTORE
+IL_0cd3: ldfld 0x0400007f Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_calibrationService
+IL_0cd8: ldftn 0x06000007 Olympus.LI.Triumph.Workflow.CameraDomain.CalibrationService:RestoreImageCorrectionTask
+IL_0cde: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0ce3: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0ce9: ldsfld 0x0a0003b0 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_CLB_BINNING_RESTORE
+IL_0cef: ldfld 0x0400007f Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_calibrationService
+IL_0cf4: ldftn 0x06000008 Olympus.LI.Triumph.Workflow.CameraDomain.CalibrationService:RestoreBinningModeTask
+IL_0cfa: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0cff: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0d05: ldsfld 0x0a0003b1 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_CONFIG_RESTORE_EXPOSURE
+IL_0d0b: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0d10: ldftn 0x0600002f Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:RestoreExposureTask
+IL_0d16: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0d1b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0d21: ldsfld 0x0a0003b2 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_CONFIG_RESTORE_SNAP_3CCDMODE
+IL_0d27: ldfld 0x0400007c Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_snapService
+IL_0d2c: ldftn 0x060000c8 Olympus.LI.Triumph.Workflow.CameraDomain.SnapService:RestoreCcdModeTask
+IL_0d32: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0d37: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0d3d: ldsfld 0x0a0003b3 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_CONFIG_RESTORE_BINNINGDMODE
+IL_0d43: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0d48: ldftn 0x06000081 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:RestoreBinningModeTask
+IL_0d4e: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0d53: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0d59: ldsfld 0x0a0003b4 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_CONFIG_RESTORE_APICAL
+IL_0d5f: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0d64: ldftn 0x0600007d Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:RestoreApicalTask
+IL_0d6a: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0d6f: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0d75: ldsfld 0x0a0003b5 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_CONFIG_RESTORE_CONTRASTMODE
+IL_0d7b: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0d80: ldftn 0x0600007e Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:RestoreContrastModeTask
+IL_0d86: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0d8b: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0d91: ldsfld 0x0a0003b6 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_CONFIG_RESTORE_EDGEENHANCEMENT
+IL_0d97: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0d9c: ldftn 0x0600007f Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:RestoreEdgeEnhancementTask
+IL_0da2: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0da7: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0dad: ldsfld 0x0a0003b7 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_CONFIG_RESTORE_LIVECOLOR
+IL_0db3: ldfld 0x0400007d Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_liveService
+IL_0db8: ldftn 0x06000080 Olympus.LI.Triumph.Workflow.CameraDomain.LiveService:RestoreLiveColorTask
+IL_0dbe: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0dc3: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind
+IL_0dc9: ldsfld 0x0a0003b8 Olympus.LI.Triumph.Workflow.ScenarioDefinition.CstCameraTaskCommands:TSK_CAM_DOMAIN_FINALIZE
+IL_0dcf: ldfld 0x0400007b Olympus.LI.Triumph.Workflow.CameraDomain.CameraFacade:_cameraInitServie
+IL_0dd5: ldvirtftn 0x0a0003b9 Olympus.LI.Triumph.Workflow.Domain.ADomainService:FinalizeDomainTask
+IL_0ddb: newobj 0x0a00037f TaskCommandMethod:.ctor
+IL_0de0: call 0x0a000380 Olympus.LI.Triumph.Workflow.Domain.ADomainFacade`2:AddTaskCommandBind

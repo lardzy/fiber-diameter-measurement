@@ -2748,7 +2748,7 @@ class MainWindow(QMainWindow):
         self.digital_slide_action.setCheckable(True)
         self.digital_slide_action.setIcon(themed_icon("capture_frame", color="#7BD389"))
         self.digital_slide_action.setToolTip("进入数字化切片采集工作台")
-        self.digital_slide_action.triggered.connect(self._toggle_digital_slide_mode)
+        self.digital_slide_action.triggered.connect(self._open_digital_slide_entry)
 
         self.capture_frame_action = QAction("采集一张", self)
         self.capture_frame_action.setIcon(themed_icon("capture_frame", color="#F4D35E"))
@@ -16145,6 +16145,49 @@ class MainWindow(QMainWindow):
             return
         run()
 
+    def _open_digital_slide_entry(self, checked: bool) -> None:
+        """Keep the established entry while choosing the device before opening a camera."""
+        if not checked and self._digital_slide_mode:
+            self._toggle_digital_slide_mode(False)
+            return
+        dsx = getattr(self, "_dsx_workbench", None)
+        if dsx is not None and dsx.isVisible():
+            dsx.raise_()
+            dsx.activateWindow()
+            self._sync_digital_slide_mode_ui()
+            return
+        choice, accepted = QInputDialog.getItem(
+            self, "数字化切片", "选择采集设备",
+            ["DSX1000 工作台", "自研设备工作台"],
+            getattr(self, "_digital_slide_entry_choice", 0), False,
+        )
+        self._sync_digital_slide_mode_ui()
+        if not accepted:
+            return
+        if choice == "DSX1000 工作台":
+            self._digital_slide_entry_choice = 0
+            self._open_dsx_workbench()
+        else:
+            self._digital_slide_entry_choice = 1
+            self._toggle_digital_slide_mode(True)
+
+    def _open_dsx_workbench(self) -> None:
+        if self._slide_acquisition_active():
+            QMessageBox.information(self, "DSX1000", "请先停止当前自研设备的数字切片采集。")
+            return
+        from fdm.ui.dsx_workbench import DsxWorkbench
+
+        dsx = getattr(self, "_dsx_workbench", None)
+        if dsx is None:
+            dsx = DsxWorkbench(self)
+            from fdm.ui.dsx_field_panel import DsxFieldPanel
+            dsx.tabs.addTab(DsxFieldPanel(dsx), "实机验证准备")
+            dsx.slideReady.connect(lambda path: self._add_digital_slide_document_from_path(path, document=None))
+            self._dsx_workbench = dsx
+        dsx.show()
+        dsx.raise_()
+        dsx.activateWindow()
+
     def _toggle_digital_slide_mode(self, checked: bool) -> None:
         if not checked:
             self._digital_slide_entry_request = None
@@ -20847,7 +20890,10 @@ class MainWindow(QMainWindow):
         target_document.initialize_runtime_state()
         if target_document.history is not None:
             target_document.history.set_workspace_budget(self._workspace_history_budget)
-        if target_document.calibration is None and self.project.project_default_calibration is not None:
+        if target_document.calibration is None and isinstance(manifest.metadata.get("dsx"), dict):
+            from fdm.dsx.processing import viewing_calibration
+            target_document.calibration = viewing_calibration(manifest)
+        if target_document.calibration is None and "dsx" not in manifest.metadata and self.project.project_default_calibration is not None:
             # The project ruler was measured on a stored slide, after capture resizing.
             target_document.calibration = self.project.project_default_calibration.clone()
             target_document.metadata.pop("calibration_line", None)
@@ -29836,6 +29882,12 @@ class MainWindow(QMainWindow):
         return results
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        dsx = getattr(self, "_dsx_workbench", None)
+        if dsx is not None and dsx.is_running():
+            dsx.request_cancel()
+            self.statusBar().showMessage("DSX 工作台正在停止当前任务，请完成后再次关闭。", 6000)
+            event.ignore()
+            return
         if self._defer_for_project_save(self.close, "关闭软件"):
             event.ignore()
             return

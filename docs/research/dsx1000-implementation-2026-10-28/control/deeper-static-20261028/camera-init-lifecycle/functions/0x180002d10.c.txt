@@ -1,0 +1,621 @@
+
+/* WARNING: Function: __security_check_cookie replaced with injection: security_check_cookie */
+
+undefined8 FUN_180002d10(longlong param_1)
+
+{
+  ushort uVar1;
+  ushort uVar2;
+  int iVar3;
+  UINT UVar4;
+  undefined4 uVar5;
+  void *_Dst;
+  char *pcVar6;
+  ushort *puVar7;
+  int iVar8;
+  undefined8 uVar9;
+  undefined1 auStack_b8 [32];
+  undefined8 local_98;
+  int local_90;
+  undefined4 local_88 [2];
+  undefined8 local_80;
+  undefined8 uStack_78;
+  undefined8 local_70;
+  undefined8 uStack_68;
+  undefined4 local_60;
+  undefined8 local_5c;
+  undefined8 local_54;
+  undefined8 local_4c;
+  undefined8 local_44;
+  undefined4 local_3c;
+  ulonglong local_38;
+  
+  local_38 = DAT_18033c760 ^ (ulonglong)auStack_b8;
+  if (DAT_180892a60 == 1) {
+    FUN_1800f6dd0("CCameraCM74::InitCameraParam Start\n",L"[Info]",L"CCameraCM74::InitCameraParam",
+                  0x43);
+  }
+  iVar8 = 0;
+  local_88[0] = 0;
+  local_98 = (ulonglong)local_98._4_4_ << 0x20;
+  iVar3 = FUN_180131d20(*(undefined8 *)(param_1 + 8),0,local_88,4);
+  if (iVar3 == 0) {
+    if ((short)local_88[0] == 1) {
+      UVar4 = GetPrivateProfileIntA("DP74","DefaultEepromOn",0,(LPCSTR)(param_1 + 0x10));
+      if (UVar4 == 0) {
+        iVar3 = FUN_1801356a0(*(undefined8 *)(param_1 + 8),0x1008,10000);
+        if (iVar3 != 0) {
+          if (DAT_180892a60 != 1) {
+            return 0;
+          }
+          FUN_1800f6dd0("CCameraCM74::InitCameraParam-SetCameraCommand(ID_DP74_CMD_CU_ON_REQ) Error.\n"
+                        ,L"[Info]",L"CCameraCM74::InitCameraParam",0x5b);
+          return 0;
+        }
+      }
+      else {
+        iVar3 = FUN_1801356a0(*(undefined8 *)(param_1 + 8),0x1014,10000);
+        if (iVar3 != 0) {
+          if (DAT_180892a60 != 1) {
+            return 0;
+          }
+          FUN_1800f6dd0("CCameraCM74::InitCameraParam-SetCameraCommand(ID_DP74_CMD_CU_ON_DEFAULT_REQ) Error.\n"
+                        ,L"[Info]",L"CCameraCM74::InitCameraParam",0x66);
+          return 0;
+        }
+      }
+    }
+    local_98 = local_98 & 0xffffffff00000000;
+    iVar3 = FUN_180131d20(*(undefined8 *)(param_1 + 8),0,local_88,4);
+    if (iVar3 == 0) {
+      local_80._0_4_ = 0;
+      local_98 = local_98 & 0xffffffff00000000;
+      if ((short)local_88[0] == 2) {
+        iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),0x23,&local_80);
+        if (iVar3 == 0) {
+          *(undefined4 *)(param_1 + 0x593a8) = 0x780;
+          *(undefined8 *)(param_1 + 0x593ac) = 0x4b0;
+          *(undefined8 *)(param_1 + 0x593b8) = 6;
+          *(undefined4 *)(param_1 + 0x59344) = 0;
+          local_70 = 0x4b000000780;
+          *(undefined4 *)(param_1 + 0x593b4) = 1;
+          (**(code **)(**(longlong **)(param_1 + 0x59240) + 0x20))
+                    (*(longlong **)(param_1 + 0x59240),&local_70);
+          local_80._0_4_ = 0;
+          local_98 = local_98 & 0xffffffff00000000;
+          iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),0x24,&local_80,4);
+          if (iVar3 == 0) {
+            *(undefined4 *)(param_1 + 0x593e0) = 0x780;
+            *(undefined4 *)(param_1 + 0x593e4) = 0x4b0;
+            *(undefined4 *)(param_1 + 0x593ec) = 0;
+            *(undefined4 *)(param_1 + 0x593f0) = 1;
+            *(undefined8 *)(param_1 + 0x593f4) = 6;
+            *(undefined4 *)(param_1 + 0x59448) = 0;
+            *(undefined4 *)(param_1 + 0x5944c) = 1;
+            *(undefined4 *)(param_1 + 0x593c8) = 0x780;
+            *(undefined8 *)(param_1 + 0x593cc) = 0x4b0;
+            *(undefined4 *)(param_1 + 0x59284) = 1;
+            local_80._0_4_ = 0;
+            local_98 = local_98 & 0xffffffff00000000;
+            iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),8,&local_80);
+            if (iVar3 == 0) {
+              *(undefined4 *)(param_1 + 0x59274) = 0;
+              local_80._0_4_ = FUN_180116d20(param_1,1);
+              local_98 = local_98 & 0xffffffff00000000;
+              iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),9,&local_80);
+              if (iVar3 != 0) {
+                if (DAT_180892a60 != 1) {
+                  return 0;
+                }
+                uVar9 = 0xd8;
+                pcVar6 = 
+                "CCameraCM74::InitCameraParam-SetCameraParam(ID_DP74_SDKPRM_AE_MOD) Error.\n";
+                goto LAB_18000343c;
+              }
+              *(undefined4 *)(param_1 + 0x59278) = 1;
+              local_5c = 0;
+              local_54 = 0;
+              local_4c = 0;
+              local_44 = 0;
+              local_3c = 0;
+              local_60 = 0x27;
+              local_98 = local_98 & 0xffffffff00000000;
+              iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),0xb,&local_60,0x28);
+              if (iVar3 != 0) {
+                if (DAT_180892a60 != 1) {
+                  return 0;
+                }
+                uVar9 = 0xe4;
+                pcVar6 = 
+                "CCameraCM74::InitCameraParam-SetCameraParam(ID_DP74_SDKPRM_EXP_T) Error.\n";
+                goto LAB_18000343c;
+              }
+              *(undefined4 *)(param_1 + 0x5928c) = 1000000;
+              *(undefined4 *)(param_1 + 0x59288) = 0x27;
+              local_80._0_4_ = 0;
+              local_80._4_4_ = 0;
+              uStack_78 = 0;
+              local_70 = 0;
+              uStack_68 = 0;
+              iVar3 = (**(code **)(**(longlong **)(param_1 + 0x59240) + 0x50))
+                                (*(longlong **)(param_1 + 0x59240),&local_80);
+              if ((iVar3 != 1) ||
+                 (iVar3 = (**(code **)(**(longlong **)(param_1 + 0x59240) + 0x60))
+                                    (*(longlong **)(param_1 + 0x59240),&local_70), iVar3 != 1)) {
+LAB_1800034c9:
+                uVar5 = *(undefined4 *)(*(longlong *)(param_1 + 0x59240) + 8);
+                *(undefined4 *)(param_1 + 0x118) = 1000;
+                *(undefined4 *)(param_1 + 0x114) = uVar5;
+                return 0;
+              }
+              iVar3 = FUN_180126690(param_1,0,&local_70);
+              if (iVar3 != 1) {
+                if (DAT_180892a60 != 1) {
+                  return 0;
+                }
+                uVar9 = 0x107;
+                pcVar6 = 
+                "CCameraCM74::InitCameraParam-SetEvaluationArea( ID_DP74_EVA_AREA_AE ) Error.\n";
+                goto LAB_18000343c;
+              }
+              local_80._0_4_ = 0;
+              local_80._4_4_ = 0;
+              uStack_78 = 0;
+              local_70 = 0;
+              uStack_68 = 0;
+              iVar3 = (**(code **)(**(longlong **)(param_1 + 0x59240) + 0xd8))
+                                (*(longlong **)(param_1 + 0x59240),&local_80);
+              if ((iVar3 != 1) ||
+                 (iVar3 = (**(code **)(**(longlong **)(param_1 + 0x59240) + 0xe8))
+                                    (*(longlong **)(param_1 + 0x59240),&local_70), iVar3 != 1))
+              goto LAB_1800034c9;
+              iVar3 = FUN_180126690(param_1,4,&local_70);
+              if (iVar3 != 1) {
+                if (DAT_180892a60 != 1) {
+                  return 0;
+                }
+                uVar9 = 0x126;
+                pcVar6 = 
+                "CCameraCM74::InitCameraParam-SetEvaluationArea( ID_DP74_EVA_AREA_AE_HIST ) Error.\n"
+                ;
+                goto LAB_18000343c;
+              }
+              local_80._0_4_ = 0x10000;
+              local_98 = local_98 & 0xffffffff00000000;
+              iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),0x12,&local_80);
+              if (iVar3 != 0) {
+                if (DAT_180892a60 != 1) {
+                  return 0;
+                }
+                uVar9 = 0x130;
+                pcVar6 = 
+                "CCameraCM74::InitCameraParam-SetCameraParam(ID_DP74_SDKPRM_AE_TGT) Error.\n";
+                goto LAB_18000343c;
+              }
+              *(undefined4 *)(param_1 + 0x5927c) = 1;
+              local_80._0_4_ = FUN_180116cc0(param_1,400);
+              local_98 = local_98 & 0xffffffff00000000;
+              iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),6,&local_80);
+              if (iVar3 == 0) {
+                *(undefined4 *)(param_1 + 0x59290) = 400;
+                local_70 = 0x271000000005;
+                local_98 = local_98 & 0xffffffff00000000;
+                iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),0x14,&local_70);
+                if (iVar3 != 0) {
+                  if (DAT_180892a60 != 1) {
+                    return 0;
+                  }
+                  FUN_1800f6dd0("CCameraCM74::InitCameraParam-SetCameraParam(ID_DP74_SDKPRM_OT) Error.\n"
+                                ,L"[Info]",L"CCameraCM74::InitCameraParam",0x14a);
+                  return 0;
+                }
+                *(undefined4 *)(param_1 + 0x59294) = 5;
+                *(undefined4 *)(param_1 + 0x59298) = 10000;
+                local_80._0_4_ = 0;
+                local_98 = local_98 & 0xffffffff00000000;
+                iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),0xc,&local_80);
+                if (iVar3 != 0) {
+                  if (DAT_180892a60 != 1) {
+                    return 0;
+                  }
+                  FUN_1800f6dd0("CCameraCM74::InitCameraParam-SetCameraParam(ID_DP74_SDKPRM_EXP_LMD) Error.\n"
+                                ,L"[Info]",L"CCameraCM74::InitCameraParam",0x156);
+                  return 0;
+                }
+                *(undefined4 *)(param_1 + 0x5929c) = 0;
+                local_80._0_4_ = 250000;
+                local_98 = local_98 & 0xffffffff00000000;
+                iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),0xd,&local_80);
+                if (iVar3 != 0) {
+                  if (DAT_180892a60 != 1) {
+                    return 0;
+                  }
+                  FUN_1800f6dd0("CCameraCM74::InitCameraParam-SetCameraParam(ID_DP74_SDKPRM_EXP_LIM) Error.\n"
+                                ,L"[Info]",L"CCameraCM74::InitCameraParam",0x161);
+                  return 0;
+                }
+                *(undefined4 *)(param_1 + 0x592a4) = 4;
+                *(undefined4 *)(param_1 + 0x592a0) = 1;
+                UVar4 = GetPrivateProfileIntA("DP74","HdrFrameRate",1,(LPCSTR)(param_1 + 0x10));
+                local_80._0_4_ = CONCAT22((short)UVar4,1);
+                local_98 = local_98 & 0xffffffff00000000;
+                iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),0xe,&local_80);
+                if (iVar3 == 0) {
+                  *(undefined4 *)(param_1 + 0x592a8) = 1;
+                  *(undefined8 *)(param_1 + 0x592ac) = 0;
+                  *(undefined8 *)(param_1 + 0x592b4) = 0;
+                  *(undefined8 *)(param_1 + 0x592bc) = 0;
+                  *(undefined8 *)(param_1 + 0x592c4) = 0;
+                  *(undefined8 *)(param_1 + 0x592cc) = 0;
+                  local_80 = 0;
+                  uStack_78 = 0;
+                  local_70 = 0;
+                  uStack_68 = 0;
+                  *(undefined4 *)(param_1 + 0x592d4) = 2;
+                  iVar3 = (**(code **)(**(longlong **)(param_1 + 0x59240) + 0xa8))
+                                    (*(longlong **)(param_1 + 0x59240),&local_80);
+                  if ((iVar3 != 1) ||
+                     (iVar3 = (**(code **)(**(longlong **)(param_1 + 0x59240) + 0xb8))
+                                        (*(longlong **)(param_1 + 0x59240),&local_70), iVar3 != 1))
+                  goto LAB_1800034c9;
+                  iVar3 = FUN_180126690(param_1,1,&local_70);
+                  if (iVar3 != 1) {
+                    if (DAT_180892a60 != 1) {
+                      return 0;
+                    }
+                    FUN_1800f6dd0("CCameraCM74::InitCameraParam-SetEvaluationArea( ID_DP74_EVA_AREA_WB ) Error.\n"
+                                  ,L"[Info]",L"CCameraCM74::InitCameraParam",0x1a7);
+                    return 0;
+                  }
+                  local_80 = 0x8000800080;
+                  local_98 = local_98 & 0xffffffff00000000;
+                  iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),0x16,&local_80,8);
+                  if (iVar3 != 0) {
+                    if (DAT_180892a60 == 1) {
+                      FUN_1800f6dd0("CCameraCM74::InitCameraParam-SetCameraParam(ID_DP74_SDKPRM_WB_GAIN) Error.\n"
+                                    ,L"[Info]",L"CCameraCM74::InitCameraParam",0x1b5);
+                    }
+                    return 0;
+                  }
+                  *(undefined4 *)(param_1 + 0x59300) = 0;
+                  local_80 = 0;
+                  uStack_78 = 0;
+                  local_70 = 0;
+                  uStack_68 = 0;
+                  *(undefined8 *)(param_1 + 0x592d8) = 0x3ff0000000000000;
+                  *(undefined8 *)(param_1 + 0x592e0) = 0x3ff0000000000000;
+                  *(undefined8 *)(param_1 + 0x592e8) = 0x3ff0000000000000;
+                  iVar3 = (**(code **)(**(longlong **)(param_1 + 0x59240) + 0xc0))
+                                    (*(longlong **)(param_1 + 0x59240),&local_80);
+                  if ((iVar3 == 1) &&
+                     (iVar3 = (**(code **)(**(longlong **)(param_1 + 0x59240) + 0xd0))
+                                        (*(longlong **)(param_1 + 0x59240),&local_70), iVar3 == 1))
+                  {
+                    iVar3 = FUN_180126690(param_1,2,&local_70);
+                    if (iVar3 == 1) {
+                      uVar2 = 0;
+                      local_70 = 0;
+                      local_98 = local_98 & 0xffffffff00000000;
+                      iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),0x18,&local_70,8);
+                      if (iVar3 == 0) {
+                        *(undefined4 *)(param_1 + 0x59304) = 0;
+                        *(undefined2 *)(param_1 + 0x59308) = 0;
+                        *(undefined8 *)(param_1 + 0x59328) = 0;
+                        local_80 = 0;
+                        uStack_78 = 0;
+                        local_70 = 0;
+                        uStack_68 = 0;
+                        *(undefined8 *)(param_1 + 0x5931c) = 0;
+                        *(undefined4 *)(param_1 + 0x59318) = 0;
+                        iVar3 = (**(code **)(**(longlong **)(param_1 + 0x59240) + 0x68))
+                                          (*(longlong **)(param_1 + 0x59240),&local_80);
+                        if ((iVar3 != 1) ||
+                           (iVar3 = (**(code **)(**(longlong **)(param_1 + 0x59240) + 0x78))
+                                              (*(longlong **)(param_1 + 0x59240),&local_70),
+                           iVar3 != 1)) goto LAB_18000370b;
+                        iVar3 = FUN_180126690(param_1,3,&local_70);
+                        if (iVar3 == 1) {
+                          *(undefined4 *)(param_1 + 0x5933c) = 0;
+                          uVar5 = FUN_180116ea0(param_1,5);
+                          local_98 = local_98 & 0xffffffff00000000;
+                          local_80._0_4_ = uVar5;
+                          iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),0x1c,&local_80);
+                          if (iVar3 == 0) {
+                            *(undefined4 *)(param_1 + 0x59340) = 5;
+                            local_80 = (ulonglong)local_80._4_4_ << 0x20;
+                            uVar1 = FUN_180116c90(param_1,2);
+                            local_80._0_4_ = (uint)uVar1;
+                            local_98 = local_98 & 0xffffffff00000000;
+                            iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),0x1d,&local_80,4);
+                            if (iVar3 == 0) {
+                              *(undefined4 *)(param_1 + 0x59348) = 2;
+                              local_80 = (ulonglong)local_80._4_4_ << 0x20;
+                              local_98 = local_98 & 0xffffffff00000000;
+                              iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),0x20,&local_80);
+                              if (iVar3 == 0) {
+                                *(undefined4 *)(param_1 + 0x5934c) = 0;
+                                local_80._4_4_ = 0x1d;
+                                local_80._0_4_ = 0x96004d;
+                                local_98 = local_98 & 0xffffffff00000000;
+                                iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),0x1f,&local_80,8)
+                                ;
+                                if (iVar3 == 0) {
+                                  *(undefined8 *)(param_1 + 0x59350) = 0x3fd322d0e5604189;
+                                  *(undefined8 *)(param_1 + 0x59358) = 0x3fe2c8b439581062;
+                                  *(undefined8 *)(param_1 + 0x59360) = 0x3fbd2f1a9fbe76c9;
+                                  uVar5 = FUN_180116e40(param_1,1);
+                                  local_80 = CONCAT44(local_80._4_4_,uVar5);
+                                  local_98 = local_98 & 0xffffffff00000000;
+                                  iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),0x21,&local_80)
+                                  ;
+                                  if (iVar3 == 0) {
+                                    *(undefined4 *)(param_1 + 0x59368) = 1;
+                                    puVar7 = (ushort *)(param_1 + 0x10230);
+                                    do {
+                                      *puVar7 = uVar2;
+                                      uVar2 = uVar2 + 1;
+                                      puVar7 = puVar7 + 1;
+                                    } while (uVar2 < 0x4000);
+                                    *(undefined8 *)(param_1 + 0x59378) = 0;
+                                    *(undefined8 *)(param_1 + 0x59388) = 0x3ff0000000000000;
+                                    *(undefined4 *)(param_1 + 0x59380) = 0xfff;
+                                    *(undefined4 *)(param_1 + 0x59390) = 0;
+                                    *(undefined8 *)(param_1 + 0x59394) = 0x3ff;
+                                    *(undefined4 *)(param_1 + 0x5936c) = 0;
+                                    iVar3 = FUN_1801365f0(*(undefined8 *)(param_1 + 8),1,0x1038,0);
+                                    if (iVar3 == 0) {
+                                      local_80 = 0x10001;
+                                      local_98 = local_98 & 0xffffffff00000000;
+                                      iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),0x22,
+                                                            &local_80,8);
+                                      if (iVar3 == 0) {
+                                        *(undefined4 *)(param_1 + 0x59370) = 0;
+                                        local_80 = local_80 & 0xffffffff00000000;
+                                        local_98 = local_98 & 0xffffffff00000000;
+                                        iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),0x25,
+                                                              &local_80);
+                                        if (iVar3 == 0) {
+                                          *(undefined8 *)(param_1 + 0x59454) = 0;
+                                          local_80 = local_80 & 0xffffffff00000000;
+                                          local_98 = local_98 & 0xffffffff00000000;
+                                          iVar3 = FUN_180131d20(*(undefined8 *)(param_1 + 8),0x2f,
+                                                                &local_80);
+                                          if (iVar3 == 0) {
+                                            local_98 = local_98 & 0xffffffff00000000;
+                                            local_80 = local_80 & 0xffffffffffffff8f | 0xc;
+                                            iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),0x2f,
+                                                                  &local_80);
+                                            if (iVar3 == 0) {
+                                              local_80 = local_80 & 0xffffffff00000000;
+                                              local_98 = local_98 & 0xffffffff00000000;
+                                              iVar3 = FUN_180135a90(*(undefined8 *)(param_1 + 8),
+                                                                    0x2e,&local_80);
+                                              if (iVar3 == 0) {
+                                                iVar3 = FUN_180121e80(param_1);
+                                                if (iVar3 == 0) {
+                                                  if (DAT_180892a60 == 1) {
+                                                    FUN_1800f6dd0(
+                                                  "CCameraDP74::InitCameraParam-ReadAllEeprom Error.\n"
+                                                  ,L"[Info]",L"CCameraCM74::InitCameraParam",0x2d2);
+                                                  }
+                                                }
+                                                else {
+                                                  FUN_18012c9d0(param_1 + 0x18230,param_1 + 0xba30,
+                                                                0x80,0x80);
+                                                  FUN_18012c9d0(param_1 + 0x20230,param_1 + 0xca30,
+                                                                0x80,0x80);
+                                                  FUN_18012c9d0(param_1 + 0x28230,param_1 + 0xda30,
+                                                                0x80,0x80);
+                                                  FUN_18012c9d0(param_1 + 0x30230,param_1 + 0xea30,
+                                                                0x80,0x80);
+                                                  FUN_18012c9d0(param_1 + 0x38230,param_1 + 0xb230,
+                                                                0x80,0x80);
+                                                  FUN_18012c9d0(param_1 + 0x40230,param_1 + 0xc230,
+                                                                0x80,0x80);
+                                                  FUN_18012c9d0(param_1 + 0x48230,param_1 + 0xd230,
+                                                                0x80,0x80);
+                                                  FUN_18012c9d0(param_1 + 0x50230,param_1 + 0xe230,
+                                                                0x80,0x80);
+                                                  _Dst = operator_new(0x980000);
+                                                  memset(_Dst,0,0x980000);
+                                                  local_98._0_4_ = 0;
+                                                  local_98._4_4_ = 0;
+                                                  FUN_180116870(param_1,_Dst,0x2000,0);
+                                                  do {
+                                                    local_98._0_4_ = 0x2000;
+                                                    local_90 = iVar8;
+                                                    iVar3 = FUN_1801360c0(*(undefined8 *)
+                                                                           (param_1 + 8),_Dst,0x790,
+                                                                          0x4c0);
+                                                    if (iVar3 != 0) {
+                                                      if (DAT_180892a60 == 1) {
+                                                        local_98._0_4_ = iVar8;
+                                                        FUN_1800f6dd0(
+                                                  "CCameraDP74::InitCameraParam-TransferShadingDataToCamera(Index:%d) Error.\n"
+                                                  ,L"[Info]",L"CCameraCM74::InitCameraParam",0x2ff);
+                                                  }
+                                                  break;
+                                                  }
+                                                  iVar8 = iVar8 + 1;
+                                                  } while (iVar8 < 0x28);
+                                                  operator_delete__(_Dst);
+                                                  if (iVar3 == 0) {
+                                                    if (DAT_180892a60 == 1) {
+                                                      FUN_1800f6dd0(
+                                                  "CCameraDP74::InitCameraParam End\n",L"[Info]",
+                                                  L"CCameraCM74::InitCameraParam",0x30c);
+                                                  }
+                                                  return 1;
+                                                  }
+                                                }
+                                              }
+                                              else if (DAT_180892a60 == 1) {
+                                                FUN_1800f6dd0(
+                                                  "CCameraDP74::InitCameraParam-SetCameraParam(ID_DP74_SDKPRM_TSEL) Error.\n"
+                                                  ,L"[Info]",L"CCameraCM74::InitCameraParam",0x2c9);
+                                                return 0;
+                                              }
+                                            }
+                                            else if (DAT_180892a60 == 1) {
+                                              FUN_1800f6dd0(
+                                                  "CCameraDP74::InitCameraParam-SetCameraParam(ID_DP74_SDKPRM_EXTTRG) Error.\n"
+                                                  ,L"[Info]",L"CCameraCM74::InitCameraParam",0x2ba);
+                                              return 0;
+                                            }
+                                          }
+                                          else if (DAT_180892a60 == 1) {
+                                            FUN_1800f6dd0(
+                                                  "CCameraDP74::InitCameraParam-GetCameraParam(ID_DP74_SDKPRM_EXTTRG) Error.\n"
+                                                  ,L"[Info]",L"CCameraCM74::InitCameraParam",0x2ad);
+                                            return 0;
+                                          }
+                                        }
+                                        else if (DAT_180892a60 == 1) {
+                                          FUN_1800f6dd0(
+                                                  "CCameraDP74::InitCameraParam-SetCameraParam(ID_DP74_SDKPRM_RTG) Error.\n"
+                                                  ,L"[Info]",L"CCameraCM74::InitCameraParam",0x29c);
+                                          return 0;
+                                        }
+                                      }
+                                      else if (DAT_180892a60 == 1) {
+                                        FUN_1800f6dd0(
+                                                  "CCameraDP74::InitCameraParam-SetCameraParam(ID_DP74_SDKPRM_IP_SW) Error.\n"
+                                                  ,L"[Info]",L"CCameraCM74::InitCameraParam",0x28c);
+                                        return 0;
+                                      }
+                                    }
+                                    else if (DAT_180892a60 == 1) {
+                                      FUN_1800f6dd0(
+                                                  "CCameraDP74::InitCameraParam-WriteMemory(MALPCI_REG_ADR_SHADING_INDEX) Error.\n"
+                                                  ,L"[Info]",L"CCameraCM74::InitCameraParam",0x280);
+                                      return 0;
+                                    }
+                                  }
+                                  else if (DAT_180892a60 == 1) {
+                                    FUN_1800f6dd0("CCameraDP74::InitCameraParam-SetCameraParam(ID_DP74_SDKPRM_IP_NR) Error.\n"
+                                                  ,L"[Info]",L"CCameraCM74::InitCameraParam",0x25d);
+                                    return 0;
+                                  }
+                                }
+                                else if (DAT_180892a60 == 1) {
+                                  FUN_1800f6dd0("CCameraDP74::InitCameraParam-SetCameraParam(ID_DP74_SDKPRM_IP_CMONO) Error.\n"
+                                                ,L"[Info]",L"CCameraCM74::InitCameraParam",0x24e);
+                                  return 0;
+                                }
+                              }
+                              else if (DAT_180892a60 == 1) {
+                                FUN_1800f6dd0("CCameraCM74::InitCameraParam-SetCameraParam(ID_DP74_SDKPRM_IP_CSPC) Error.\n"
+                                              ,L"[Info]",L"CCameraCM74::InitCameraParam",0x240);
+                                return 0;
+                              }
+                            }
+                            else if (DAT_180892a60 == 1) {
+                              FUN_1800f6dd0("CCameraCM74::InitCameraParam-SetEvaluationArea(ID_DP74_SDKPRM_IP_LUT) Error.\n"
+                                            ,L"[Info]",L"CCameraCM74::InitCameraParam",0x235);
+                              return 0;
+                            }
+                            return 0;
+                          }
+                          if (DAT_180892a60 == 1) {
+                            FUN_1800f6dd0("CCameraCM74::InitCameraParam-SetEvaluationArea(ID_DP74_SDKPRM_IP_SHARP) Error.\n"
+                                          ,L"[Info]",L"CCameraCM74::InitCameraParam",0x226);
+                          }
+                        }
+                        else if (DAT_180892a60 == 1) {
+                          FUN_1800f6dd0("CCameraCM74::InitCameraParam-SetEvaluationArea(ID_DP74_EVA_AREA_FCS) Error.\n"
+                                        ,L"[Info]",L"CCameraCM74::InitCameraParam",0x213);
+                          return 0;
+                        }
+                      }
+                      else if (DAT_180892a60 == 1) {
+                        FUN_1800f6dd0("CCameraCM74::InitCameraParam-SetCameraParam(ID_DP74_SDKPRM_BB_OFS) Error.\n"
+                                      ,L"[Info]",L"CCameraCM74::InitCameraParam",0x1e6);
+                        return 0;
+                      }
+                    }
+                    else if (DAT_180892a60 == 1) {
+                      FUN_1800f6dd0("CCameraCM74::InitCameraParam-SetEvaluationArea( ID_DP74_EVA_AREA_BB ) Error.\n"
+                                    ,L"[Info]",L"CCameraCM74::InitCameraParam",0x1dc);
+                      return 0;
+                    }
+                    return 0;
+                  }
+LAB_18000370b:
+                  uVar5 = *(undefined4 *)(*(longlong *)(param_1 + 0x59240) + 8);
+                  *(undefined4 *)(param_1 + 0x118) = 1000;
+                  *(undefined4 *)(param_1 + 0x114) = uVar5;
+                  return 0;
+                }
+                if (DAT_180892a60 != 1) {
+                  return 0;
+                }
+                uVar9 = 0x181;
+              }
+              else {
+                if (DAT_180892a60 != 1) {
+                  return 0;
+                }
+                uVar9 = 0x13b;
+              }
+            }
+            else {
+              if (DAT_180892a60 != 1) {
+                return 0;
+              }
+              uVar9 = 0xcd;
+            }
+            pcVar6 = "CCameraCM74::InitCameraParam-SetCameraParam(ID_DP74_SDKPRM_AE_ADJ) Error.\n";
+          }
+          else {
+            if (DAT_180892a60 != 1) {
+              return 0;
+            }
+            uVar9 = 0xa9;
+            pcVar6 = "CCameraCM74::InitCameraParam-SetCameraParam(ID_DP74_SDKPRM_SGL_MOD) Error.\n";
+          }
+        }
+        else {
+          if (DAT_180892a60 != 1) {
+            return 0;
+          }
+          uVar9 = 0x8b;
+          pcVar6 = "CCameraCM74::InitCameraParam-SetCameraParam(ID_DP74_SDKPRM_LV_MOD) Error.\n";
+        }
+      }
+      else {
+        iVar3 = FUN_180131d20(*(undefined8 *)(param_1 + 8),1);
+        if (iVar3 == 0) {
+          if (DAT_180892a60 != 1) {
+            return 0;
+          }
+          local_98 = CONCAT44(local_98._4_4_,(uint)local_80);
+          FUN_1800f6dd0("CCameraCM74::InitCameraParam Error( can not transfer S2 CAM_ERR:%d ).\n",
+                        L"[Info]",L"CCameraCM74::InitCameraParam",0x7b);
+          return 0;
+        }
+        if (DAT_180892a60 != 1) {
+          return 0;
+        }
+        uVar9 = 0x7f;
+        pcVar6 = "CCameraCM74::InitCameraParam Error( can not transfer S2 CAM_ERR unknown ).\n";
+      }
+LAB_18000343c:
+      FUN_1800f6dd0(pcVar6,L"[Info]",L"CCameraCM74::InitCameraParam",uVar9);
+      return 0;
+    }
+    if (DAT_180892a60 != 1) {
+      return 0;
+    }
+    uVar9 = 0x70;
+  }
+  else {
+    if (DAT_180892a60 != 1) {
+      return 0;
+    }
+    uVar9 = 0x4c;
+  }
+  FUN_1800f6dd0("CCameraCM74::InitCameraParam-GetCameraParam(ID_DP74_SDKPRM_CAM_STS) Error.\n",
+                L"[Info]",L"CCameraCM74::InitCameraParam",uVar9);
+  return 0;
+}
+
