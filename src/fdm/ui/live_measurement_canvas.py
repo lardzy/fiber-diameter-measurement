@@ -52,6 +52,7 @@ class LiveMeasurementCanvas(QWidget):
         self.manual_gesture = "click"
         self.candidate_input_enabled = True
         self._pointer_gesture = None
+        self._layout_change_depth = 0
         # Hit testing an input press must use what Qt actually painted.
         self._painted_candidates = ()
         self._painted_candidate_batch = None
@@ -148,6 +149,33 @@ class LiveMeasurementCanvas(QWidget):
             if cancel_draft and gesture.get("started"):
                 self.gestureCancelled.emit()
         self._update_pointer_cursor()
+
+    @property
+    def layout_change_active(self):
+        return self._layout_change_depth > 0
+
+    def begin_layout_change(self):
+        """Keep the controller's image-space start, never a pressed mouse token."""
+        self._layout_change_depth += 1
+        if self._layout_change_depth == 1:
+            self.cancel_pointer_gesture(cancel_draft=False, reason="trial_layout_change")
+            self._last_candidate_click = None
+            self.cursor_point = None
+            self.update()
+
+    def end_layout_change(self):
+        if self.layout_change_active:
+            self._layout_change_depth -= 1
+
+    def _camera_view_changed(self):
+        # Slide input shares this widget, but its transform belongs to the
+        # slide viewport. A hidden camera scroll area must not invalidate it.
+        if self.frame is not None and self.frame.metadata.get("slide_id"):
+            return
+        self.display_revision += 1
+        if not self.layout_change_active:
+            self.cancel_pointer_gesture(cancel_draft=False, reason="camera_view_changed")
+            self.gestureCancelled.emit()
 
     def _candidates_changed(self, *_):
         self._candidate_state_changed()
@@ -307,10 +335,8 @@ class LiveMeasurementCanvas(QWidget):
 
     def display_position_changed(self):
         """Invalidate click tokens as well as the visible overlay on a pan."""
-        self.cancel_pointer_gesture()
-        self.gestureCancelled.emit()
+        self._camera_view_changed()
         self.cursor_point = None
-        self.display_revision += 1
         self._annotation_cache_key = None
         self.update()
 
@@ -693,6 +719,8 @@ class LiveMeasurementCanvas(QWidget):
         trace(name, **details)
 
     def _begin_pointer_gesture(self, event):
+        if self.layout_change_active:
+            return
         self.cancel_pointer_gesture()
         token = self.controller.presented
         if token is None or self.frame is None:
@@ -703,12 +731,15 @@ class LiveMeasurementCanvas(QWidget):
         # previous token. A newer preview in the same context must not swallow
         # either endpoint. Retain the painted frame and its coordinate map,
         # while rejecting a source or display change awaiting its first paint.
-        if ((token.frame.source_id, token.frame.generation, token.frame.size) !=
-                (self.frame.source_id, self.frame.generation, self.frame.size)
-                or token.display_revision != self.display_revision):
+        same_source = ((token.frame.source_id, token.frame.generation, token.frame.size) ==
+                       (self.frame.source_id, self.frame.generation, self.frame.size))
+        if not same_source or token.display_revision != self.display_revision:
             self._trace_pointer("press_blocked", event, reason="presentation_context_changed",
                                 presented_frame=token.frame.frame_id, preview_frame=self.frame.frame_id)
-            self._cancel_rejected_second_point(preserve_motion_wait=True)
+            # A resize can finish just before the next paint. Do not use the
+            # previous mapping or consume an explicitly preserved start.
+            if not same_source:
+                self._cancel_rejected_second_point(preserve_motion_wait=True)
             return
         position = QPointF(event.position())
         point = token.image_point(position.x(), position.y())
@@ -761,8 +792,9 @@ class LiveMeasurementCanvas(QWidget):
                                  "batch": self._candidate_batch_identity(), "pointer_id": uuid.uuid4().hex}
         self._trace_pointer("press", event, presented_frame=token.frame.frame_id,
                             preview_frame=self.frame.frame_id, manual_gesture=self.manual_gesture)
-        if ((self.manual_gesture == "click" and kind in {"manual", "finish"})
-                or (kind == "finish" and self.controller.motion_draft_is_current())):
+        # In drag mode an interrupted gesture can leave a start on a fresh press.
+        # Finish it deliberately, without changing the saved gesture mode.
+        if kind == "finish" or (self.manual_gesture == "click" and kind == "manual"):
             self._apply_manual_click(event)
 
     def _cancel_rejected_second_point(self, *, preserve_motion_wait=False):
@@ -945,17 +977,13 @@ class LiveMeasurementCanvas(QWidget):
             self.mousePressEvent(event)
 
     def resizeEvent(self, event):
-        self.cancel_pointer_gesture()
-        self.gestureCancelled.emit()
-        self.display_revision += 1
+        self._camera_view_changed()
         super().resizeEvent(event)
 
     def event(self, event):
         if event.type() == QEvent.Type.DevicePixelRatioChange:
-            self.cancel_pointer_gesture()
-            self.gestureCancelled.emit()
+            self._camera_view_changed()
             self._update_pixel_extent()
-            self.display_revision += 1
             self.update()
         elif event.type() in {QEvent.Type.Hide, QEvent.Type.WindowDeactivate, QEvent.Type.UngrabMouse}:
             self.cancel_pointer_gesture()

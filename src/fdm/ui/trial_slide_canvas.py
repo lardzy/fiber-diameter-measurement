@@ -138,6 +138,8 @@ class TrialSlideCanvas(DigitalSlideCanvas):
         self.update()
 
     def resizeEvent(self, event):
+        if self.input.layout_change_active:
+            self._pointer = None
         if self.display_mode == "fit":
             self._zoom_mode = CanvasZoomMode.NATIVE_FIELD_FIT
         else:
@@ -319,6 +321,9 @@ class TrialSlideCanvas(DigitalSlideCanvas):
         helper._painted_candidate_batch = helper._candidate_batch_identity()
 
     def mousePressEvent(self, event):
+        if self.input.layout_change_active:
+            event.accept()
+            return
         self.setFocus()
         if event.button() == Qt.MouseButton.MiddleButton:
             self._panning = True
@@ -358,11 +363,6 @@ class TrialSlideCanvas(DigitalSlideCanvas):
             self.owner.notice(str(exc))
             return
         self.input._begin_pointer_gesture(event)
-        # A focus change interrupts a held drag. Its preserved start can be
-        # finished with a deliberate click on the new, fully painted plane.
-        pending = self.input._pointer_gesture
-        if pending and pending["kind"] == "finish":
-            self.input._apply_manual_click(event)
         self.update()
 
     def mouseMoveEvent(self, event):
@@ -395,8 +395,7 @@ class TrialSlideCanvas(DigitalSlideCanvas):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
-            self.input.cancel_pointer_gesture()
-            self.controller.cancel_draft()
+            self.workspace._cancel_trial_gesture()
             self.update()
             event.accept()
             return

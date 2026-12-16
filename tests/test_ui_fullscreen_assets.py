@@ -47,6 +47,7 @@ class FullscreenUiAssetsTests(unittest.TestCase):
         text = dialog._content.toPlainText()  # noqa: SLF001
 
         self.assertIn("F11  进入或退出全屏测量", text)
+        self.assertIn("全屏试验", text)
         self.assertIn("Esc  优先取消当前绘制", text)
         self.assertIn("优先于退出全屏", text)
 

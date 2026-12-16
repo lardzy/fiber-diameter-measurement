@@ -460,6 +460,12 @@ class TrialAssistanceMixin:
         self._refresh_assistance_state()
 
     def _cancel_trial_gesture(self):
+        hub = getattr(self.host, "_acquisition_workbench", None)
+        if (hub is not None and hub.presentation.page is self and hub.presentation.fullscreen.is_active
+                and not self.controller.draft and self.canvas._pointer_gesture is None
+                and not self.controller.candidate_pending_count):
+            hub.fullscreen_action.trigger()
+            return
         self.canvas.cancel_pointer_gesture()
         self.controller.cancel_draft()
         self.controller.cancel_candidate_submissions()

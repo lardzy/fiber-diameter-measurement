@@ -99,6 +99,12 @@ class AcquisitionWorkbench(QWidget):
                 and not workspace._closed and self.host._acquisition_workspace_selected
                 and workspace.project_identity == id(self.host.project)))
         menu = self.trial_panel_menu = QMenu(self)
+        from fdm.ui.trial_presentation import TrialPresentation
+        self.presentation = TrialPresentation(self)
+        self.compact_action = self.presentation.compact_action
+        self.fullscreen_action = self.presentation.fullscreen_action
+        menu.addAction(self.compact_action)
+        menu.addSeparator()
         self.sidebar_action = menu.addAction("含量试验侧栏")
         self.sidebar_action.setCheckable(True)
         self.sidebar_action.triggered.connect(self._toggle_trial_panel)
@@ -111,6 +117,7 @@ class AcquisitionWorkbench(QWidget):
             menu.addAction(self.records_action)
         self.records_action.triggered.connect(self._toggle_records)
         self.records.visibilityChanged.connect(self.records_action.setChecked)
+        self.presentation.install_header()
         self._count_palette_page = None
         self.count_palette_menu = menu.addMenu("补计浮窗")
         self.count_palette_menu.setEnabled(False)
@@ -200,6 +207,8 @@ class AcquisitionWorkbench(QWidget):
         self._sync_panel_positions()
 
     def _reset_trial_layout(self):
+        if self.compact_action.isEnabled() and self.compact_action.isChecked():
+            self.compact_action.trigger()
         if self._count_palette_page is not None:
             self.trial_sidebar.reset_layout()
             self._count_palette_page.set_count_palette_enabled(False)
@@ -230,6 +239,7 @@ class AcquisitionWorkbench(QWidget):
         switch_menu = getattr(self.host, "_set_trial_panel_menu", None)
         if switch_menu:
             switch_menu(self.trial_panel_menu if page is not None else None)
+        self.presentation.bind(page)
         self._place_view_controls(page)
 
     def _place_view_controls(self, page):
@@ -247,16 +257,25 @@ class AcquisitionWorkbench(QWidget):
                         + 6 * self._navigation_row.spacing() + 16)
             # Use the same breakpoint on capture and trial pages, avoiding
             # an image jump when changing tabs on a compact screen.
-            if self.width() >= reserved + max(360, tools.minimumSizeHint().width()):
-                target = tools, image.parentWidget()
+            if self.presentation.compact or self.width() >= reserved + max(360, tools.minimumSizeHint().width()):
+                target = tools, image.parentWidget(), self._navigation_row
+            elif page is not None:
+                # On narrow displays the two docks can leave less width than
+                # the toolbar's minimum. Let its row span both docks so only
+                # the image viewport scrolls, never the whole window.
+                target = tools, image.parentWidget(), self.layout()
         if previous == target:
             return
         self._inline_tools = target
-        if previous is not None and all(isValid(widget) for widget in previous):
+        if (previous is not None and (target is None or previous[0] is not tools)
+                and all(isValid(widget) for widget in previous)):
             previous[1].layout().insertWidget(0, previous[0])
             previous[0].show()
         if target is not None:
-            self._navigation_row.insertWidget(1, tools, 1)
+            if target[2] is self._navigation_row:
+                self._navigation_row.insertWidget(2, tools, 1)
+            else:
+                self.layout().insertWidget(1, tools)
             tools.show()
         self.records.refit_bottom()
 
@@ -436,6 +455,8 @@ class AcquisitionWorkbench(QWidget):
 
     def _refresh_icons(self):
         color = self.palette().windowText().color().name()
+        if hasattr(self, "presentation"):
+            self.presentation.refresh_icon()
         for index, icon in enumerate(("acquisition", "content_trial", "diameter_trial")):
             self.navigation.setTabIcon(index, themed_icon(icon, color=color))
         self.device_button.setIcon(themed_icon("capture_device", color=color))
@@ -476,7 +497,7 @@ class AcquisitionWorkbench(QWidget):
         self.apply_sidebar_width()
 
     def _sidebar_moved(self, splitter):
-        if splitter.count() < 2:
+        if splitter.count() < 2 or splitter.property("trialCompact"):
             return
         self._sidebar_width = max(390, min(520, splitter.sizes()[1]))
         self.apply_sidebar_width()
@@ -491,6 +512,8 @@ class AcquisitionWorkbench(QWidget):
             if splitter.count() < 2:
                 continue
             live.append(ref)
+            if splitter.property("trialCompact"):
+                continue
             splitter.setSizes([max(320, splitter.width() - splitter.handleWidth() - self._sidebar_width),
                                self._sidebar_width])
         self._splitters = live
@@ -527,6 +550,16 @@ class AcquisitionWorkbench(QWidget):
         if binding is not None:
             binding.flush()
         self.host.stop_live_preview()
+
+    def keyPressEvent(self, event):
+        # The compact header and docked panels are siblings of the trial
+        # page, so its WidgetWithChildren shortcut cannot see their Escape.
+        if (event.key() == Qt.Key.Key_Escape and not event.modifiers()
+                and self.presentation.fullscreen.is_active and self._current_trial()):
+            self._current_trial()._cancel_trial_gesture()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def confirm_leave(self):
         trial = self._current_trial()

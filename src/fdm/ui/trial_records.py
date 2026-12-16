@@ -1122,6 +1122,15 @@ class RecordsPresentationController(QObject):
         if self._manual_height and not self.table.isHidden():
             self.refit_bottom()
             return
+        self.expand_bottom()
+
+    @property
+    def bottom_expanded(self):
+        return self.is_open and self.preferences["position"] == "bottom" and self._manual_height
+
+    def expand_bottom(self):
+        if not self.is_open or self.preferences["position"] != "bottom":
+            return
         self._manual_height = True
         self._fit_timer.stop()
         self._fit_bottom()
@@ -1166,17 +1175,23 @@ class RecordsPresentationController(QObject):
             self._programmatic = False
 
     def reset_layout(self):
-        visible = self.preferences["visible"]
-        self.preferences = self._defaults()
-        self.preferences["visible"] = visible
+        self.restore_layout({**self._defaults(), "visible": self.preferences["visible"]})
+        self._save_timer.start()
+
+    def restore_layout(self, preferences):
+        self._save_timer.stop()
+        self.preferences = preferences
         self._programmatic = True
         self.panel.restore_columns(self.preferences["columns"])
         self._programmatic = False
-        self._apply_position()
-        self._save_timer.start()
+        if self._active:
+            self._apply_position()
+            self.visibilityChanged.emit(self.is_open)
 
     def flush_preferences(self):
         self._save_timer.stop()
+        if self.host.property("trialFullscreen"):
+            return
         try:
             self.preferences_path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(self.preferences_path, json.dumps(self.preferences, ensure_ascii=False,

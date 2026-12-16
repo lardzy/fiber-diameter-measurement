@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtWidgets import QApplication, QBoxLayout, QDockWidget, QFrame, QScrollArea, QWidget
+from PySide6.QtWidgets import QApplication, QBoxLayout, QDockWidget, QFrame, QScrollArea, QStyle, QWidget
 from shiboken6 import isValid
 
 from fdm.atomic_io import atomic_write_text
@@ -248,6 +248,30 @@ class TrialSidebarPresentationController(QObject):
             rect.moveTop(max(available.top(), min(rect.top(), available.bottom() - rect.height() + 1)))
         return rect
 
+    def _side_width(self):
+        preferred = min(self.preferences["width"], max(280, self.host.width() // 2))
+        compact = getattr(self.workspace, "_compact_layout", None)
+        if compact is None or not compact.active:
+            return preferred
+        separator = self.host.style().pixelMetric(QStyle.PixelMetric.PM_DockWidgetSeparatorExtent)
+        margins = self.workspace.body_splitter.parentWidget().layout().contentsMargins()
+        available = self.host.width() - separator - margins.left() - margins.right()
+        return compact.limit_width(available, preferred)
+
+    def fit_side_width(self):
+        """Resize a visible side dock without reopening a user-closed panel."""
+        if not self.is_open or self.preferences["position"] not in ("left", "right"):
+            return
+        width = self._side_width()
+        if self._target_extent == width and self.dock.width() == width:
+            return
+        self._target_extent = width
+        self._programmatic = True
+        try:
+            self.host.resizeDocks([self.dock], [width], Qt.Orientation.Horizontal)
+        finally:
+            self._programmatic = False
+
     def _apply_position(self):
         position = self.preferences["position"]
         self._programmatic = True
@@ -267,7 +291,7 @@ class TrialSidebarPresentationController(QObject):
                 if position == "bottom":
                     dimension = min(self.preferences["bottom_height"], max(160, self.host.height() // 2))
                 else:
-                    dimension = min(self.preferences["width"], max(280, self.host.width() // 2))
+                    dimension = self._side_width()
                 self._target_extent = dimension
                 self.host.resizeDocks([self.dock], [dimension],
                     Qt.Orientation.Vertical if position == "bottom" else Qt.Orientation.Horizontal)
@@ -301,8 +325,15 @@ class TrialSidebarPresentationController(QObject):
             if self.dock.height() != self._target_extent or self.dock.height() >= self.preferences["bottom_height"]:
                 self.preferences["bottom_height"] = max(160, min(700, self.dock.height()))
         else:
-            if self.dock.width() != self._target_extent or self.dock.width() >= self.preferences["width"]:
-                self.preferences["width"] = max(280, min(1000, self.dock.width()))
+            # The requested width can be clamped twice, first to fit a frame
+            # and then by Qt to make room for the records dock.
+            width = self.dock.width()
+            if width != self._target_extent:
+                self._target_extent = width
+                records = getattr(self.workspace, "_records_presenter", lambda: None)()
+                constrained = (records and records.is_open and records.preferences["position"] == "left")
+                if not constrained or QApplication.mouseButtons() & Qt.MouseButton.LeftButton:
+                    self.preferences["width"] = max(280, min(1000, width))
         self._save_timer.start()
 
     def _fit_current(self):
@@ -323,13 +354,20 @@ class TrialSidebarPresentationController(QObject):
         return super().eventFilter(watched, event)
 
     def reset_layout(self):
-        self.preferences = self._defaults()
-        self._apply_position()
+        self.restore_layout(self._defaults())
         self._save_timer.start()
-        self.visibilityChanged.emit(self.is_open)
+
+    def restore_layout(self, preferences):
+        self._save_timer.stop()
+        self.preferences = preferences
+        if self._active:
+            self._apply_position()
+            self.visibilityChanged.emit(self.is_open)
 
     def flush_preferences(self):
         self._save_timer.stop()
+        if self.host.property("trialFullscreen"):
+            return
         try:
             self.preferences_path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(self.preferences_path, json.dumps(self.preferences, ensure_ascii=False,

@@ -394,6 +394,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         self._last_dirty_state = (session.revision, session.active_operator_id, session.active_direction)
         # Opening a workbench creates a usable draft, not project data.
         self._draft_revision = session.revision
+        self.trial_compact_enabled = False
+        self._compact_layout = None
         self._feedback = QStatusBar(self)
         self._feedback.setSizeGripEnabled(False)
         self._calibration_key = None
@@ -574,8 +576,10 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
                 tab = 0
             width = max(390, min(520, int(saved.get("sidebar_width", 432))))
             expanded = bool(saved.get("metadata_expanded", False))
+            self.trial_compact_enabled = saved.get("compact_layout") is True
         except (OSError, ValueError, TypeError, AttributeError):
             tab, width, expanded = 0, 432, False
+            self.trial_compact_enabled = False
         self.sample_details_toggle.setChecked(expanded)
         self.workflow_tabs.setCurrentIndex(tab)
         self.body_splitter.setSizes([max(320, self.width() - width), width])
@@ -584,6 +588,21 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         hub = getattr(self.host, "_acquisition_workbench", None)
         if self.embedded and hub is not None and self.session.workspace_options["mode"] != "content":
             hub.register_splitter(self.body_splitter)
+
+    def set_trial_compact_enabled(self, enabled):
+        """Only an explicit choice changes the per-trial layout preference."""
+        if self.trial_compact_enabled != bool(enabled):
+            self.trial_compact_enabled = bool(enabled)
+            self._persist_view_preferences()
+
+    def apply_trial_compact_layout(self, active):
+        """Fullscreen temporarily borrows the compact presentation."""
+        if self._compact_layout is None:
+            if not active:
+                return
+            from fdm.ui.trial_compact import TrialCompactLayout
+            self._compact_layout = TrialCompactLayout(self)
+        self._compact_layout.apply(bool(active))
 
     def _persist_view_preferences(self):
         import json
@@ -596,13 +615,18 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
                     preferences = {}
             except (OSError, ValueError, TypeError):
                 preferences = {}
+            # Timers queued before fullscreen may still fire in compact mode.
+            # Only persist the normal sidebar dimensions and disclosure state.
+            compact = self._compact_layout if self.body_splitter.property("trialCompact") else None
             preferences[self.session.workspace_options["mode"]] = {
                 "tab": self.workflow_tabs.currentIndex(),
-                "metadata_expanded": self.sample_details_toggle.isChecked(),
+                "metadata_expanded": compact.expanded if compact else self.sample_details_toggle.isChecked(),
+                "compact_layout": self.trial_compact_enabled,
             }
             if (not self.embedded or self.session.workspace_options["mode"] != "content"
                     or not hasattr(getattr(self.host, "_acquisition_workbench", None), "trial_sidebar")):
-                preferences[self.session.workspace_options["mode"]]["sidebar_width"] = max(390, min(520, self.trial_sidebar.width()))
+                width = compact.width if compact else self.trial_sidebar.width()
+                preferences[self.session.workspace_options["mode"]]["sidebar_width"] = max(390, min(520, width))
             # Keep legacy shared preferences until (and harmlessly after) the
             # migrated application settings are saved; layout-only navigation
             # must not delete the sole persistent copy during first upgrade.
@@ -1004,6 +1028,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         mode = self.slides.canvas.display_mode if self.slides and self.slides.canvas else preferences.mode
         self.display_choice.setCurrentIndex(self.display_choice.findData(mode))
         self.alignment_button.set_alignment(preferences.alignment)
+        if self._compact_layout:
+            self._compact_layout.queue_fit()
 
     def _select_display_alignment(self, alignment):
         try:

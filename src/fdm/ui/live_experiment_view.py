@@ -293,8 +293,8 @@ def build_trial_view(v):
     v.image_scroll.setFrameShape(QFrame.Shape.NoFrame)
     v.image_scroll.setWidgetResizable(True)
     v.image_scroll.setWidget(v.canvas)
-    v.image_scroll.horizontalScrollBar().valueChanged.connect(v.controller.cancel_draft)
-    v.image_scroll.verticalScrollBar().valueChanged.connect(v.controller.cancel_draft)
+    # AcquisitionDisplayBinding sends user pans to display_position_changed().
+    # Listening here too would cancel drafts during deferred center restoration.
     image_layout.addWidget(v.image_scroll, 1)
     v.body_splitter.addWidget(image_panel)
 
@@ -451,7 +451,8 @@ def build_trial_view(v):
     v.measure_mode.setMinimumWidth(110)
     v.measure_mode.setMaximumWidth(140)
     tools.addWidget(v.measure_mode)
-    button("新视场", v.controller.new_field, tools, "next_field")
+    v.new_field_button = button("新视场", v.controller.new_field, tools, "next_field")
+    v.new_field_button.setToolTip("新视场")
     v.trial_tools_button = QToolButton(operations)
     v.trial_tools_button.setIcon(themed_icon("settings"))
     v.trial_tools_button.setAccessibleName("试验工具与设置")
@@ -577,6 +578,12 @@ def build_trial_view(v):
     controls.addWidget(v.pending_panel)
     v.range_rules_button = button("本次越限规则…", v._show_range_rules, controls)
     v.range_rules_button.setVisible(v.session.workspace_options["mode"] == "content")
+    v.compact_weights_action = trial_tools.addAction("显示经纬重量")
+    v.compact_weights_action.setCheckable(True)
+    v.compact_weights_action.toggled.connect(v.weights_button.setVisible)
+    v.compact_weights_action.setVisible(False)
+    v.compact_rules_action = trial_tools.addAction("本次越限规则…", v.range_rules_button.click)
+    v.compact_rules_action.setVisible(False)
     v.candidate_feedback = QLabel(operations)
     v.candidate_feedback.setWordWrap(True)
     v.candidate_feedback.hide()
