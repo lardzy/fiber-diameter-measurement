@@ -370,7 +370,12 @@ from fdm.ui.dataset_export_dialog import (
     DatasetDocumentOption,
     DatasetExportDialog,
 )
-from fdm.ui.measurement_calibration import CalibrationManagerDialog, MeasurementCalibrationBar, calibration_scale_text
+from fdm.ui.measurement_calibration import (
+    CalibrationManagerDialog,
+    DetectedScaleBarDialog,
+    MeasurementCalibrationBar,
+    calibration_scale_text,
+)
 from fdm.ui.dialogs import (
     AreaAutoRecognitionDialog,
     CalibrationInputDialog,
@@ -2092,6 +2097,9 @@ class MainWindow(QMainWindow):
         self._preview_analysis_widget: QWidget | None = None
         self._path_controls_widget: QWidget | None = None
         self._area_operation_button: QToolButton | None = None
+        self._centerline_trace_button: QToolButton | None = None
+        self._centerline_extend_button: QToolButton | None = None
+        self._centerline_trace_active: bool = False
         self._path_complete_button: QToolButton | None = None
         self._path_cancel_button: QToolButton | None = None
         self._focus_stack_button: QToolButton | None = None
@@ -2677,6 +2685,10 @@ class MainWindow(QMainWindow):
         self.device_channels_action.triggered.connect(self._open_same_source_channels)
         self.device_calibration_action = QAction("从设备文件读取标尺…", self)
         self.device_calibration_action.triggered.connect(self._read_device_calibration)
+        self.auto_detect_scale_bar_action = QAction("自动识别图内比例尺…", self)
+        self.auto_detect_scale_bar_action.setIcon(themed_icon("scale_bar_auto"))
+        self.auto_detect_scale_bar_action.setToolTip("自动检测图像边缘内嵌的比例尺线段与文字（支持像素级起止点核对与微调）")
+        self.auto_detect_scale_bar_action.triggered.connect(self.auto_detect_image_scale_bar)
 
         self.image_information_action = QAction("图像信息与属性…", self)
         self.image_information_action.triggered.connect(
@@ -3351,6 +3363,7 @@ class MainWindow(QMainWindow):
         image_menu.addAction(self.image_information_action)
         image_menu.addAction(self.device_channels_action)
         image_menu.addAction(self.device_calibration_action)
+        image_menu.addAction(self.auto_detect_scale_bar_action)
         image_menu.addAction(self.duplicate_raster_action)
         image_menu.addSeparator()
         image_menu.addAction(self.image_processing_workbench_action)
@@ -4074,6 +4087,24 @@ class MainWindow(QMainWindow):
         self._area_operation_button.setToolTip("切换当前面积工具的添加/剔除状态（T）")
         self._area_operation_button.clicked.connect(self._cycle_area_edit_operation_mode)
         # Installed beside the direct area tools in the measurement context bar.
+
+        self._centerline_trace_button = QToolButton(container)
+        self._centerline_trace_button.setProperty("contextTool", True)
+        self._centerline_trace_button.setCheckable(True)
+        self._centerline_trace_button.setChecked(False)
+        self._centerline_trace_button.setText("智能追踪")
+        self._centerline_trace_button.setToolTip("默认关闭。开启后，移动鼠标可实时预览弯曲纤维中心线并自动跨越交叉口（Backspace 可撤销上一段，按住 Alt 点击可单点追踪全长）")
+        self._centerline_trace_button.toggled.connect(self._set_centerline_trace_enabled)
+        self._centerline_trace_button.setVisible(False)
+        layout.addWidget(self._centerline_trace_button)
+
+        self._centerline_extend_button = QToolButton(container)
+        self._centerline_extend_button.setProperty("contextTool", True)
+        self._centerline_extend_button.setText("单点延伸")
+        self._centerline_extend_button.setToolTip("从当前已点选的纤维种子点向两端自动延伸追踪整根弯曲纤维")
+        self._centerline_extend_button.clicked.connect(self._extend_active_centerline_seed)
+        self._centerline_extend_button.setVisible(False)
+        layout.addWidget(self._centerline_extend_button)
 
         self._path_complete_button = QToolButton(container)
         self._path_complete_button.setProperty("contextTool", True)
@@ -5311,6 +5342,7 @@ class MainWindow(QMainWindow):
         bar = MeasurementCalibrationBar(parent)
         self._calibration_bar = bar
         bar.draw.clicked.connect(self._mode_actions["calibration"].trigger)
+        bar.auto_detect.clicked.connect(self.auto_detect_image_scale_bar)
         bar.choose.menu().aboutToShow.connect(
             lambda: self._populate_calibration_menu(bar.choose.menu(), choose_preset=True)
         )
@@ -6139,6 +6171,7 @@ class MainWindow(QMainWindow):
             import_action = menu.addAction("导入 CU 标尺…", self.import_cu_calibration_presets)
             import_action.setEnabled(_CU_SCALE_IMPORT_ERROR is None)
         if not choose_preset:
+            menu.addAction(self.auto_detect_scale_bar_action)
             menu.addAction(self._mode_actions["calibration"])
             menu.addAction(self.device_calibration_action)
         menu.addAction("标定详情与标尺管理…", self._show_calibration_controls)
@@ -25463,8 +25496,9 @@ class MainWindow(QMainWindow):
                 mode="continuous_manual",
                 measurement_kind="polyline",
                 polyline_px=list(payload.get("polyline_px", [])),
-                confidence=1.0,
-                status="continuous_manual",
+                confidence=float(payload.get("confidence", 1.0)),
+                status=str(payload.get("status", "continuous_manual") or "continuous_manual"),
+                debug_payload=dict(payload.get("debug_payload", {})),
             )
         elif mode == "count" and isinstance(payload, dict):
             measurement = Measurement(
@@ -26374,6 +26408,95 @@ class MainWindow(QMainWindow):
             impact=DocumentChangeImpact.CALIBRATION,
         )
         self.statusBar().showMessage("图内标尺标定已更新", 4000)
+
+    def auto_detect_image_scale_bar(self) -> bool:
+        document = self.current_document()
+        if document is None or not self._calibration_target_available(document):
+            return False
+        image = self._images.get(document.id)
+        if image is None or image.isNull():
+            canvas = self.current_canvas()
+            grabbed = getattr(canvas, "_image", None) if canvas is not None else None
+            if isinstance(grabbed, QImage) and not grabbed.isNull():
+                image = grabbed
+        if image is None or image.isNull():
+            self.statusBar().showMessage("当前图像尚无可用于自动识别比例尺的原始像素视口。", 4500)
+            return False
+
+        from fdm.services.scale_bar_detection import detect_scale_bar
+
+        detection = detect_scale_bar(image)
+        if detection is None:
+            self.statusBar().showMessage("未检测到清晰的图内比例尺，请使用“手动标定”画线标定。", 5000)
+            return False
+
+        open_ids = {item.id for item in self.project.documents}
+        dialog = DetectedScaleBarDialog(
+            self,
+            image=image,
+            detection=detection,
+            document_count=len(open_ids),
+        )
+        if dialog.exec() != dialog.DialogCode.Accepted:
+            if dialog.fine_tune_requested:
+                self._mode_actions["calibration"].trigger()
+                self.statusBar().showMessage("已切换至手动标定，请在比例尺两端画线确认。", 4500)
+            return False
+
+        actual_length, unit, apply_to_project = dialog.values()
+        if not self._calibration_target_available(document, open_ids if apply_to_project else None):
+            return False
+        line = dialog.line_px()
+        if line_length(line) < 1.0:
+            self.statusBar().showMessage("比例尺起止点间距过短，请调整端点后再标定。", 4500)
+            return False
+        pixels_per_unit = line_length(line) / actual_length
+        calibration = Calibration(
+            mode="image_scale",
+            pixels_per_unit=pixels_per_unit,
+            unit=unit,
+            source_label=f"自动识别标尺 {actual_length:g}{unit}",
+        )
+        if apply_to_project:
+            self._apply_project_default_calibration(calibration, label="自动识别并设置项目统一标尺")
+            self.statusBar().showMessage(f"已应用自动识别项目统一比例尺：{actual_length:g} {unit}", 4500)
+            return True
+
+        def mutate() -> None:
+            document.calibration = calibration
+            document.metadata["calibration_line"] = line.to_dict()
+            document.recalculate_measurements()
+
+        self._apply_document_change(
+            document,
+            "自动识别图内标定",
+            mutate,
+            sync_sidecar=True,
+            impact=DocumentChangeImpact.CALIBRATION,
+        )
+        self.statusBar().showMessage(f"已应用自动识别比例尺：{actual_length:g} {unit}", 4500)
+        return True
+
+    def _set_centerline_trace_enabled(self, enabled: bool) -> None:
+        self._centerline_trace_active = bool(enabled)
+        for canvas in self._canvases.values():
+            if hasattr(canvas, "set_centerline_trace_enabled"):
+                canvas.set_centerline_trace_enabled(self._centerline_trace_active)
+        if self._centerline_trace_button is not None:
+            self._centerline_trace_button.blockSignals(True)
+            self._centerline_trace_button.setChecked(self._centerline_trace_active)
+            self._centerline_trace_button.blockSignals(False)
+        self._update_path_drawing_controls()
+
+    def _extend_active_centerline_seed(self) -> None:
+        canvas = self.current_canvas()
+        if canvas is None or not hasattr(canvas, "extend_centerline_from_current_seed"):
+            return
+        if canvas.extend_centerline_from_current_seed():
+            self.statusBar().showMessage("已沿纤维中心线向两端自动延伸，按 Enter 或点击“完成”保存测量。", 4500)
+        else:
+            self.statusBar().showMessage("未能从当前位置识别可延伸的清晰纤维边界，请点在纤维主体上重试。", 4500)
+        self._update_path_drawing_controls()
 
     def _refresh_preset_combo(self, *, selected_name: str | None = None) -> None:
         current_name = selected_name
@@ -27795,7 +27918,9 @@ class MainWindow(QMainWindow):
             self._apply_preset_button.setEnabled(can_apply_scale and has_preset)
         if self._calibration_bar is not None:
             self._calibration_bar.choose.setEnabled(can_apply_scale)
+            self._calibration_bar.auto_detect.setEnabled(can_apply_scale)
             self._calibration_bar.draw.setEnabled(can_apply_scale)
+        self.auto_detect_scale_bar_action.setEnabled(can_apply_scale)
         area_inference_available = "area-inference" in self._runtime_features
         self._area_auto_action.setVisible(area_inference_available and measurement_active)
         self._area_auto_action.setEnabled(
@@ -28379,8 +28504,30 @@ class MainWindow(QMainWindow):
         if not is_visible:
             if self._area_operation_button is not None:
                 self._area_operation_button.setVisible(False)
+            if self._centerline_trace_button is not None:
+                self._centerline_trace_button.setVisible(False)
+            if self._centerline_extend_button is not None:
+                self._centerline_extend_button.setVisible(False)
             return
         canvas = self.current_canvas()
+        supports_centerline_trace = bool(
+            self._tool_mode == "continuous_manual"
+            and canvas is not None
+            and hasattr(canvas, "set_centerline_trace_enabled")
+        )
+        if self._centerline_trace_button is not None:
+            trace_on = bool(getattr(self, "_centerline_trace_active", False))
+            if supports_centerline_trace:
+                canvas.set_centerline_trace_enabled(trace_on)
+            self._centerline_trace_button.setVisible(supports_centerline_trace)
+            self._centerline_trace_button.blockSignals(True)
+            self._centerline_trace_button.setChecked(trace_on)
+            self._centerline_trace_button.blockSignals(False)
+        if self._centerline_extend_button is not None:
+            self._centerline_extend_button.setVisible(supports_centerline_trace)
+            self._centerline_extend_button.setEnabled(
+                bool(supports_centerline_trace and canvas.has_centerline_seed_point())
+            )
         show_area_operation = bool(
             canvas
             and self._tool_mode in {"polygon_area", "freehand_area"}

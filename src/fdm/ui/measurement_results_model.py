@@ -84,6 +84,7 @@ def format_measurement_status(status: str) -> str:
     return {
         "manual": "手动测量",
         "continuous_manual": "连续测量",
+        "centerline_trace": "智能中心线追踪",
         "ready": "已完成",
         "manual_review": "需人工复核",
         "snapped": "吸附成功",

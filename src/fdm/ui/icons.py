@@ -179,9 +179,25 @@ class _VectorIconEngine(QIconEngine):
         return pixmap
 
 
+_SCALE_BAR_AUTO_SVG = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">'
+    b'<path fill="#212121" d="M2.2 6.4V3.4C2.2 2.75 2.75 2.2 3.4 2.2H6.4V3.7H3.7V6.4H2.2Z"/>'
+    b'<path fill="#212121" d="M2.2 13.6V16.6C2.2 17.25 2.75 17.8 3.4 17.8H6.4V16.3H3.7V13.6H2.2Z"/>'
+    b'<path fill="#212121" d="M17.8 13.6V16.6C17.8 17.25 17.25 17.8 16.6 17.8H13.6V16.3H16.3V13.6H17.8Z"/>'
+    b'<path fill="#212121" d="M15.4 1.8L16.15 3.85L18.2 4.6L16.15 5.35L15.4 7.4L14.65 5.35L12.6 4.6L14.65 3.85Z"/>'
+    b'<path fill="#212121" d="M4.6 7.3H6.1V12.7H4.6Z"/>'
+    b'<path fill="#212121" d="M13.9 7.3H15.4V12.7H13.9Z"/>'
+    b'<path fill="#212121" d="M5.6 9.25H14.4V10.75H5.6Z"/>'
+    b'<path fill="#212121" d="M9.35 8.1H10.65V9.5H9.35Z"/>'
+    b'</svg>'
+)
+
+
 def themed_icon(name: str, *, color: str | None = None, size: int = 18) -> QIcon:
     if color is None:
         color = QApplication.palette().color(QPalette.ColorRole.WindowText).name() if QApplication.instance() else "#1F2933"
+    if name == "scale_bar_auto":
+        return QIcon(_VectorIconEngine(color, svg=_SCALE_BAR_AUTO_SVG))
     if name == "actual_size":
         # The 1:1 pixel tool must remain distinguishable from fullscreen.
         return _paint_icon(_draw_actual_size, color=color, size=size)

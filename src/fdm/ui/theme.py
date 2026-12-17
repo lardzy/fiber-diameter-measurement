@@ -341,6 +341,43 @@ def build_application_stylesheet() -> str:
             border: 1px solid transparent;
             border-radius: 6px;
         }
+        QToolButton#calibrationAutoDetectButton {
+            min-height: 30px;
+            max-height: 30px;
+            min-width: 34px;
+            max-width: 34px;
+            padding: 2px 0px;
+            border: 1px solid palette(mid);
+            border-radius: 6px;
+            background: palette(button);
+        }
+        QToolButton#calibrationAutoDetectButton:hover {
+            border-color: palette(highlight);
+            background: palette(midlight);
+        }
+        QToolButton#calibrationAutoDetectButton:pressed {
+            background: palette(mid);
+        }
+        QToolButton[scaleNudge="true"] {
+            min-height: 22px;
+            padding: 1px 6px;
+            border: 1px solid palette(mid);
+            border-radius: 5px;
+            background: palette(button);
+        }
+        QToolButton[scaleNudge="true"]:hover {
+            border-color: palette(highlight);
+            background: palette(midlight);
+        }
+        QToolButton[scaleNudge="true"]:pressed {
+            background: palette(mid);
+        }
+        QToolButton[scaleNudge="true"]:checked {
+            border-color: palette(highlight);
+            background: palette(highlight);
+            color: palette(highlighted-text);
+            font-weight: 600;
+        }
         QToolButton:hover { background: palette(midlight); }
         QToolButton:pressed { background: palette(mid); }
         QToolButton:checked {
