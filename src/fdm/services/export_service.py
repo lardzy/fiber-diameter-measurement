@@ -1363,6 +1363,8 @@ class ExportService:
             "magic_segment": "魔棒分割",
             "auto_instance": "实例分割",
             "reference_instance": "同类扩选",
+            "universal_cross_section": "通用智能截面",
+            "offline_engine_segment": "离线引擎分割",
         }.get(mode, mode)
 
     def _format_measurement_kind(self, kind: str) -> str:
@@ -1378,7 +1380,8 @@ class ExportService:
             "manual": "手动测量",
             "continuous_manual": "连续测量",
             "centerline_trace": "智能中心线追踪",
-    "universal_cross_section": "通用智能截面",
+            "universal_cross_section": "通用智能截面",
+            "offline_engine_segment": "离线引擎分割",
             "manual_review": "需人工复核",
             "snapped": "吸附成功",
             "edited": "已编辑",

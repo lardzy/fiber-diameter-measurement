@@ -2632,6 +2632,18 @@ class MainWindow(QMainWindow):
             "突破固定 YOLACT 类别限制：通用粘连截面分割 + DINOv2/几何少样本材质原型分类（无需重训）"
         )
         self._universal_cross_section_action.triggered.connect(self.run_universal_cross_section_segmentation)
+        self._offline_engine_segment_action = QAction("离线引擎增强分割（μSAM / SAM3）…", self)
+        self._offline_engine_segment_action.setIcon(themed_icon("magic_segment"))
+        self._offline_engine_segment_action.setToolTip(
+            "使用已导入的 μSAM / SAM3 离线引擎包，在独立 CPU 进程中执行高精度点提示、自动实例或概念分割"
+        )
+        self._offline_engine_segment_action.triggered.connect(self.run_offline_engine_segmentation)
+        self.local_vlm_copilot_action = QAction("本地多模态智能副驾驶…", self)
+        self.local_vlm_copilot_action.setIcon(themed_icon("scale_bar_auto"))
+        self.local_vlm_copilot_action.setToolTip(
+            "连接本机 2B–4B 轻量多模态模型（或断网离线引擎）：自然语言配方编排、电镜底栏与比例尺解析、测量异常联合复核"
+        )
+        self.local_vlm_copilot_action.triggered.connect(self.open_local_vlm_copilot)
         self.watermark_action = QAction("水印…", self)
         self.watermark_action.setToolTip("为普通图片设置文字或 Logo 水印")
         self.watermark_action.triggered.connect(self.edit_watermark)
@@ -3543,6 +3555,9 @@ class MainWindow(QMainWindow):
             self.digital_slide_clear_render_cache_action
         )
         tool_menu.addSeparator()
+        tool_menu.addAction(self._offline_engine_segment_action)
+        tool_menu.addAction(self.local_vlm_copilot_action)
+        tool_menu.addSeparator()
         tool_menu.addAction(self.settings_action)
 
         experiment_menu = self.menuBar().addMenu("试验")
@@ -4429,6 +4444,7 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction(self._area_auto_action)
         menu.addAction(self._universal_cross_section_action)
+        menu.addAction(self._offline_engine_segment_action)
         button.setMenu(menu)
         self._area_tool_menu = menu
         self._sync_area_tool_button()
@@ -23609,6 +23625,196 @@ class MainWindow(QMainWindow):
 
         self._apply_document_change(document, f"写入通用智能截面分割（{len(selected)} 根）", mutate)
         self.statusBar().showMessage(f"已写入 {len(selected)} 根通用智能分割截面。", 5000)
+
+    def run_offline_engine_segmentation(self) -> None:
+        if not self._measurement_workspace_active() or self._preview_active or self.project.is_read_only_compatible:
+            return
+        document = self.current_document()
+        if document is None:
+            QMessageBox.information(self, "离线引擎增强分割", "请先打开图片。")
+            return
+        if not self._supports_area_inference(document):
+            QMessageBox.information(self, "离线引擎增强分割", "当前仅支持普通二维显微图像（暂不支持数字切片或高度图）。")
+            return
+        image = self._images.get(document.id)
+        if image is None or image.isNull():
+            QMessageBox.warning(self, "离线引擎增强分割", "当前图像尚未加载完成。")
+            return
+        from fdm.services.segmentation_engines import OfflineSegmentationEngineService
+        from fdm.ui.offline_engine_segment_dialog import OfflineEngineSegmentDialog
+
+        service = OfflineSegmentationEngineService(settings_directory() / "segmentation-engines")
+        dialog = OfflineEngineSegmentDialog(
+            self,
+            image=image,
+            image_path=document.path if document.path else None,
+            records=self._app_settings.offline_segmentation_engine_packs,
+            service=service,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        instances = dialog.instances()
+        if not instances:
+            return
+
+        def mutate() -> None:
+            for inst in instances:
+                label = str(inst.label or UNCATEGORIZED_LABEL).strip() or UNCATEGORIZED_LABEL
+                group = document.ensure_group_for_label(
+                    label,
+                    color=self._area_inference_group_color_for_label(label),
+                )
+                poly = [Point(float(x), float(y)) for x, y in inst.polygon_px]
+                if len(poly) < 3:
+                    continue
+                measurement = Measurement(
+                    id=new_id("meas"),
+                    image_id=document.id,
+                    fiber_group_id=group.id,
+                    mode="offline_engine_segment",
+                    measurement_kind="area",
+                    polygon_px=poly,
+                    area_rings_px=[list(poly)],
+                    exact_area_px=float(inst.area_px),
+                    confidence=1.0,  # Redline #2: preserve geometric confidence semantics
+                    status="offline_engine_segment",
+                    debug_payload={
+                        "ai_suggestion": {
+                            "source": inst.source,
+                            "score": round(float(inst.score), 4),
+                            "label": label,
+                        }
+                    },
+                )
+                document.add_measurement(measurement)
+            document.select_measurement(None)
+
+        self._apply_document_change(document, f"写入离线引擎分割（{len(instances)} 个）", mutate)
+        self.statusBar().showMessage(f"已写入 {len(instances)} 个离线引擎分割轮廓。", 5000)
+
+    def open_local_vlm_copilot(self) -> None:
+        document = self.current_document()
+        if document is None:
+            QMessageBox.information(self, "本地多模态智能副驾驶", "请先打开图片。")
+            return
+        image = self._images.get(document.id)
+        if image is None or image.isNull():
+            canvas = self.current_canvas()
+            grabbed = getattr(canvas, "_image", None) if canvas is not None else None
+            if isinstance(grabbed, QImage) and not grabbed.isNull():
+                image = grabbed
+        if image is None or image.isNull():
+            QMessageBox.warning(self, "本地多模态智能副驾驶", "当前图像尚未加载完成。")
+            return
+
+        from fdm.services.local_vlm_copilot import LocalVlmConfig, MicroscopyMetadataResult
+        from fdm.ui.local_vlm_copilot_dialog import LocalVlmCopilotDialog
+
+        # Build optional crop & Phase 2A physics evidence from selected measurement if any
+        anomaly_crop: QImage | None = None
+        anomaly_triage: dict[str, object] = {}
+        selected = document.selected_measurement() if hasattr(document, "selected_measurement") else None
+        if selected is not None:
+            payload = getattr(selected, "debug_payload", None)
+            if isinstance(payload, dict) and isinstance(payload.get("ai_triage"), dict):
+                anomaly_triage = dict(payload["ai_triage"])
+            pts: list[Point] = []
+            if selected.line_px is not None:
+                pts.extend([selected.line_px.start, selected.line_px.end])
+            if selected.polygon_px:
+                pts.extend(selected.polygon_px)
+            if pts:
+                xs = [p.x for p in pts]
+                ys = [p.y for p in pts]
+                pad = max(48, int(max(max(xs) - min(xs), max(ys) - min(ys)) * 1.4))
+                x0 = max(0, int(min(xs)) - pad)
+                y0 = max(0, int(min(ys)) - pad)
+                x1 = min(image.width(), int(max(xs)) + pad)
+                y1 = min(image.height(), int(max(ys)) + pad)
+                if x1 - x0 >= 32 and y1 - y0 >= 32:
+                    anomaly_crop = image.copy(x0, y0, x1 - x0, y1 - y0)
+
+        vlm_cfg = LocalVlmConfig(
+            enabled=self._app_settings.local_vlm_enabled,
+            base_url=self._app_settings.local_vlm_base_url,
+            model_name=self._app_settings.local_vlm_model_name,
+            timeout_seconds=self._app_settings.local_vlm_timeout_seconds,
+        )
+        dialog = LocalVlmCopilotDialog(
+            self,
+            image=image,
+            config=vlm_cfg,
+            anomaly_crop=anomaly_crop,
+            anomaly_triage_info=anomaly_triage,
+        )
+
+        def _on_save_preset(preset_name: str, recipe: ImageProcessingRecipe) -> None:
+            try:
+                self._image_recipe_preset_store.upsert(preset_name, recipe)
+                self.statusBar().showMessage(f"已保存副驾驶推荐配方预设：{preset_name}", 5000)
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.warning(self, "保存配方预设", str(exc))
+
+        def _on_open_workbench(recipe: ImageProcessingRecipe) -> None:
+            dialog.accept()
+            self._open_image_processing_workbench(repeat_recipe=recipe)
+
+        def _on_apply_calibration(meta: MicroscopyMetadataResult) -> None:
+            if not self._calibration_target_available(document):
+                return
+            if not (meta.scale_value and meta.scale_unit and meta.scale_length_px and meta.scale_length_px >= 2.0):
+                return
+            ppu = float(meta.scale_length_px) / float(meta.scale_value)
+            cal = Calibration(
+                mode="image_scale",
+                pixels_per_unit=ppu,
+                unit=str(meta.scale_unit),
+                source_label=f"副驾驶解析标尺 {meta.scale_value:g}{meta.scale_unit}",
+            )
+
+            def mutate() -> None:
+                document.calibration = cal
+                if meta.scale_line_px is not None:
+                    x1, y1, x2, y2 = meta.scale_line_px
+                    document.metadata["calibration_line"] = LineSegment(
+                        Point(x1, y1), Point(x2, y2)
+                    ).to_dict()
+                document.metadata["microscopy_metadata"] = {
+                    "instrument_mode": meta.instrument_mode,
+                    "accelerating_voltage_kv": meta.accelerating_voltage_kv,
+                    "working_distance_mm": meta.working_distance_mm,
+                    "magnification": meta.magnification,
+                    "raw_footer_text": meta.raw_footer_text,
+                    "source": meta.source,
+                }
+                document.recalculate_measurements()
+
+            self._apply_document_change(
+                document,
+                "副驾驶解析比例尺标定",
+                mutate,
+                sync_sidecar=True,
+                impact=DocumentChangeImpact.CALIBRATION,
+            )
+            self.statusBar().showMessage(
+                f"已应用副驾驶解析标尺：{meta.scale_value:g} {meta.scale_unit}（{ppu:.2f} px/{meta.scale_unit}）",
+                5000,
+            )
+
+        dialog.saveRecipePresetRequested.connect(_on_save_preset)
+        dialog.openRecipeInWorkbenchRequested.connect(_on_open_workbench)
+        dialog.applyCalibrationRequested.connect(_on_apply_calibration)
+        dialog.exec()
+
+        updated_cfg = dialog.current_config()
+        self._app_settings.local_vlm_enabled = updated_cfg.enabled
+        self._app_settings.local_vlm_base_url = updated_cfg.base_url
+        self._app_settings.local_vlm_model_name = updated_cfg.model_name
+        self._app_settings.local_vlm_timeout_seconds = updated_cfg.timeout_seconds
+        try:
+            AppSettingsIO.save(self._app_settings)
+        except OSError:
+            pass
 
     def _segmentation_source_for_request(
         self,

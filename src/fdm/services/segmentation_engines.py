@@ -16,7 +16,9 @@ from fdm.settings import OfflineSegmentationEnginePack
 
 ENGINE_MANIFEST_KIND = "fdm.offline_segmentation_engine"
 ENGINE_MANIFEST_VERSION = 1
+SUPPORTED_MANIFEST_VERSIONS = {1, 2}
 SUPPORTED_ENGINE_IDS = {"sam3", "micro_sam"}
+SUPPORTED_CAPABILITIES = {"point", "box", "auto_instances", "text_concept"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +29,12 @@ class EnginePackInspection:
     diagnostic_arguments: tuple[str, ...]
     resource_count: int
     total_resource_bytes: int
+    inference_arguments: tuple[str, ...] = ()
+    capabilities: tuple[str, ...] = ()
+
+    @property
+    def supports_inference(self) -> bool:
+        return bool(self.inference_arguments)
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +44,25 @@ class EngineDiagnosticResult:
     details: dict[str, object]
     stdout: str = ""
     stderr: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class EngineSegmentedInstance:
+    polygon_px: tuple[tuple[float, float], ...]
+    area_px: float
+    score: float = 1.0
+    label: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class EngineInferenceResult:
+    ok: bool
+    engine_id: str
+    command: str
+    instances: tuple[EngineSegmentedInstance, ...]
+    elapsed_ms: float = 0.0
+    message: str = ""
+    metadata: dict[str, object] | None = None
 
 
 def _sha256_file(path: Path) -> str:
@@ -87,7 +114,7 @@ class OfflineSegmentationEngineService:
             raise ValueError("离线引擎 manifest 必须是 JSON 对象。")
         if payload.get("kind") != ENGINE_MANIFEST_KIND:
             raise ValueError(f"离线引擎 kind 必须为 {ENGINE_MANIFEST_KIND}。")
-        if int(payload.get("schema_version", 0) or 0) != ENGINE_MANIFEST_VERSION:
+        if int(payload.get("schema_version", 0) or 0) not in SUPPORTED_MANIFEST_VERSIONS:
             raise ValueError("离线引擎 manifest 版本不受支持。")
         engine_id = str(payload.get("engine_id", "")).strip().lower()
         if engine_id not in SUPPORTED_ENGINE_IDS:
@@ -123,6 +150,20 @@ class OfflineSegmentationEngineService:
         diagnostic = payload.get("diagnostic", [])
         if not isinstance(diagnostic, list) or not all(isinstance(item, str) for item in diagnostic):
             raise ValueError("diagnostic 必须是字符串参数数组。")
+        inference = payload.get("inference", [])
+        if not isinstance(inference, list) or not all(isinstance(item, str) for item in inference):
+            raise ValueError("inference 必须是字符串参数数组。")
+        for token in inference:
+            if token.startswith("@"):
+                _contained_path(root, token[1:])
+        raw_caps = payload.get("capabilities", [])
+        if not isinstance(raw_caps, list) or not all(isinstance(item, str) for item in raw_caps):
+            raise ValueError("capabilities 必须是字符串数组。")
+        capabilities = tuple(
+            cap.strip().lower()
+            for cap in raw_caps
+            if cap.strip().lower() in SUPPORTED_CAPABILITIES
+        )
         manifest_digest = _sha256_file(manifest_path)
         is_managed = (
             bool(managed)
@@ -145,6 +186,8 @@ class OfflineSegmentationEngineService:
             diagnostic_arguments=tuple(diagnostic),
             resource_count=resource_count,
             total_resource_bytes=total_bytes,
+            inference_arguments=tuple(inference),
+            capabilities=capabilities,
         )
 
     def import_package(self, source: str | Path) -> EnginePackInspection:
@@ -275,3 +318,217 @@ class OfflineSegmentationEngineService:
 def _safe_folder_name(value: str) -> str:
     token = "".join(character if character.isalnum() or character in "._-" else "_" for character in value)
     return token.strip("._-")[:160] or "engine-pack"
+
+
+class OfflineSegmentationEngineSession:
+    """Isolated JSONL subprocess inference session for verified μSAM / SAM3 offline engine packs.
+
+    Enforces manifest SHA-256 verification before launch, strict offline env isolation,
+    HEAVY_COMPUTE_BUDGET mutual exclusion (Redline #3), timeout & crash recovery, and clean shutdown.
+    """
+
+    def __init__(
+        self,
+        service: OfflineSegmentationEngineService,
+        record: OfflineSegmentationEnginePack,
+        *,
+        timeout_seconds: float = 120.0,
+    ) -> None:
+        self._service = service
+        self._record = record.normalized_copy()
+        self._timeout = max(5.0, float(timeout_seconds))
+        self._inspection: EnginePackInspection | None = None
+        self._process: subprocess.Popen[str] | None = None
+
+    @property
+    def engine_id(self) -> str:
+        return self._record.engine_id
+
+    @property
+    def is_running(self) -> bool:
+        return self._process is not None and self._process.poll() is None
+
+    def start(self) -> EnginePackInspection:
+        if self.is_running and self._inspection is not None:
+            return self._inspection
+        inspection = self._service.inspect(self._record.path, managed=self._record.managed)
+        if inspection.record.manifest_sha256 != self._record.manifest_sha256:
+            raise ValueError("离线引擎 manifest 已变化，请重新验证或重新导入。")
+        if not inspection.inference_arguments:
+            raise ValueError(f"离线引擎 {inspection.record.display_name} 仅提供诊断脚本，未声明 inference 推理入口。")
+        root = Path(self._record.path).expanduser().resolve()
+        arguments = [
+            str(_contained_path(root, item[1:])) if item.startswith("@") else item
+            for item in inspection.inference_arguments
+        ]
+        env = dict(os.environ)
+        env.update(
+            {
+                "HF_HUB_OFFLINE": "1",
+                "TRANSFORMERS_OFFLINE": "1",
+                "CUDA_VISIBLE_DEVICES": "",
+                "FDM_ENGINE_DEVICE": "cpu",
+                "PYTHONUNBUFFERED": "1",
+            }
+        )
+        self._process = subprocess.Popen(
+            [str(inspection.python_path), *arguments],
+            cwd=root,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+        self._inspection = inspection
+        pong = self._send_command({"cmd": "ping"}, timeout_seconds=min(30.0, self._timeout))
+        if not pong.get("ok"):
+            self.close()
+            raise RuntimeError(f"离线引擎握手失败：{pong.get('error') or '未知错误'}")
+        return inspection
+
+    def ping(self, *, timeout_seconds: float = 10.0) -> bool:
+        """Verify that the isolated inference worker is alive and responsive."""
+        if not self.is_running:
+            self.start()
+        resp = self._send_command({"cmd": "ping"}, timeout_seconds=timeout_seconds)
+        return bool(resp.get("ok", False))
+
+    def _send_command(self, payload: dict[str, object], *, timeout_seconds: float | None = None) -> dict[str, object]:
+        if not self.is_running or self._process is None or self._process.stdin is None or self._process.stdout is None:
+            raise RuntimeError("离线引擎工作进程未运行。")
+        import select
+        import time
+
+        line = json.dumps(payload, ensure_ascii=False) + "\n"
+        try:
+            self._process.stdin.write(line)
+            self._process.stdin.flush()
+        except OSError as exc:
+            self.close()
+            raise RuntimeError(f"无法向离线引擎发送请求：{exc}") from exc
+
+        limit = max(2.0, float(timeout_seconds if timeout_seconds is not None else self._timeout))
+        deadline = time.monotonic() + limit
+        fd = self._process.stdout.fileno()
+        while time.monotonic() < deadline:
+            remaining = max(0.05, min(0.5, deadline - time.monotonic()))
+            if os.name != "nt":
+                ready, _, _ = select.select([fd], [], [], remaining)
+                if not ready:
+                    if self._process.poll() is not None:
+                        break
+                    continue
+            raw_line = self._process.stdout.readline()
+            if not raw_line:
+                if self._process.poll() is not None:
+                    break
+                continue
+            text = raw_line.strip()
+            if not text:
+                continue
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                continue
+        stderr_tail = ""
+        if self._process is not None and self._process.stderr is not None and self._process.poll() is not None:
+            try:
+                stderr_tail = self._process.stderr.read()[-1500:]
+            except OSError:
+                stderr_tail = ""
+        self.close()
+        raise RuntimeError(f"离线引擎响应超时或进程异常退出。{stderr_tail}".strip())
+
+    def infer(
+        self,
+        *,
+        command: str,
+        image_path: str | Path,
+        positive_points: list[tuple[float, float]] | None = None,
+        negative_points: list[tuple[float, float]] | None = None,
+        box: tuple[float, float, float, float] | None = None,
+        text_prompt: str = "",
+        grid_points: int = 8,
+    ) -> EngineInferenceResult:
+        from time import perf_counter
+        from fdm.services.compute_budget import HEAVY_COMPUTE_BUDGET
+
+        t0 = perf_counter()
+        with HEAVY_COMPUTE_BUDGET.slot(f"offline_engine:{self._record.engine_id}"):
+            self.start()
+            req: dict[str, object] = {
+                "cmd": str(command),
+                "image_path": str(Path(image_path).expanduser().resolve()),
+            }
+            if positive_points is not None:
+                req["positive_points"] = [[float(x), float(y)] for x, y in positive_points]
+            if negative_points is not None:
+                req["negative_points"] = [[float(x), float(y)] for x, y in negative_points]
+            if box is not None:
+                req["box"] = [float(v) for v in box]
+            if text_prompt:
+                req["text_prompt"] = str(text_prompt)
+            if command == "auto_instances":
+                req["grid_points"] = max(4, min(20, int(grid_points)))
+            resp = self._send_command(req)
+        elapsed_ms = (perf_counter() - t0) * 1000.0
+        ok = bool(resp.get("ok", False))
+        raw_instances = resp.get("instances") if isinstance(resp.get("instances"), list) else []
+        parsed_instances: list[EngineSegmentedInstance] = []
+        for item in raw_instances:
+            if not isinstance(item, dict):
+                continue
+            pts_raw = item.get("polygon_px")
+            if not isinstance(pts_raw, list) or len(pts_raw) < 3:
+                continue
+            poly = tuple((float(p[0]), float(p[1])) for p in pts_raw if isinstance(p, (list, tuple)) and len(p) >= 2)
+            if len(poly) < 3:
+                continue
+            parsed_instances.append(
+                EngineSegmentedInstance(
+                    polygon_px=poly,
+                    area_px=float(item.get("area_px", 0.0) or 0.0),
+                    score=float(item.get("score", 1.0) or 0.0),
+                    label=str(item.get("label", "") or ""),
+                )
+            )
+        return EngineInferenceResult(
+            ok=ok,
+            engine_id=self._record.engine_id,
+            command=str(command),
+            instances=tuple(parsed_instances),
+            elapsed_ms=round(elapsed_ms, 1),
+            message=str(resp.get("message") or resp.get("error") or ""),
+            metadata=resp.get("metadata") if isinstance(resp.get("metadata"), dict) else {},
+        )
+
+    def close(self) -> None:
+        proc = self._process
+        self._process = None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None and proc.stdin is not None:
+                proc.stdin.write(json.dumps({"cmd": "shutdown"}) + "\n")
+                proc.stdin.flush()
+                proc.wait(timeout=2.0)
+        except Exception:
+            pass
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2.0)
+
+    def __enter__(self) -> "OfflineSegmentationEngineSession":
+        self.start()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()

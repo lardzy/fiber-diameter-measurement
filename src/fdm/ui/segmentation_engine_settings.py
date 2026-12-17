@@ -61,9 +61,8 @@ class OfflineSegmentationEngineDialog(QDialog):
         self._diagnostic_task: _EngineDiagnosticTask | None = None
 
         intro = QLabel(
-            "这里仅管理可选的 SAM3 与 μSAM 本机引擎包，不会替换当前同类扩选、"
-            "注册新分割工具或改变标准 EdgeSAM。引擎包必须提供纯 CPU 路径；"
-            "仅在点击诊断时执行包内命令。"
+            "这里管理可选的 SAM3 与 μSAM 本机离线引擎包（不增大主安装包体积，也不会替换标准 EdgeSAM）。"
+            "引擎包必须提供纯 CPU 路径；带有 inference 入口的已验证包可直接在“离线引擎增强分割”工具中执行点/框/全图实例推理。"
         )
         intro.setWordWrap(True)
 
@@ -139,7 +138,12 @@ class OfflineSegmentationEngineDialog(QDialog):
         for row, record in enumerate(self._records):
             try:
                 inspection = self._service.inspect(record.path, managed=record.managed)
-                status = f"已验证 · {inspection.resource_count} 个资源 · {record.path}"
+                caps = getattr(inspection, "capabilities", ())
+                cap_map = {"point": "点提示", "box": "框选", "auto_instances": "自动实例", "text_concept": "概念分割"}
+                cap_str = " / ".join(cap_map.get(c, c) for c in caps) if caps else (
+                    "支持推理" if getattr(inspection, "supports_inference", False) else "仅诊断"
+                )
+                status = f"已验证 · {cap_str} · {inspection.resource_count} 个资源 · {record.path}"
             except (OSError, ValueError) as exc:
                 status = f"不可用：{exc}"
             values = (

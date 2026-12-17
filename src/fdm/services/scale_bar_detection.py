@@ -204,6 +204,51 @@ def detect_scale_bar(image: Any) -> ScaleBarDetectionResult | None:
     return best_result
 
 
+def detect_best_scale_bar_geometry(
+    image: Any,
+    *,
+    min_score: float = 0.80,
+) -> tuple[Line, float, float] | None:
+    """Detect the highest-scoring horizontal scale-bar stroke geometry without requiring offline OCR.
+
+    Intended for hybrid fusion with local VLM OCR (Phase 3B) on complex SEM footers whose
+    stylized fonts are read accurately by a VLM while pixel-level bar endpoints require
+    sub-pixel morphological localization.
+    """
+    if hasattr(image, "isNull") and image.isNull():
+        return None
+    rgb = _to_rgb_uint8(image)
+    h, w = rgb.shape[:2]
+    if w < 120 or h < 90:
+        return None
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    sat = hsv[:, :, 1]
+    margin_h = max(48, int(round(h * 0.24)))
+    margin_w = max(80, int(round(w * 0.62)))
+    zones = (
+        (0, h - margin_h, w, h),
+        (w - margin_w, 0, w, margin_h),
+        (0, 0, margin_w, margin_h),
+    )
+    best: _BarCandidate | None = None
+    for zbox in zones:
+        zx0, zy0, zx1, zy1 = zbox
+        cands = _find_bars_in_zone(
+            gray[zy0:zy1, zx0:zx1],
+            sat[zy0:zy1, zx0:zx1],
+            zbox,
+            full_size=(w, h),
+        )
+        for cand in cands:
+            if cand.bar_score >= min_score and (best is None or cand.bar_score > best.bar_score):
+                best = cand
+    if best is None:
+        return None
+    line = Line(Point(best.x_left, best.y_center), Point(best.x_right, best.y_center))
+    return line, float(best.x_right - best.x_left), float(best.bar_score)
+
+
 def _find_bars_in_zone(
     z_gray: np.ndarray,
     z_sat: np.ndarray,
@@ -670,7 +715,8 @@ def _score_character(
     bowl_mid_fill = float((bin_crop[bowl_r0:bowl_r1, c0:c1] > 0).mean())
     mid_r0 = min(h - 1, int(round(h * 0.35)))
     mid_r1 = max(mid_r0 + 1, int(round(h * 0.65)))
-    right_mid_fill = float((bin_crop[mid_r0:mid_r1, max(0, int(round(w * 0.68))) :] > 0).mean())
+    right_c0 = min(w - 1, max(0, int(round(w * 0.68))))
+    right_mid_fill = float((bin_crop[mid_r0:mid_r1, right_c0:] > 0).mean())
 
     scores: dict[str, float] = {}
     for ch in allowed_chars:

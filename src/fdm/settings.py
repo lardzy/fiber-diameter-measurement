@@ -805,6 +805,10 @@ class AppSettings:
     offline_segmentation_engine_packs: list[OfflineSegmentationEnginePack] = field(
         default_factory=list
     )
+    local_vlm_enabled: bool = False
+    local_vlm_base_url: str = "http://127.0.0.1:8080"
+    local_vlm_model_name: str = "qwen3-vl-2b-instruct"
+    local_vlm_timeout_seconds: float = 35.0
     main_window_geometry: str = ""
     main_window_state: str = ""
     measurement_results_header_state: str = ""
@@ -1096,6 +1100,16 @@ class AppSettings:
                 continue
             seen_engine_ids.add(normalized_pack.engine_id)
             normalized.offline_segmentation_engine_packs.append(normalized_pack)
+        normalized.local_vlm_enabled = bool(self.local_vlm_enabled)
+        base_url = str(self.local_vlm_base_url or "").strip().rstrip("/")
+        normalized.local_vlm_base_url = base_url or "http://127.0.0.1:8080"
+        model_name = str(self.local_vlm_model_name or "").strip()
+        normalized.local_vlm_model_name = model_name or "qwen3-vl-2b-instruct"
+        try:
+            vlm_timeout = float(self.local_vlm_timeout_seconds)
+        except (TypeError, ValueError):
+            vlm_timeout = 35.0
+        normalized.local_vlm_timeout_seconds = max(3.0, min(180.0, vlm_timeout))
         normalized.recent_export_dir = self._normalize_recent_directory(self.recent_export_dir)
         normalized.recent_project_dir = self._normalize_recent_directory(self.recent_project_dir)
         normalized.area_weights_dir = self._normalize_weights_dir(self.area_weights_dir)
@@ -1709,6 +1723,10 @@ class AppSettings:
                 pack.to_dict()
                 for pack in normalized.offline_segmentation_engine_packs
             ],
+            "local_vlm_enabled": normalized.local_vlm_enabled,
+            "local_vlm_base_url": normalized.local_vlm_base_url,
+            "local_vlm_model_name": normalized.local_vlm_model_name,
+            "local_vlm_timeout_seconds": normalized.local_vlm_timeout_seconds,
             "main_window_geometry": normalized.main_window_geometry,
             "main_window_state": normalized.main_window_state,
             "measurement_results_header_state": normalized.measurement_results_header_state,
@@ -1946,6 +1964,22 @@ class AppSettings:
                             "message": str(exc),
                         }
                     )
+        settings.local_vlm_enabled = bool(
+            payload.get("local_vlm_enabled", settings.local_vlm_enabled)
+        )
+        settings.local_vlm_base_url = str(
+            payload.get("local_vlm_base_url", settings.local_vlm_base_url) or ""
+        ).strip().rstrip("/") or "http://127.0.0.1:8080"
+        settings.local_vlm_model_name = str(
+            payload.get("local_vlm_model_name", settings.local_vlm_model_name) or ""
+        ).strip() or "qwen3-vl-2b-instruct"
+        try:
+            vlm_timeout = float(
+                payload.get("local_vlm_timeout_seconds", settings.local_vlm_timeout_seconds)
+            )
+        except (TypeError, ValueError):
+            vlm_timeout = settings.local_vlm_timeout_seconds
+        settings.local_vlm_timeout_seconds = max(3.0, min(180.0, vlm_timeout))
         settings.magic_segment_fill_draft_holes_enabled = bool(
             payload.get(
                 "magic_segment_fill_draft_holes_enabled",
