@@ -253,12 +253,38 @@ class CandidatesModel(QAbstractTableModel):
             return candidate_diagnostic_text(self.candidates[index.row()]) or None
         if role == Qt.ItemDataRole.DisplayRole:
             material = self.assigned_material(index.row())
-            original = self.candidates[index.row()]["width_px"] * self.scale
+            cand = self.candidates[index.row()]
+            triage = cand.get("ai_triage") if isinstance(cand.get("ai_triage"), dict) else None
+            original = cand["width_px"] * self.scale
             record = self.accepted_record(index.row())
             diameter = f"{original:.4f}" + ("（原候选）" if record is not None and abs(record.diameter_um - original) > 1e-8 else "")
+            ordinal_tag = f"C{cand.get('ordinal', index.row() + 1)}"
+            if triage is not None:
+                if triage.get("default_fold"):
+                    ordinal_tag += " [伪影]"
+                elif triage.get("review_priority") == "high":
+                    ordinal_tag += " ⚠"
+            if material is not None:
+                material_text = material.name
+            elif triage and triage.get("suggested_material_name"):
+                material_text = f"未赋类 · 建议:{triage['suggested_material_name']}"
+            else:
+                material_text = "未赋类 · 双击选择"
+            range_text = self.range_description(index.row())
+            if material is None and triage is not None:
+                outer = triage.get("outer_wall_suggestion")
+                cat = triage.get("category")
+                if cat == "medulla_inner_wall" and isinstance(outer, dict) and outer.get("width_px"):
+                    range_text = f"髓腔误卡 · 外廓≈{float(outer['width_px']) * self.scale:.1f}μm"
+                elif triage.get("default_fold"):
+                    short = {"crossing_bundle": "交叉桥接", "medulla_inner_wall": "单壁误卡", "debris_defocus": "气泡杂质"}.get(cat, "伪影")
+                    range_text = f"疑似伪影 · {short}"
+                elif triage.get("review_priority") == "high":
+                    short = {"crossing_bundle": "交叉待核", "medulla_inner_wall": "髓腔待核", "valid_single": "边缘待核"}.get(cat, "待复核")
+                    range_text = f"待复核 · {short}"
             return ({"accepted": "已计入", "confirming": "待计入", "excluded": "已排除"}.get(state, ""),
-                    f"C{self.candidates[index.row()].get('ordinal', index.row() + 1)}", diameter,
-                    material.name if material else "未赋类 · 双击选择", self.range_description(index.row()),
+                    ordinal_tag, diameter,
+                    material_text, range_text,
                     ("确认保留" if self.inline_range_confirmation() else "接受时确认") if self.range_status(index.row()) == "越限，需核对" else "")[index.column()]
         if role == Qt.ItemDataRole.ForegroundRole and index.column() in (3, 4) and self.range_status(index.row()) != "范围内":
             from fdm.ui.theme import semantic_colors
@@ -1968,20 +1994,80 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             self._candidate_hovered(selected)
         self.candidate_feedback.setText(f"待审核 {len(candidates)} 条候选；确认接受后才计入试验。" if candidates else "")
         self.candidate_feedback.hide()  # Runtime messages must not move the category list.
+        self._apply_candidate_triage_visibility()
         self._refresh_assistance_state()
         self.canvas.update()
+
+    def _is_row_folded_artifact(self, row: int) -> bool:
+        if not (0 <= row < len(self.candidate_model.candidates)):
+            return False
+        checkbox = getattr(self, "hide_folded_artifacts_checkbox", None)
+        if checkbox is None or not checkbox.isChecked():
+            return False
+        cand = self.candidate_model.candidates[row]
+        if cand.get("state") in {"accepted", "confirming"}:
+            return False
+        triage = cand.get("ai_triage")
+        return bool(isinstance(triage, dict) and triage.get("default_fold"))
+
+    def _apply_candidate_triage_visibility(self, *_args) -> None:
+        bar = getattr(self, "triage_controls_bar", None)
+        if bar is None:
+            return
+        candidates = self.candidate_model.candidates
+        has_triage = any(isinstance(c.get("ai_triage"), dict) for c in candidates)
+        bar.setVisible(bool(candidates and has_triage))
+        if not candidates or not has_triage:
+            for row in range(self.candidate_model.rowCount()):
+                self.candidate_table.setRowHidden(row, False)
+            return
+        from fdm.services.diameter_candidate_triage import summarize_triage
+        stats = summarize_triage(candidates)
+        hidden_count = 0
+        for row in range(self.candidate_model.rowCount()):
+            folded = self._is_row_folded_artifact(row)
+            self.candidate_table.setRowHidden(row, folded)
+            if folded:
+                hidden_count += 1
+        self.triage_summary_label.setText(
+            f"智能排雷：有效 {stats['valid']} · 待复核 {stats['high_priority']} · 伪影 {stats['folded']}"
+            + (f"（已折叠 {hidden_count}）" if hidden_count else "（全部展开）")
+        )
+        self.hide_folded_artifacts_checkbox.setEnabled(stats["folded"] > 0)
+        apply_btn = getattr(self, "apply_ai_material_button", None)
+        if apply_btn is not None:
+            apply_btn.setVisible(stats["material_suggested"] > 0)
+            apply_btn.setText(f"采纳预分类 ({stats['material_suggested']})")
+
+    def _apply_ai_material_suggestions(self) -> None:
+        valid_ids = {m.id for m in self.candidate_model.materials}
+        applied = 0
+        for row, cand in enumerate(self.candidate_model.candidates):
+            if self._is_row_folded_artifact(row) or row in self.candidate_model.excluded:
+                continue
+            if not self.candidate_model.available(row):
+                continue
+            if self.candidate_model.material_id(row) is not None:
+                continue
+            triage = cand.get("ai_triage")
+            mid = triage.get("suggested_material_id") if isinstance(triage, dict) else None
+            if mid and mid in valid_ids:
+                if self.candidate_model.setData(self.candidate_model.index(row, 3), mid, Qt.ItemDataRole.EditRole):
+                    applied += 1
+        if applied:
+            self.statusBar().showMessage(f"已为 {applied} 条未赋类候选填入少样本材质建议，请核对后确认。", 6000)
 
     def _assign_candidate_material(self):
         material_id = self.material.currentData()
         if material_id is None:
             raise ValueError("请先选择有效的当前类别。")
         for row in range(self.candidate_model.rowCount()):
-            if row not in self.candidate_model.excluded and self.candidate_model.available(row):
+            if not self._is_row_folded_artifact(row) and row not in self.candidate_model.excluded and self.candidate_model.available(row):
                 self.candidate_model.setData(self.candidate_model.index(row, 3), material_id, Qt.ItemDataRole.EditRole)
 
     def _accept_candidates(self):
         selections = [(i, self.candidate_model.assignments.get(i)) for i in range(len(self.controller.candidates))
-                      if i not in self.candidate_model.excluded and self.candidate_model.available(i)]
+                      if not self._is_row_folded_artifact(i) and i not in self.candidate_model.excluded and self.candidate_model.available(i)]
         if any(material is None for _, material in selections):
             raise ValueError("仍有勾选候选未赋类；请逐条选择类别或批量设置后确认。")
         out_of_range = {index for index, _ in selections if self.candidate_model.range_status(index) == "越限，需核对"}

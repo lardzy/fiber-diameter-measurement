@@ -220,6 +220,8 @@ class LiveExperimentController(QObject):
         # A modal sample change holds unfinished measurements. Accepted records
         # can still receive completion from the asynchronous evidence writer.
         self.hold_measurement_results = False
+        from fdm.services.diameter_candidate_triage import LongitudinalMaterialPrototypeBank
+        self.material_prototypes = LongitudinalMaterialPrototypeBank()
         self._poll_wake_lock = threading.Lock()
         self._poll_wake_pending = False
         self._completionAvailable.connect(self._drain_poll_wake, Qt.ConnectionType.QueuedConnection)
@@ -1850,8 +1852,19 @@ class LiveExperimentController(QObject):
                 self.candidate_metrics["analysis_ms"].append(context["latency_ms"])
                 self.candidates = list(result.get("candidates", []))
                 self._ensure_candidate_ids()
+                self._attach_candidate_triage(context)
                 self.candidatesChanged.emit(self.candidates)
-                self.statusChanged.emit(f"检测到 {len(self.candidates)} 条候选，请赋类后确认。" if self.candidates else "本视场未发现候选，可手工测量或刷新")
+                if self.candidates:
+                    from fdm.services.diameter_candidate_triage import summarize_triage
+                    stats = summarize_triage(self.candidates)
+                    if stats["folded"] > 0:
+                        self.statusChanged.emit(
+                            f"检测到 {stats['total']} 条候选（有效 {stats['valid']} · 待复核 {stats['high_priority']} · 疑似伪影 {stats['folded']}），请核对后确认。"
+                        )
+                    else:
+                        self.statusChanged.emit(f"检测到 {len(self.candidates)} 条候选，请赋类后确认。")
+                else:
+                    self.statusChanged.emit("本视场未发现候选，可手工测量或刷新")
                 # Empty analysis is a quiet status, not failed measurement
                 # feedback. Retain its reference so this stable cycle runs once.
             else:
@@ -1882,6 +1895,27 @@ class LiveExperimentController(QObject):
             candidate.setdefault("ordinal", index + 1)
             candidate.setdefault("state", "available")
             candidate.setdefault("record_id", None)
+
+    def _attach_candidate_triage(self, context):
+        if not self.candidates:
+            return
+        token = (context or {}).get("token")
+        frame = getattr(token, "frame", None)
+        image = getattr(frame, "image", None)
+        if image is None:
+            return
+        try:
+            from fdm.services.diameter_candidate_triage import triage_diameter_candidates
+            triages = triage_diameter_candidates(
+                image,
+                self.candidates,
+                material_prototypes=self.material_prototypes,
+            )
+            for candidate, triage in zip(self.candidates, triages):
+                candidate["ai_triage"] = triage
+        except Exception:
+            # Never block automatic metrology if optional triage encounters unexpected frame formats.
+            pass
 
     def sync_candidate_records(self):
         """Undo/delete expose a candidate again; redo restores its record link."""
@@ -2052,6 +2086,8 @@ class LiveExperimentController(QObject):
                 entry["provenance"]["conflict_group_id"] = original.get("conflict_group_id")
                 entry["provenance"]["hypothesis_id"] = original.get("hypothesis_id")
                 entry["provenance"]["conflicts_with"] = deepcopy(original.get("conflicts_with", []))
+            if isinstance(original.get("ai_triage"), dict):
+                entry["provenance"]["ai_triage"] = deepcopy(original["ai_triage"])
         records = self.session.add_measurements_batch(entries, provenance={
             "source_frame": context["token"].frame.frame_id, "algorithm": context["algorithm"],
             "field_id": intents[0][0].source_field_id or self.field_id, "diagnostics": context.get("diagnostics", {}),
@@ -2067,6 +2103,24 @@ class LiveExperimentController(QObject):
                 candidate.update(state="accepted", record_id=record.id)
             if evidence.get("state") == "pending":
                 self._evidence_records.setdefault(evidence.get("evidence_id", context["token"].frame.frame_id), []).append(record.id)
+            frame_obj = getattr(context.get("token"), "frame", None)
+            frame_img = getattr(frame_obj, "image", None)
+            if frame_img is not None and original.get("start") and original.get("end") and record.material_id:
+                try:
+                    op = self.session.operators.get(record.operator_id)
+                    mat_name = next(
+                        (m.name for m in op.materials[record.direction] if m.id == record.material_id),
+                        record.material_id,
+                    ) if op else record.material_id
+                    self.material_prototypes.add_confirmed_example(
+                        frame_img,
+                        original["start"],
+                        original["end"],
+                        record.material_id,
+                        mat_name,
+                    )
+                except Exception:
+                    pass
         for record, (_, result) in zip(records, intents):
             if result.get("_candidate_point_selection") and record.field_id == self.field_id:
                 self.selection_retention.remember(record)

@@ -1378,6 +1378,7 @@ class ExportService:
             "manual": "手动测量",
             "continuous_manual": "连续测量",
             "centerline_trace": "智能中心线追踪",
+    "universal_cross_section": "通用智能截面",
             "manual_review": "需人工复核",
             "snapped": "吸附成功",
             "edited": "已编辑",

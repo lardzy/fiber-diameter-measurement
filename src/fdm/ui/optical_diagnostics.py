@@ -39,6 +39,10 @@ def candidate_diagnostic_text(candidate):
     lines.extend(_WARNINGS.get(code, f"诊断：{code}") for code in flags)
     if candidate.get("conflicts_with"):
         lines.append("与另一种候选配对存在冲突；再次接受相关候选时将提示核对是否重复。")
+    triage = candidate.get("ai_triage")
+    if isinstance(triage, dict):
+        from fdm.services.diameter_candidate_triage import triage_diagnostic_lines
+        lines.extend(triage_diagnostic_lines(triage))
     if lines:
         lines.append("这些指标用于复核，不代表测量准确率；可继续人工确认。")
     return "\n".join(lines)

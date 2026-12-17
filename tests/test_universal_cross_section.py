@@ -1,0 +1,174 @@
+"""Tests & acceptance verification for Phase 2B universal touching cross-section segmentation,
+zero-retrain DINOv2/geometric few-shot material prototype library, and interactive dialog UI.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PySide6.QtGui import QImage
+
+from fdm.geometry import Point
+from fdm.services.cross_section_universal import (
+    CrossSectionMaterialLibrary,
+    UniversalCrossSectionService,
+    extract_cross_section_geometric_descriptor,
+)
+from fdm.ui.universal_cross_section_dialog import UniversalCrossSectionDialog
+
+
+def _make_touching_multiclass_cross_section() -> tuple[np.ndarray, list[tuple[str, list[Point]]]]:
+    """Synthetic brightfield cross-section image with 2 touching distinct classes:
+    - '空心圆纤' (circular fibers with bright central lumen)
+    - '棉' (elongated brownish kidney/oval fibers with dark central slit)
+    """
+    h, w = 520, 640
+    img = np.full((h, w, 3), 234, dtype=np.uint8)
+    gt_labeled: list[tuple[str, list[Point]]] = []
+
+    # 6 circular hollow fibers (including touching pair!)
+    circles = [(110, 110, 44), (200, 110, 44), (340, 115, 42), (480, 120, 45), (120, 380, 44), (210, 385, 43)]
+    for cx, cy, r in circles:
+        cv2.circle(img, (cx, cy), r, (192, 198, 206), -1, cv2.LINE_AA)
+        cv2.circle(img, (cx, cy), r, (55, 58, 65), 4, cv2.LINE_AA)
+        cv2.circle(img, (cx, cy), int(r * 0.36), (235, 235, 235), -1, cv2.LINE_AA)
+        cv2.circle(img, (cx, cy), int(r * 0.36), (70, 72, 78), 3, cv2.LINE_AA)
+        ang = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+        gt_labeled.append(("空心圆纤", [Point(float(cx + r * np.cos(a)), float(cy + r * np.sin(a))) for a in ang]))
+
+    # 6 elongated brownish cotton fibers at varied orientations (0, 35, 70, 110, 145, 175 deg)
+    ellipses = [
+        (140, 250, 56, 26, 15),
+        (280, 255, 54, 25, 65),
+        (420, 255, 58, 26, 125),
+        (545, 260, 54, 24, 95),
+        (365, 390, 56, 26, 35),
+        (515, 395, 55, 25, 150),
+    ]
+    for cx, cy, ax, ay, deg in ellipses:
+        cv2.ellipse(img, (cx, cy), (ax, ay), deg, 0, 360, (196, 172, 142), -1, cv2.LINE_AA)
+        cv2.ellipse(img, (cx, cy), (ax, ay), deg, 0, 360, (68, 52, 38), 4, cv2.LINE_AA)
+        # Central dark slit lumen
+        rad = np.deg2rad(deg)
+        dx, dy = int(round(np.cos(rad) * ax * 0.55)), int(round(np.sin(rad) * ax * 0.55))
+        cv2.line(img, (cx - dx, cy - dy), (cx + dx, cy + dy), (62, 48, 35), 4, cv2.LINE_AA)
+        pts = cv2.ellipse2Poly((cx, cy), (ax, ay), deg, 0, 360, 15)
+        gt_labeled.append(("棉", [Point(float(p[0]), float(p[1])) for p in pts]))
+
+    return cv2.GaussianBlur(img, (3, 3), 0.7), gt_labeled
+
+
+def _rgb_to_qimage(rgb: np.ndarray) -> QImage:
+    h, w, _ = rgb.shape
+    qimg = QImage(rgb.data, w, h, w * 3, QImage.Format.Format_RGB888)
+    return qimg.copy()
+
+
+def test_geometric_descriptor_360_rotation_invariance() -> None:
+    rgb, _ = _make_touching_multiclass_cross_section()
+    mask = np.zeros(rgb.shape[:2], dtype=bool)
+    cv2.ellipse(mask.view(np.uint8), (280, 255), (54, 25), 65, 0, 360, 1, -1)
+    v0 = extract_cross_section_geometric_descriptor(rgb, mask)
+    v90 = extract_cross_section_geometric_descriptor(
+        cv2.rotate(rgb, cv2.ROTATE_90_CLOCKWISE),
+        cv2.rotate(mask.astype(np.uint8), cv2.ROTATE_90_CLOCKWISE) > 0,
+    )
+    assert float(np.dot(v0, v90)) >= 0.99
+
+
+def test_material_prototype_library_dual_vector_persistence_and_classification(tmp_path: Path) -> None:
+    lib_path = tmp_path / "prototypes.json"
+    lib = CrossSectionMaterialLibrary()
+    g_a = np.zeros(30, dtype=np.float32)
+    g_a[0] = 1.0
+    g_b = np.zeros(30, dtype=np.float32)
+    g_b[1] = 1.0
+    d_a = np.zeros(16, dtype=np.float32)
+    d_a[0] = 1.0
+    d_b = np.zeros(16, dtype=np.float32)
+    d_b[1] = 1.0
+
+    lib.update_from_examples("棉", [g_a], [d_a])
+    lib.update_from_examples("空心圆纤", [g_b], [d_b])
+    saved = lib.save(lib_path)
+    assert saved.is_file()
+
+    reloaded = CrossSectionMaterialLibrary.load(lib_path)
+    assert set(reloaded.labels()) == {"棉", "空心圆纤"}
+    pred_fused, conf_fused, _ = reloaded.classify(g_a, d_a, min_confidence=0.5)
+    assert pred_fused == "棉" and conf_fused >= 0.95
+    # Works seamlessly even without DINO vector (machine without optional ONNX!)
+    pred_geom_only, conf_geom, _ = reloaded.classify(g_b, None, min_confidence=0.5)
+    assert pred_geom_only == "空心圆纤" and conf_geom >= 0.90
+
+
+def test_universal_touching_segmentation_and_few_shot_accuracy() -> None:
+    """Acceptance check: separates touching clusters and achieves >= 90% accuracy from 2-shot prototypes."""
+    rgb, gt_labeled = _make_touching_multiclass_cross_section()
+    qimg = _rgb_to_qimage(rgb)
+    svc = UniversalCrossSectionService(use_edgesam_refinement=False)
+
+    # 2 examples per class as few-shot reference
+    shots = [gt_labeled[0], gt_labeled[2], gt_labeled[6], gt_labeled[8]]
+    lib = svc.build_library_from_labeled_polygons(qimg, shots, cache_key="synth_cs")
+    result = svc.segment_and_classify(qimg, cache_key="synth_cs", library=lib, min_confidence=0.52)
+
+    # Should cleanly detect and separate all 12 fibers (including both touching pairs!)
+    assert 11 <= len(result.instances) <= 13
+
+    # Match each detected instance centroid to nearest GT center and score classification accuracy
+    gt_centers = [
+        (lbl, float(np.mean([p.x for p in poly])), float(np.mean([p.y for p in poly])))
+        for lbl, poly in gt_labeled
+    ]
+    correct = 0
+    for inst in result.instances:
+        cx, cy = inst.centroid
+        gt_lbl = min(gt_centers, key=lambda item: (item[1] - cx) ** 2 + (item[2] - cy) ** 2)[0]
+        if inst.predicted_label == gt_lbl:
+            correct += 1
+    acc = correct / max(1, len(result.instances))
+    assert acc >= 0.90, f"Expected >= 90% few-shot accuracy, got {acc:.2%}"
+
+
+def test_universal_cross_section_dialog_ui_workflow(desktop_application, tmp_path: Path) -> None:
+    rgb, gt_labeled = _make_touching_multiclass_cross_section()
+    qimg = _rgb_to_qimage(rgb)
+    svc = UniversalCrossSectionService(use_edgesam_refinement=False)
+    lib_path = tmp_path / "ui_proto_lib.json"
+
+    dlg = UniversalCrossSectionDialog(
+        None,
+        image=qimg,
+        cache_key="ui_synth",
+        document_labeled_polygons=[gt_labeled[0], gt_labeled[2], gt_labeled[6], gt_labeled[8]],
+        library_path=lib_path,
+        service=svc,
+    )
+    try:
+        initial = dlg.selected_instances()
+        assert len(initial) >= 11
+        assert any(inst.predicted_label == "棉" for inst in initial)
+        assert any(inst.predicted_label == "空心圆纤" for inst in initial)
+
+        # Save prototypes to persistent JSON library
+        dlg._save_document_prototypes_to_library()
+        assert lib_path.is_file()
+        assert dlg._lib_mode_radio.isEnabled()
+
+        # Toggle first instance excluded -> count drops by 1
+        dlg._toggle_instance(0)
+        assert len(dlg.selected_instances()) == len(initial) - 1
+
+        # Select all restores full count
+        dlg._select_all_instances()
+        assert len(dlg.selected_instances()) == len(initial)
+
+        # Raising threshold to 95% safely demotes lower-confidence fibers without crashing
+        dlg._conf_slider.setValue(95)
+        desktop_application.processEvents()
+        assert dlg._conf_value_label.text() == "95%"
+    finally:
+        dlg.close()
+        desktop_application.processEvents()

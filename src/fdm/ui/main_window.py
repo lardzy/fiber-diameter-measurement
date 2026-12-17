@@ -2626,6 +2626,12 @@ class MainWindow(QMainWindow):
         self._area_auto_action = QAction("面积自动识别…", self)
         self._area_auto_action.setIcon(themed_icon("area_auto"))
         self._area_auto_action.triggered.connect(self.run_area_auto_recognition)
+        self._universal_cross_section_action = QAction("通用粘连截面分割与少样本分类…", self)
+        self._universal_cross_section_action.setIcon(themed_icon("magic_segment"))
+        self._universal_cross_section_action.setToolTip(
+            "突破固定 YOLACT 类别限制：通用粘连截面分割 + DINOv2/几何少样本材质原型分类（无需重训）"
+        )
+        self._universal_cross_section_action.triggered.connect(self.run_universal_cross_section_segmentation)
         self.watermark_action = QAction("水印…", self)
         self.watermark_action.setToolTip("为普通图片设置文字或 Logo 水印")
         self.watermark_action.triggered.connect(self.edit_watermark)
@@ -4422,6 +4428,7 @@ class MainWindow(QMainWindow):
             self._area_subtool_actions[tool_mode] = action
         menu.addSeparator()
         menu.addAction(self._area_auto_action)
+        menu.addAction(self._universal_cross_section_action)
         button.setMenu(menu)
         self._area_tool_menu = menu
         self._sync_area_tool_button()
@@ -23523,6 +23530,85 @@ class MainWindow(QMainWindow):
             document.hide_uncategorized_entry()
 
         self._apply_document_change(document, "导入自动面积识别结果", mutate)
+
+    def run_universal_cross_section_segmentation(self) -> None:
+        if not self._measurement_workspace_active() or self._preview_active or self.project.is_read_only_compatible:
+            return
+        document = self.current_document()
+        if document is None:
+            QMessageBox.information(self, "通用智能截面分割", "请先打开图片。")
+            return
+        if not self._supports_area_inference(document):
+            QMessageBox.information(self, "通用智能截面分割", "当前仅支持普通二维显微图像（暂不支持数字切片或高度图）。")
+            return
+        image = self._images.get(document.id)
+        if image is None or image.isNull():
+            QMessageBox.warning(self, "通用智能截面分割", "当前图像尚未加载完成。")
+            return
+        from fdm.ui.universal_cross_section_dialog import UniversalCrossSectionDialog
+
+        # Harvest existing labeled area measurements on this image as zero-retrain few-shot prototypes!
+        labeled_polygons: list[tuple[str, list[Point]]] = []
+        for meas in document.measurements:
+            if meas.measurement_kind != "area" or len(meas.polygon_px) < 3:
+                continue
+            grp = document.get_group(meas.fiber_group_id)
+            label = str(grp.label).strip() if grp is not None else ""
+            if label and label != UNCATEGORIZED_LABEL:
+                labeled_polygons.append((label, list(meas.polygon_px)))
+
+        dialog = UniversalCrossSectionDialog(
+            self,
+            image=image,
+            cache_key=f"doc:{document.id}:{int(image.cacheKey())}",
+            document_labeled_polygons=labeled_polygons,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        selected = dialog.selected_instances()
+        if not selected:
+            return
+
+        label_order = list(dict.fromkeys(
+            (inst.predicted_label or UNCATEGORIZED_LABEL) for inst in selected
+        ))
+        resolved_colors = self._resolve_area_inference_group_colors(label_order)
+
+        def mutate() -> None:
+            for inst in selected:
+                label = str(inst.predicted_label or UNCATEGORIZED_LABEL).strip() or UNCATEGORIZED_LABEL
+                group = document.ensure_group_for_label(
+                    label,
+                    color=resolved_colors.get(
+                        normalize_group_label(label),
+                        self._area_inference_group_color_for_label(label),
+                    ),
+                )
+                measurement = Measurement(
+                    id=new_id("meas"),
+                    image_id=document.id,
+                    fiber_group_id=group.id,
+                    mode="universal_cross_section",
+                    measurement_kind="area",
+                    polygon_px=list(inst.polygon_px),
+                    area_rings_px=[list(ring) for ring in inst.area_rings_px],
+                    exact_area_px=float(inst.area_px),
+                    confidence=1.0,  # Keep geometric confidence semantics clean (Redline #2)
+                    status="auto_instance",
+                    debug_payload={
+                        "ai_suggestion": {
+                            "source": inst.source,
+                            "predicted_label": inst.predicted_label,
+                            "material_confidence": round(float(inst.confidence), 4),
+                            "class_probabilities": dict(inst.class_probabilities),
+                        }
+                    },
+                )
+                document.add_measurement(measurement)
+            document.select_measurement(None)
+
+        self._apply_document_change(document, f"写入通用智能截面分割（{len(selected)} 根）", mutate)
+        self.statusBar().showMessage(f"已写入 {len(selected)} 根通用智能分割截面。", 5000)
 
     def _segmentation_source_for_request(
         self,
