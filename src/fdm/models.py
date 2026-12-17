@@ -61,6 +61,7 @@ SUPPORTED_PROJECT_REQUIRED_FEATURES = frozenset(
         "construction-geometry/v1",
         "professional-measurements/v1",
         "professional-source-bindings/v1",
+        "professional-point-constraints/v1",
         "measurement-annotations/v1",
         "measurement-caption-fields/v1",
         "measurement-result-styles/v1",
@@ -2558,8 +2559,9 @@ class ProjectState:
     def effective_required_features(self) -> tuple[str, ...]:
         """Return declared features plus those required by persisted content."""
 
-        # This appearance feature is fully determined by the layouts that will be saved.
-        features = [feature for feature in self.required_features if feature != "measurement-result-styles/v1"]
+        # These capabilities are fully determined by the content being saved.
+        features = [feature for feature in self.required_features
+                    if feature not in {"measurement-result-styles/v1", "professional-point-constraints/v1"}]
         if self.project_rois:
             features.append("project-rois/v1")
         if self.analysis_artifacts:
@@ -2574,6 +2576,12 @@ class ProjectState:
             features.append("professional-measurements/v1")
         if any(f.point_refs or f.professional_source_id for doc in self.documents for f in doc.professional_features):
             features.append("professional-source-bindings/v1")
+        for document in self.documents:
+            point_ids = {f.id for f in document.professional_features if f.kind == "point"}
+            if any(d.kind in {"parallel_distance", "projection", "coordinates"} and d.feature_ids[-1] in point_ids
+                   for d in document.professional_measurements):
+                features.append("professional-point-constraints/v1")
+                break
         if any(measurement.annotation_layout is not None for document in self.documents for measurement in document.measurements):
             features.append("measurement-annotations/v1")
         if any(

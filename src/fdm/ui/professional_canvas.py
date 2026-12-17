@@ -10,15 +10,17 @@ from PySide6.QtWidgets import QMenu
 
 from fdm.construction_geometry import LiveFeatureRef, ResolvedCircle, ResolvedLine, ResolvedPoint, SourceObjectKind
 from fdm.construction_document import clip_line_to_rect
-from fdm.geometry import Point
+from fdm.geometry import Point, snap_to_pixel_center
 from fdm.measurement_annotation import MeasurementAnnotationLayout
-from fdm.metrology import ControlPointRef, MeasurementFeature
+from fdm.metrology import ControlPointRef, MeasurementFeature, ResolvedMeasurementFeature
 from fdm.services.metrology_service import (calibration_scale, control_points_px, freeze_feature,
-                                            projection_foot_px, resolve_feature, source_name)
+                                            preview_measurement, projection_foot_px, resolve_feature, source_name)
 from fdm.services.object_snap_service import SnapCandidate, SnapKind, professional_snap_primitives
 from fdm.models import new_id
-from fdm.ui.professional_measurement import SOURCE_TITLES, TOOLS
-from fdm.ui.professional_rendering import ProfessionalDisplayIndex, dimension_endpoints, draw_professional_measurements, presentation_result
+from fdm.ui.canvas_tool_strategies import lock_line_axis
+from fdm.ui.professional_measurement import POINT_LINE_PROMPTS, SOURCE_TITLES, TOOLS
+from fdm.ui.professional_rendering import (ProfessionalDisplayIndex, dimension_endpoints, draw_point_line_preview,
+                                           draw_professional_measurements, presentation_result)
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +56,9 @@ class ProfessionalCanvasController:
         self.points = []
         self.point_refs = []
         self.pointer = None
+        self._raw_pointer = None
+        self._pointer_position = None
+        self._pick_modifiers = Qt.KeyboardModifier.NoModifier
         self.choices = ()
         self.choice = 0
         self._snap_key = None
@@ -126,6 +131,9 @@ class ProfessionalCanvasController:
 
     def _clear_pick(self):
         self.pointer = None
+        self._raw_pointer = None
+        self._pointer_position = None
+        self._pick_modifiers = Qt.KeyboardModifier.NoModifier
         self.choices = ()
         self.choice = 0
         self._choice_override = None
@@ -184,6 +192,10 @@ class ProfessionalCanvasController:
         self._advance_sources()
         self.canvas.update()
 
+    def _point_defined_line(self):
+        slots = TOOLS[self.key][1] if self.key else ()
+        return self.slot < len(slots) and slots[self.slot] == ("line", 1)
+
     def _step_prompt(self):
         kind, count = TOOLS[self.key][1][self.slot]
         if self.key in SOURCE_TITLES:
@@ -194,7 +206,14 @@ class ProfessionalCanvasController:
             role = names[self.key][len(self.points)]
         else:
             role = {"line": "线", "circle": "圆", "point": "点"}.get(kind, "控制点")
-        if self._whole_kind():
+        if self._point_defined_line():
+            if self.choices and isinstance(self.choices[self.choice], ObjectPick):
+                instruction = f"使用整条{role}"
+            else:
+                instruction = POINT_LINE_PROMPTS[self.key]
+                if any(isinstance(c, ObjectPick) for c in self.choices):
+                    instruction += "，Tab 可选整线"
+        elif self._whole_kind():
             instruction = f"选{role}，或在空白处开始取点"
         elif count < 0:
             instruction = f"选控制点（已取 {len(self.points)}），Enter 完成"
@@ -233,10 +252,12 @@ class ProfessionalCanvasController:
         else:
             self.workspace.message(self._step_prompt())
 
+    def _inside_image(self, point):
+        width, height = self.canvas._document.image_size
+        return 0 <= point.x < width and 0 <= point.y < height
+
     def _point_allowed(self, point):
-        document = self.canvas._document
-        width, height = document.image_size
-        if not 0 <= point.x < width or not 0 <= point.y < height:
+        if not self._inside_image(point):
             return False
         gate = getattr(self.canvas, "vector_measurement_available", None)
         return gate(point) if gate else not self.canvas._read_only
@@ -252,6 +273,10 @@ class ProfessionalCanvasController:
         self._finish_slot(kind)
 
     def _finish_slot(self, kind):
+        if self._point_defined_line():
+            # Keep the third point editable. The other line is derived again
+            # whenever an anchor, a linked source or the calibration changes.
+            kind = "point"
         self.features.append(self._feature(kind, points_px=tuple(self.points), point_refs=tuple(self.point_refs)))
         self.points = []; self.point_refs = []; self._clear_pick()
         self.slot += 1; self._advance_sources()
@@ -367,25 +392,73 @@ class ProfessionalCanvasController:
                 return None
         return ControlPointRef(candidate.source_type, candidate.source_id, candidate.feature_key, candidate.kind.value)
 
-    def _update_pick(self, point, *, message=True):
-        self.pointer = point
+    def _axis_anchor(self):
+        """Use the fixed neighbour, including the origin of a constructed axis."""
+        document = self.canvas._document
+        if self.geometry_drag:
+            feature, index = self.geometry_drag
+            points = control_points_px(document, feature)
+            if len(points) > 1:
+                return points[index - 1 if index else 1]
+            definition = document.get_professional_measurement(document.selected_professional_id)
+            if (not definition or definition.kind not in {"projection", "coordinates"} or len(definition.feature_ids) < 2
+                    or definition.feature_ids[-1] != feature.id):
+                return None
+            origin = definition.feature_ids[-2]
+        elif self.points:
+            return self.points[-1]
+        elif self.key in {"projection", "coordinates"} and self._point_defined_line():
+            origin = self.features[-1]
+        else:
+            return None
+        resolved = resolve_feature(document, origin)
+        return resolved.points_px[0] if resolved.valid and resolved.points_px else None
+
+    def _constrained_point(self, point):
+        pixel = bool(self._pick_modifiers & Qt.KeyboardModifier.ControlModifier)
+        if self._pick_modifiers & Qt.KeyboardModifier.ShiftModifier:
+            anchor = self._axis_anchor()
+            if anchor is not None:
+                return lock_line_axis(anchor, point, snap_free_axis=pixel)
+        return snap_to_pixel_center(point) if pixel else point
+
+    def _update_pick(self, position, modifiers=Qt.KeyboardModifier.NoModifier, *, message=True):
+        self._pointer_position = QPointF(position)
+        point = self.canvas.widget_to_image(position)
+        self._raw_pointer = point
+        self._pick_modifiers = modifiers
         whole = self._whole_kind() if self.key else None
-        choices = self._objects_at(point, whole) if whole else []
-        if choices:
+        objects = self._objects_at(point, whole) if whole else []
+        if objects and not self._point_defined_line():
+            choices = objects
             self.canvas._set_active_snap_candidate(None)
         else:
             candidate = self.canvas._query_object_snap(point)
+            # None represents the free cursor position. Even away from snap
+            # landmarks a nearby whole line must require an explicit Tab.
+            choices = [candidate, *objects] if candidate is not None or objects else []
             if candidate is not None:
-                choices = [candidate] + [c for c in self.canvas._object_snap_engine.last_candidates
-                    if c.identity != candidate.identity and self._point_allowed(c.point_px)]
+                choices.extend(c for c in self.canvas._object_snap_engine.last_candidates
+                               if c.identity != candidate.identity and self._point_allowed(c.point_px))
         self.choices = tuple(choices)
-        self.choice = next((i for i, c in enumerate(choices) if c.identity == self._choice_override), 0)
-        if self.choice == 0 and (not choices or choices[0].identity != self._choice_override):
+        self.choice = next((i for i, c in enumerate(choices)
+                            if c is not None and c.identity == self._choice_override), None)
+        if self.choice is None:
+            self.choice = 0
             self._choice_override = None
         return self._display_choice(message)
 
     def _display_choice(self, message):
         candidate = self.choices[self.choice] if self.choices else None
+        # Never persist a live reference that would undo an explicit constraint
+        # when the measurement is evaluated. Keep the raw pointer for key-up.
+        if isinstance(candidate, SnapCandidate) and self._constrained_point(candidate.point_px) != candidate.point_px:
+            candidate = None
+        if isinstance(candidate, SnapCandidate):
+            self.pointer = candidate.point_px
+        else:
+            self.canvas._set_active_snap_candidate(None)
+            self.pointer = self._raw_pointer if isinstance(candidate, ObjectPick) else self._constrained_point(self._raw_pointer)
         text = "固定坐标"
         if isinstance(candidate, ObjectPick):
             name = source_name(self.canvas._document, candidate.source_type, candidate.source_id)
@@ -407,7 +480,8 @@ class ProfessionalCanvasController:
         if not self.key or len(self.choices) < 2:
             return False
         self.choice = (self.choice + step) % len(self.choices)
-        self._choice_override = self.choices[self.choice].identity
+        selected = self.choices[self.choice]
+        self._choice_override = selected.identity if selected is not None else None
         self._display_choice(True)
         self.canvas.update()
         return True
@@ -476,6 +550,23 @@ class ProfessionalCanvasController:
                     or canvas._drawing_polygon_points or canvas._drawing_freehand_active
                     or canvas._drawing_line is not None)
 
+    def pan_started(self, _button):
+        if self.key:
+            self._clear_pick()
+            self.canvas.update()
+
+    def pan_finished(self, event):
+        if self.key and self.focus() == self.start_focus:
+            self._update_pick(event.position(), event.modifiers())
+
+    def view_changed(self, _snapshot):
+        # Keyboard navigation and zoom move the image under a stationary mouse.
+        # Re-evaluate even if the last pick was snapped to a different source.
+        if (self.key and self._pointer_position is not None and self.focus() == self.start_focus
+                and not self.canvas._panning and not getattr(self.canvas, "_smooth_nav_keys", ())
+                and self.canvas.widget_to_image(self._pointer_position) != self._raw_pointer):
+            self._update_pick(self._pointer_position, self._pick_modifiers)
+
     def mouse_press(self, event):
         if self.canvas._document is None or self.canvas._read_only:
             return False
@@ -484,6 +575,8 @@ class ProfessionalCanvasController:
         # Space/middle-button navigation retains the canvas's existing behavior.
         if getattr(self.canvas, "_space_pressed", False):
             return False
+        if self.key and self.canvas._panning:
+            return True
         if self.workspace.active is self and self.key is None:
             # A caliper owns left/right clicks until confirmed or cancelled.
             return True
@@ -492,7 +585,7 @@ class ProfessionalCanvasController:
         identity = self._hit_label(pos) if editing else None
         if identity and not self.key:
             if event.button() == Qt.MouseButton.RightButton:
-                self.canvas._defer_label_menu(pos, partial(self.context_menu, identity))
+                self.canvas._defer_right_press(pos, partial(self.context_menu, identity))
                 return True
             self.workspace.select(identity)
             definition = self.canvas._document.get_professional_measurement(identity)
@@ -506,7 +599,11 @@ class ProfessionalCanvasController:
             self._drag_layer_key = None
             return True
         if event.button() != Qt.MouseButton.LeftButton:
-            return bool(self.key)
+            if self.key:
+                # Share the label drag threshold. A click alone has no action.
+                self.canvas._defer_right_press(pos)
+                return True
+            return False
         if not self.key:
             if not editing or self.canvas._tool_mode not in {"select", "professional"}:
                 return self.canvas._tool_mode == "professional"
@@ -519,10 +616,8 @@ class ProfessionalCanvasController:
             return self.canvas._tool_mode == "professional"
         if self.focus() != self.start_focus:
             self.workspace.cancel(); self.workspace.message("焦层已改变，未完成测量已取消。"); return True
-        point = self.canvas.widget_to_image(pos)
-        candidate = self._update_pick(point, message=False)
-        if isinstance(candidate, SnapCandidate):
-            point = candidate.point_px
+        candidate = self._update_pick(pos, event.modifiers(), message=False)
+        point = self.pointer
         if not self._point_allowed(point):
             self.workspace.message("此处原始图像尚不可测量，请等待加载或在有效图像范围内取点。"); return True
         kind, count = TOOLS[self.key][1][self.slot]
@@ -546,7 +641,7 @@ class ProfessionalCanvasController:
 
     def mouse_move(self, event):
         if self.key and not self.canvas._panning and not getattr(self.canvas, "_space_pressed", False):
-            self._update_pick(self.canvas.widget_to_image(event.position()))
+            self._update_pick(event.position(), event.modifiers())
             self.canvas.update()
             return True
         if self.drag:
@@ -561,22 +656,24 @@ class ProfessionalCanvasController:
             self.preview_layouts[identity] = layout.with_manual_offset(Point(offset.x+point.x-start.x, offset.y+point.y-start.y))
             self.canvas.update(); return True
         if self.geometry_drag:
-            feature, index = self.geometry_drag
-            point = self.canvas.widget_to_image(event.position())
-            candidate = self._update_pick(point, message=False)
-            if candidate is not None:
-                point = candidate.point_px
-            if self._point_allowed(point):
-                points = list(feature.points_px); points[index] = point
-                refs = list(feature.point_refs or (None,) * len(points))
-                refs[index] = self._point_reference(candidate)
-                self.preview_features[feature.id] = replace(feature, points_px=tuple(points), point_refs=tuple(refs))
-                self.canvas.update()
+            candidate = self._update_pick(event.position(), event.modifiers(), message=False)
+            self._preview_control_point(candidate)
             return True
         hovered = (self._hit_label(event.position()) or self._hit_geometry(event.position())) if self._annotation_input_enabled() else None
         if hovered != self.hovered_id:
             self.hovered_id = hovered; self.workspace.hover(hovered); self.canvas.update()
         return False
+
+    def _preview_control_point(self, candidate):
+        if not self._point_allowed(self.pointer):
+            return
+        feature, index = self.geometry_drag
+        points = list(feature.points_px)
+        points[index] = self.pointer
+        refs = list(feature.point_refs or (None,) * len(points))
+        refs[index] = self._point_reference(candidate)
+        self.preview_features[feature.id] = replace(feature, points_px=tuple(points), point_refs=tuple(refs))
+        self.canvas.update()
 
     def mouse_release(self, event):
         if event.button() != Qt.MouseButton.LeftButton or self.canvas._panning:
@@ -608,9 +705,31 @@ class ProfessionalCanvasController:
         return bool(self.key or self.canvas._tool_mode == "professional" and not self.canvas._panning
                     and not getattr(self.canvas, "_space_pressed", False))
 
+    def _modifier_changed(self, event, *, pressed):
+        if self._raw_pointer is None or self.canvas._panning:
+            return False
+        if event.key() == Qt.Key.Key_Shift:
+            modifier = Qt.KeyboardModifier.ShiftModifier
+        elif event.key() == Qt.Key.Key_Control:
+            modifier = Qt.KeyboardModifier.ControlModifier
+        else:
+            return False
+        self._pick_modifiers = event.modifiers() | modifier if pressed else event.modifiers() & ~modifier
+        candidate = self._display_choice(bool(self.key))
+        if self.geometry_drag:
+            self._preview_control_point(candidate)
+        else:
+            self.canvas.update()
+        return True
+
+    def key_release(self, event):
+        return self._modifier_changed(event, pressed=False)
+
     def key_press(self, event):
         if self.canvas._document is None:
             return False
+        if self._modifier_changed(event, pressed=True):
+            return True
         if event.key() == Qt.Key.Key_Escape and (self.key or self.drag or self.geometry_drag or self.evidence or self.workspace.active is self):
             self.workspace.cancel_command(); self.canvas.update(); return True
         if event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter} and self.key:
@@ -693,6 +812,16 @@ class ProfessionalCanvasController:
         elif supplement is not None and chosen is supplement:
             self.workspace.edit_parameters(self, identity, {**definition.parameters, "supplement": not definition.parameters.get("supplement", False)})
 
+    def _point_line_preview(self, previous, point, choice):
+        """Use the same physical geometry as commit without editing the document."""
+        document = self.canvas._document
+        whole = isinstance(choice, ObjectPick)
+        points = choice.line if whole else (point,)
+        sx, sy = calibration_scale(document)
+        last = ResolvedMeasurementFeature("cursor", "line" if whole else "point",
+            tuple(Point(p.x * sx, p.y * sy) for p in points), points)
+        return preview_measurement(document, self.key, [*previous, last])
+
     def paint(self, painter: QPainter):
         if self.key and (self.focus() != self.start_focus or self.canvas._tool_mode != "professional"):
             self.workspace.cancel()
@@ -705,12 +834,28 @@ class ProfessionalCanvasController:
             if reason:
                 self.workspace.cancel()
                 self.workspace.message(reason)
+        display_focus = self.focus()
+        transform = self.canvas.image_to_widget
+        paint_only = None
+        current_view = True
         presentation = getattr(self.canvas, "presentation_state", None)
         if presentation is not None:
             frame = presentation()
-            if frame.focus_index != self.focus() or frame.quality == "placeholder" or frame.generation != self.canvas._view_generation:
+            if frame.focus_index != display_focus or frame.generation != self.canvas._view_generation:
                 self.label_hits.clear()
                 return
+            painted = getattr(self.canvas, "_painted_overlay_view", None)
+            current_view = painted is None or painted == self.canvas._overlay_view(display_focus)
+            if frame.quality == "placeholder" or (frame.quality == "coarse" and not current_view):
+                # The mounted image may lag a perfectly visible mosaic. Use
+                # its exact camera even if a partial destination has arrived
+                # while the whole previous field is still being shown.
+                self.label_hits.clear()
+                if painted is None:
+                    return
+                paint_only = painted
+                display_focus = paint_only.focus_index
+                transform = paint_only.image_to_widget
         results = self.results()
         if self.preview_features:
             import copy
@@ -723,7 +868,7 @@ class ProfessionalCanvasController:
             results = evaluate_document(scratch)
         mode = getattr(self.canvas, "_screen_label_mode", "all")
         label_decimals = self.canvas._settings.professional_measurement_label_decimals
-        arguments = dict(results=results, focus_index=self.focus(), label_decimals=label_decimals, settings=self.canvas._settings,
+        arguments = dict(results=results, focus_index=display_focus, label_decimals=label_decimals, settings=self.canvas._settings,
                          selected_id=document.selected_professional_id, hovered_id=self.hovered_id,
                          show_labels=mode != "hidden", selected_labels_only=mode == "selected")
         if len(document.professional_measurements) >= 64 and not self.preview_features and not self.drag:
@@ -732,16 +877,20 @@ class ProfessionalCanvasController:
                     or self._display_index.definitions is not document.professional_measurements):
                 self._display_index = ProfessionalDisplayIndex(document, results, self.canvas._settings)
                 self._display_index_key = index_key
-            context = self.canvas._paint_context()
             # Users can drag a caption into the margin outside the source image.
-            arguments["visible_definitions"] = self._display_index.visible(
-                context.widget_to_image_transform.mapRect(context.widget_rect), context.zoom, self.canvas._settings,
-            )
+            if paint_only is None:
+                context = self.canvas._paint_context()
+                bounds = context.widget_to_image_transform.mapRect(context.widget_rect)
+                zoom = context.zoom
+            else:
+                bounds = paint_only.image_rect(QRectF(self.canvas.rect()))
+                zoom = paint_only.zoom
+            arguments["visible_definitions"] = self._display_index.visible(bounds, zoom, self.canvas._settings)
         elif len(document.professional_measurements) < 64:
             self._display_index = None
         dpr = self.canvas.devicePixelRatioF()
         width, height = math.ceil(self.canvas.width()*dpr), math.ceil(self.canvas.height()*dpr)
-        if self.drag and width * height * 4 <= 64 * 1024 * 1024:
+        if self.drag and paint_only is None and width * height * 4 <= 64 * 1024 * 1024:
             identity = self.drag[0]
             origin = self.canvas.image_to_widget(Point(0, 0))
             cache_key = (self._results_key, identity, width, height, dpr, self.canvas._zoom,
@@ -761,12 +910,12 @@ class ProfessionalCanvasController:
             self.label_hits.update(draw_professional_measurements(painter, document, self.canvas.image_to_widget,
                 only_measurement_id=identity, draw_geometry=False, layouts=self.preview_layouts, **arguments))
         else:
-            self.label_hits = draw_professional_measurements(painter, document, self.canvas.image_to_widget,
-                layouts=self.preview_layouts, **arguments)
+            hits = draw_professional_measurements(painter, document, transform, layouts=self.preview_layouts, **arguments)
+            if paint_only is None:
+                self.label_hits = hits
         painter.save()
         painter.setPen(QPen(QColor("#ffce60"), 1.5))
-        if self.key:
-            transform = self.canvas.image_to_widget
+        if self.key and self.start_focus == display_focus:
             previous = [resolve_feature(document, f) for f in self.features]
             for feature in previous:
                 if not feature.valid:
@@ -780,8 +929,11 @@ class ProfessionalCanvasController:
                     painter.drawPolyline(QPolygonF([transform(p) for p in points]))
                 else:
                     painter.drawEllipse(transform(points[0]), 4, 4)
-            choice = self.choices[self.choice] if self.choices else None
-            active_point = choice.point_px if isinstance(choice, SnapCandidate) else self.pointer
+            # A cache-only frame at the right position can preview the next
+            # point immediately. Only _point_allowed can authorize a click.
+            preview = current_view and not self.canvas._panning and not getattr(self.canvas, "_smooth_nav_keys", ())
+            choice = self.choices[self.choice] if preview and self.choices else None
+            active_point = self.pointer if preview else None
             source_line = ()
             if isinstance(choice, ObjectPick):
                 painter.drawPolyline(QPolygonF([transform(p) for p in choice.outline]))
@@ -796,14 +948,18 @@ class ProfessionalCanvasController:
                 painter.setPen(QPen(QColor("#48dace"), 1.5, Qt.PenStyle.DashLine))
                 painter.drawLine(transform(point), transform(foot))
                 painter.drawEllipse(transform(foot), 3, 3)
-        if self.points:
-            points = [self.canvas.image_to_widget(p) for p in self.points]
+            if self._point_defined_line() and active_point is not None and self._inside_image(active_point):
+                result = self._point_line_preview(previous, active_point, choice)
+                draw_point_line_preview(painter, result, transform, transform(active_point), self.canvas.rect(),
+                                        self.canvas._settings.result_style("professional:" + self.key))
+        if self.points and self.start_focus == display_focus:
+            points = [transform(p) for p in self.points]
             if len(points) > 1:
                 painter.drawPolyline(QPolygonF(points))
             for point in points:
                 painter.drawEllipse(point, 3, 3)
         selected = document.get_professional_measurement(document.selected_professional_id)
-        if selected and selected.focus_index == self.focus():
+        if selected and selected.focus_index == display_focus:
             for fid in selected.feature_ids:
                 feature = self.preview_features.get(fid) or document.get_professional_feature(fid)
                 if (feature is not None and not feature.source_ref and not feature.professional_source_id
@@ -813,16 +969,16 @@ class ProfessionalCanvasController:
                     except ValueError:
                         continue
                     for point in editable_points:
-                        p = self.canvas.image_to_widget(point)
+                        p = transform(point)
                         painter.drawRect(QRectF(p.x()-3, p.y()-3, 6, 6))
                     if feature.kind in {"fit_line", "fit_circle"}:
                         fit = results.get(selected.id).quality.get("features", {}).get(fid, {}).get("evaluated_fit", {})
                         accepted = set(fit.get("accepted_indices", []))
                         for index, point in enumerate(editable_points):
                             painter.setPen(QPen(QColor("#42e392" if index in accepted else "#ff675f"), 2))
-                            painter.drawEllipse(self.canvas.image_to_widget(point), 3, 3)
-        evidence = self.evidence
-        if evidence is None and selected:
+                            painter.drawEllipse(transform(point), 3, 3)
+        evidence = self.evidence if display_focus == self.focus() else None
+        if evidence is None and selected and selected.focus_index == display_focus:
             feature = document.get_professional_feature(selected.feature_ids[0])
             if feature and feature.kind.startswith("caliper_"):
                 evidence = feature.quality
@@ -831,7 +987,7 @@ class ProfessionalCanvasController:
             fit = evidence.get("fit") if isinstance(evidence, dict) else evidence.to_dict().get("fit")
             rejected = {tuple(p) for i, p in enumerate((fit or {}).get("points_px", [])) if i in (fit or {}).get("rejected_indices", [])}
             for profile in profiles:
-                polygon = [self.canvas.image_to_widget(Point(*p)) for p in profile["search_polygon_px"]]
+                polygon = [transform(Point(*p)) for p in profile["search_polygon_px"]]
                 painter.setPen(QPen(QColor(30, 170, 220, 130), .7))
                 if polygon:
                     painter.drawPolygon(QPolygonF(polygon))
@@ -839,15 +995,15 @@ class ProfessionalCanvasController:
                     point = tuple(candidate["point_px"])
                     used = profile.get("status") == "ready" and index in profile.get("selected_indices", []) and point not in rejected
                     painter.setPen(QPen(QColor("#42e392" if used else "#ff675f"), 2))
-                    painter.drawEllipse(self.canvas.image_to_widget(Point(*point)), 2, 2)
+                    painter.drawEllipse(transform(Point(*point)), 2, 2)
             if fit and fit.get("status") == "ready":
                 geometry = fit["geometry_px"]
                 painter.setPen(QPen(QColor("#42e392"), 2))
                 if "endpoints" in geometry:
-                    painter.drawLine(*[self.canvas.image_to_widget(Point(*p)) for p in geometry["endpoints"]])
+                    painter.drawLine(*[transform(Point(*p)) for p in geometry["endpoints"]])
                 elif "center" in geometry:
                     center = geometry["center"]; radii = geometry["radii"]
-                    circle = [self.canvas.image_to_widget(Point(center[0]+radii[0]*math.cos(t), center[1]+radii[1]*math.sin(t))) for t in np_angles()]
+                    circle = [transform(Point(center[0]+radii[0]*math.cos(t), center[1]+radii[1]*math.sin(t))) for t in np_angles()]
                     painter.drawPolyline(QPolygonF(circle))
         painter.restore()
 

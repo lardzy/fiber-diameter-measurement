@@ -99,6 +99,23 @@ class DigitalSlidePresentationState:
     coverage_rects: tuple[tuple[float, float, float, float], ...]
 
 
+@dataclass(frozen=True, slots=True)
+class _SlideOverlayView:
+    """The plane and transform actually painted, never a source of input coverage."""
+
+    focus_index: int
+    x: float
+    y: float
+    zoom: float
+
+    def image_to_widget(self, point: Point) -> QPointF:
+        return QPointF(self.x + point.x * self.zoom, self.y + point.y * self.zoom)
+
+    def image_rect(self, rect: QRectF) -> QRectF:
+        return QRectF((rect.x() - self.x) / self.zoom, (rect.y() - self.y) / self.zoom,
+                      rect.width() / self.zoom, rect.height() / self.zoom)
+
+
 class DigitalSlideCanvas(DocumentCanvas):
     viewportChanged = Signal(int, int, int)
     focusChanged = Signal(int)
@@ -138,6 +155,8 @@ class DigitalSlideCanvas(DocumentCanvas):
         # Retain one paint's placements, not a screenshot. These immutable
         # images can be replayed if a moving camera outruns even the overview.
         self._painted_layers: tuple[tuple[QRectF, QImage], ...] = ()
+        self._painted_layers_view: _SlideOverlayView | None = None
+        self._painted_overlay_view: _SlideOverlayView | None = None
         self._held_focus: int | None = None
         self._previous_render_frame: DigitalSlideRenderFrame | None = None
         self._coarse_render_frame: DigitalSlideRenderFrame | None = None
@@ -158,8 +177,10 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._focus_transition_frame: DigitalSlideRenderFrame | None = None
         self._focus_transition_image: QImage | None = None
         self._focus_transition_native_rect: QRectF | None = None
+        self._focus_transition_index: int | None = None
         self._navigation_transition_image: QImage | None = None
         self._navigation_transition_target: QRectF | None = None
+        self._navigation_transition_view: _SlideOverlayView | None = None
         self._renderer: DigitalSlideRenderer | None = None
         self._render_request_id = 0
         self._latest_preview_request_id = 0
@@ -507,6 +528,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._previous_render_frame = None
         self._painted_display = None
         self._painted_layers = ()
+        self._painted_layers_view = self._painted_overlay_view = None
         self._held_focus = None
         self._clear_focus_transition()
         self._view_generation += 1
@@ -1155,14 +1177,17 @@ class DigitalSlideCanvas(DocumentCanvas):
     def _clear_navigation_transition(self) -> None:
         self._navigation_transition_image = None
         self._navigation_transition_target = None
+        self._navigation_transition_view = None
 
     def _clear_focus_transition(self) -> None:
         self._focus_transition_frame = None
         self._focus_transition_image = None
         self._focus_transition_native_rect = None
+        self._focus_transition_index = None
 
     def _advance_view_generation(self, *, panning: bool = False) -> None:
         self._after_paint_request = None
+        self._painted_overlay_view = None
         self._view_generation += 1
         advance_generation = getattr(self._renderer, "advance_generation", None)
         if callable(advance_generation):
@@ -2481,9 +2506,12 @@ class DigitalSlideCanvas(DocumentCanvas):
             ),
         )
 
+    def _overlay_view(self, focus_index: int) -> _SlideOverlayView:
+        return _SlideOverlayView(focus_index, self._pan.x, self._pan.y, self._zoom)
+
     def _capture_navigation_transition(
         self,
-    ) -> tuple[QImage, QRectF] | None:
+    ) -> tuple[QImage, QRectF, _SlideOverlayView | None] | None:
         """Retain the current screen presentation without copying its pixels."""
 
         content = self._content_rect()
@@ -2504,7 +2532,7 @@ class DigitalSlideCanvas(DocumentCanvas):
                 height * self._zoom,
             )
             if target.intersects(content):
-                return QImage(frame.image), target
+                return QImage(frame.image), target, self._overlay_view(frame.focus_index)
         if (
             self._navigation_transition_image is not None
             and not self._navigation_transition_image.isNull()
@@ -2513,6 +2541,7 @@ class DigitalSlideCanvas(DocumentCanvas):
             return (
                 QImage(self._navigation_transition_image),
                 QRectF(self._navigation_transition_target),
+                self._navigation_transition_view,
             )
         if (
             self._image is not None
@@ -2528,7 +2557,7 @@ class DigitalSlideCanvas(DocumentCanvas):
                 native.height() * self._zoom,
             )
             if target.intersects(content):
-                return QImage(self._image), target
+                return QImage(self._image), target, self._overlay_view(self._native_frame_key[2])
         return None
 
     def move_viewport_by(self, dx: float, dy: float, *, throttled: bool = False) -> None:
@@ -2594,8 +2623,8 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._persist_view_state()
         self._advance_view_generation(panning=True)
         if use_atomic_native_preview and previous_handoff is not None and not self._waiting_for_focus():
-            self._navigation_transition_image = previous_handoff[0]
-            self._navigation_transition_target = previous_handoff[1]
+            (self._navigation_transition_image, self._navigation_transition_target,
+             self._navigation_transition_view) = previous_handoff
         self._request_interactive_frames(
             atomic_native_preview=use_atomic_native_preview,
         )
@@ -2605,7 +2634,8 @@ class DigitalSlideCanvas(DocumentCanvas):
                 and not self._frame_target_rect(self._previous_render_frame).contains(self._content_rect())):
             # A legacy slide may have no thumbnail and no loaded neighbour
             # yet. Keep the last intact presentation until real pixels arrive.
-            self._navigation_transition_image, self._navigation_transition_target = previous_handoff
+            (self._navigation_transition_image, self._navigation_transition_target,
+             self._navigation_transition_view) = previous_handoff
             self._spatial_frames = ()
         self._update_pixel_work_state()
         self._publish_viewport_state(throttled=throttled)
@@ -2658,9 +2688,11 @@ class DigitalSlideCanvas(DocumentCanvas):
         )
         handoff_image = self._focus_transition_image
         handoff_native_rect = self._focus_transition_native_rect
+        handoff_index = self._focus_transition_index
         if self._native_frame_key is not None and self._image is not None and not self._image.isNull():
             handoff_image = self._image
             handoff_native_rect = QRectF(*self._native_frame_key[:2], self._image.width(), self._image.height())
+            handoff_index = self._native_frame_key[2]
         self._focus_index = focus_index
         self._native_frame_key = None
         self._native_frame_pending_key = None
@@ -2669,6 +2701,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._focus_transition_frame = handoff_frame
         self._focus_transition_image = handoff_image
         self._focus_transition_native_rect = handoff_native_rect
+        self._focus_transition_index = handoff_index
         if self.large_area_browse_active():
             cached_preview = self._presentation_preview_cache.get(int(focus_index))
             self._presentation_preview_frame = (
@@ -2849,6 +2882,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         return None
 
     def _draw_base_image(self, painter: QPainter) -> QRectF:
+        self._painted_overlay_view = None
         content = self._content_rect()
         if self._slide_manifest is None or content.isEmpty():
             return QRectF()
@@ -2974,6 +3008,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         native_frame = current or (self._previous_render_frame if spatially_ready else None)
         handoff = self._focus_transition_frame
         visible = handoff or self._painted_display
+        overlay_view = self._overlay_view(self._focus_index)
         # When no matching thumbnail or neighbours exist, replay the previous
         # complete paint at its original screen positions. Never stretch a
         # partial tile across the missing area or mix two focus planes.
@@ -2991,10 +3026,12 @@ class DigitalSlideCanvas(DocumentCanvas):
             # and adjusting brightness for images it will entirely cover.
             draw_frame(current)
         elif hold:
+            overlay_view = self._painted_layers_view
             for destination, image in self._painted_layers:
                 draw_image(destination, image)
             target = content
         elif handoff is not None:
+            overlay_view = self._overlay_view(handoff.focus_index)
             if not spatially_ready:
                 preview = self._preview_for_focus(visible.focus_index)
                 if preview is not None:
@@ -3026,6 +3063,7 @@ class DigitalSlideCanvas(DocumentCanvas):
                     self._navigation_transition_image,
                 )
                 target = self._navigation_transition_target
+                overlay_view = self._navigation_transition_view
                 transition_active = True
 
             # Focus changes retain the last real presentation until the requested
@@ -3044,6 +3082,8 @@ class DigitalSlideCanvas(DocumentCanvas):
                     native.height() * self._zoom,
                 )
                 if transition_target.intersects(content):
+                    overlay_view = (self._overlay_view(self._focus_transition_index)
+                                    if self._focus_transition_index is not None else None)
                     draw_native_field(
                         transition_target,
                         self._focus_transition_image,
@@ -3101,12 +3141,17 @@ class DigitalSlideCanvas(DocumentCanvas):
             for region in self._spatial_frames:
                 draw_frame(region)
             draw_frame(self._render_frame)
+        # Real cached regions or a same-plane thumbnail can precede this
+        # generation's first complete frame. A blank loading surface cannot.
+        if layers:
+            self._painted_overlay_view = overlay_view
         if painted is not None and layers:
             # A mosaic can be the first paint of a new Z if XY changed after
             # delivery but before Qt repainted. Do not revert on the next tick.
             previous = self._painted_display
             self._painted_display = painted
             self._painted_layers = tuple(layers)
+            self._painted_layers_view = overlay_view
             if large_area and previous is not None and previous.focus_index != painted.focus_index:
                 QTimer.singleShot(0, self, self._notify_displayed_focus)
         scale_preview = getattr(self, "_scale_overlay_preview", None)
@@ -3505,6 +3550,10 @@ class DigitalSlideCanvas(DocumentCanvas):
             and event.button() == Qt.MouseButton.LeftButton
             and not self._pixel_pointer_event_allowed(event.position())
         ):
+            # The field may have moved during a handle drag. Do not leave
+            # the handle attached to the cursor after an unmeasurable release.
+            if professional is not None and professional.geometry_drag is not None:
+                professional.cancel()
             self._notify_vector_input_waiting()
             return
         previous = self._clamp_pointer_to_mounted_viewport
@@ -3781,6 +3830,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._spatial_coverage_complete = False
         self._painted_display = None
         self._painted_layers = ()
+        self._painted_layers_view = self._painted_overlay_view = None
         self._held_focus = None
         self._previous_render_frame = None
         self._clear_focus_transition()

@@ -300,7 +300,7 @@ class CanvasSelectionRef:
 @dataclass(frozen=True, slots=True)
 class _LabelMenuPress:
     position: QPointF
-    open_menu: Callable[[QPoint], None]
+    open_menu: Callable[[QPoint], None] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -4650,7 +4650,8 @@ class DocumentCanvas(QWidget):
         mapped = self._paint_context().widget_to_image_transform.map(position)
         return Point(mapped.x(), mapped.y())
 
-    def _defer_label_menu(self, position: QPointF, open_menu: Callable[[QPoint], None]) -> None:
+    def _defer_right_press(self, position: QPointF, open_menu: Callable[[QPoint], None] | None = None) -> None:
+        """A short click can open a label menu. Only a drag should start panning."""
         self._label_menu_press = _LabelMenuPress(QPointF(position), open_menu)
 
     def _handle_label_menu_press(self, event: QMouseEvent, *, released: bool = False) -> bool:
@@ -4673,7 +4674,8 @@ class DocumentCanvas(QWidget):
         event.accept()
         if released:
             self._label_menu_press = None
-            press.open_menu(event.globalPosition().toPoint())
+            if press.open_menu is not None:
+                press.open_menu(event.globalPosition().toPoint())
         return True
 
     def _measurement_annotation_mouse_press(self, event) -> bool:
@@ -4686,7 +4688,7 @@ class DocumentCanvas(QWidget):
             return False
         measurement, rect = hit
         if event.button() == Qt.MouseButton.RightButton:
-            self._defer_label_menu(
+            self._defer_right_press(
                 event.position(), partial(self._measurement_annotation_context_menu, measurement)
             )
             return True
@@ -4931,6 +4933,8 @@ class DocumentCanvas(QWidget):
             self._label_menu_press is not None or self._annotation_drag is not None
         ):
             self._cancel_measurement_label_gesture()
+            # Esc also cancels an active pick before its right drag has begun.
+            self._professional_canvas_event("key_press", event)
             event.accept()
             return
         if self._professional_canvas_event("key_press", event):
@@ -5008,6 +5012,9 @@ class DocumentCanvas(QWidget):
         super().keyPressEvent(event)
 
     def keyReleaseEvent(self, event) -> None:
+        if self._professional_canvas_event("key_release", event):
+            event.accept()
+            return
         if event.key() == Qt.Key.Key_Alt:
             self._refresh_extension_hover(extend=False)
         if event.key() == Qt.Key.Key_Space and not getattr(event, "isAutoRepeat", lambda: False)():
@@ -5227,6 +5234,7 @@ class DocumentCanvas(QWidget):
         self._set_active_snap_candidate(None)
         self._panning = True
         self._pan_button = button
+        self._professional_canvas_event("pan_started", button)
         self._pan_drag_unsnapped = Point(self._pan.x, self._pan.y)
         dpr = max(1.0, float(self.devicePixelRatioF()))
         scaled_x = float(self._pan.x) * dpr
@@ -6077,6 +6085,7 @@ class DocumentCanvas(QWidget):
             elif not self._space_pressed:
                 self._temporary_grab_active = False
             self._update_cursor()
+            self._professional_canvas_event("pan_finished", event)
             # Intermediate pan frames deliberately avoid warming the tile
             # cache. Once motion stops, request exactly one current-view frame.
             self.update()
@@ -6532,6 +6541,8 @@ class DocumentCanvas(QWidget):
                 self._view_transform_timer.start()
             return
         snapshot = self.viewport_snapshot()
+        if snapshot is not None:
+            self._professional_canvas_event("view_changed", snapshot)
         if zoom_changed:
             self.viewZoomChanged.emit(self.view_zoom())
         if snapshot is None or snapshot == self._last_view_transform_snapshot:

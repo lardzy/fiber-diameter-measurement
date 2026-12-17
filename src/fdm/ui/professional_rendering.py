@@ -38,6 +38,47 @@ def result_caption(definition, result, index: int, *, decimals: int, style=None)
     return f"{prefix}{name}{symbol}{value}"
 
 
+def draw_point_line_preview(painter, result, transform, cursor, bounds, style):
+    """Draw the third-point construction without creating selectable labels."""
+    painter.save()
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        accent = QColor("#48dace" if result.valid else "#ef805e")
+        for primitive in result.geometry:
+            if primitive.role == "source":
+                pen = QPen(QColor("#ffce60"), 1.5, Qt.PenStyle.DashLine)
+            else:
+                pen = QPen(accent, 1.5, Qt.PenStyle.DotLine if primitive.role == "witness" else Qt.PenStyle.SolidLine)
+            painter.setPen(pen)
+            painter.drawPolyline(QPolygonF([transform(p) for p in primitive.points_px]))
+        painter.setPen(QPen(accent, 1.5))
+        painter.drawEllipse(cursor, 3., 3.)
+
+        parts = []
+        for metric in result.metrics:
+            number, unit = style.display_value(metric.value, metric.unit)
+            parts.append(f"{metric.label} {format_measurement_label_value(number, unit, style.decimals)}")
+        text = " · ".join(parts) if result.valid else result.reason
+        # Keep the readout away from the cursor, including at viewport edges.
+        fm = painter.fontMetrics()
+        text = fm.elidedText(text, Qt.TextElideMode.ElideRight, max(0, int(bounds.width()) - 24))
+        width, height = fm.horizontalAdvance(text) + 16, fm.height() + 8
+        x, y = cursor.x() + 14, cursor.y() + 14
+        if x + width > bounds.right():
+            x = cursor.x() - width - 14
+        if y + height > bounds.bottom():
+            y = cursor.y() - height - 14
+        rect = QRectF(max(bounds.left(), x), max(bounds.top(), y), width, height)
+        painter.setBrush(QColor(25, 31, 39, 230))
+        painter.setPen(QPen(accent, 1.))
+        painter.drawRoundedRect(rect, 4., 4.)
+        painter.setPen(Qt.GlobalColor.white)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+    finally:
+        painter.restore()
+
+
 def effective_definition(settings, definition, layout=None):
     layout = layout or definition.annotation_layout or MeasurementAnnotationLayout.legacy_professional()
     if settings is not None:

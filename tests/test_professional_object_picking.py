@@ -152,7 +152,8 @@ def test_circular_landmarks_use_calibrated_plane_and_snap_filter(mounted_window)
     feature = doc.professional_features[0]
     geometry = resolve_feature(doc, feature)
     landmarks = professional_landmarks(geometry, (doc.calibration.pixel_size_x, doc.calibration.pixel_size_y))
-    assert landmarks["circle:quadrant:1"][1] == Point(80, 120)
+    quadrant = landmarks["circle:quadrant:1"][1]
+    assert (quadrant.x, quadrant.y) == pytest.approx((80, 120), abs=1e-10)
     controller.canvas._object_snap_engine.update_settings(ObjectSnapSettings(enabled_kinds=frozenset({SnapKind.CENTER})))
     candidate = controller.canvas._query_object_snap(Point(80.1, 90))
     assert candidate.feature_key == "circle:center"

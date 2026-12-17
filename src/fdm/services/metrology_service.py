@@ -432,9 +432,24 @@ def feature_overlay(document: Any, feature: MeasurementFeature | str) -> tuple[M
 
 
 def evaluate_measurement(document: Any, definition: MeasurementDefinition, *, resolved_features: dict[str, ResolvedMeasurementFeature] | None = None) -> MeasurementResult:
+    features = [resolved_features.get(feature_id) if resolved_features is not None else resolve_feature(document, feature_id) for feature_id in definition.feature_ids]
+    return _evaluate_resolved(document, definition.kind, features, definition.parameters, definition=definition)
+
+
+def preview_measurement(document: Any, kind: str, features: Iterable[ResolvedMeasurementFeature],
+                        *, parameters: dict[str, Any] | None = None) -> MeasurementResult:
+    """Evaluate the active draft's resolved slots without scanning saved features.
+
+    The canvas owns draft focus and source validation. Only evaluate_measurement
+    validates a definition for a document, including its persisted source layers.
+    """
+    return _evaluate_resolved(document, kind, tuple(features), parameters or {})
+
+
+def _evaluate_resolved(document, kind, features, params, *, definition=None) -> MeasurementResult:
+    identity = definition.id if definition is not None else "preview"
     scale = calibration_scale(document)
     unit = document.calibration.unit if document.calibration else "px"
-    features = [resolved_features.get(feature_id) if resolved_features is not None else resolve_feature(document, feature_id) for feature_id in definition.feature_ids]
     geometry: list[MeasurementPrimitive] = []
     metrics: list[MeasurementMetric] = []
     anchor = Point(0, 0)
@@ -449,20 +464,19 @@ def evaluate_measurement(document: Any, definition: MeasurementDefinition, *, re
         geometry.append(MeasurementPrimitive(kind, tuple(_pixel(p, scale) for p in points), role))
 
     try:
-        if definition.image_id != document.id:
+        if definition is not None and definition.image_id != document.id:
             raise ValueError("测量所属图像不匹配")
         if any(feature is None or not feature.valid for feature in features):
             errors = [feature.error if feature is not None else "来源特征不存在" for feature in features if feature is None or not feature.valid]
-            return MeasurementResult(definition.id, "invalid", "；".join(errors))
-        source_rows = [document.get_professional_feature(feature_id) for feature_id in definition.feature_ids]
-        layers = {row.focus_index for row in source_rows if row is not None and row.focus_index is not None}
-        if document.is_digital_slide() and (definition.focus_index is None or any(row is not None and row.focus_index is None for row in source_rows)):
-            raise ValueError("数字切片测量缺少来源焦层，不能用于当前层的有效测量")
-        if len(layers) > 1 or (definition.focus_index is not None and layers and layers != {definition.focus_index}):
-            raise ValueError("同一测量不能混合不同焦层的来源")
+            return MeasurementResult(identity, "invalid", "；".join(errors))
+        if definition is not None:
+            source_rows = [document.get_professional_feature(feature_id) for feature_id in definition.feature_ids]
+            layers = {row.focus_index for row in source_rows if row is not None and row.focus_index is not None}
+            if document.is_digital_slide() and (definition.focus_index is None or any(row is not None and row.focus_index is None for row in source_rows)):
+                raise ValueError("数字切片测量缺少来源焦层，不能用于当前层的有效测量")
+            if len(layers) > 1 or (definition.focus_index is not None and layers and layers != {definition.focus_index}):
+                raise ValueError("同一测量不能混合不同焦层的来源")
         quality["features"] = {feature.feature_id: feature.quality for feature in features if feature.quality}
-        kind = definition.kind
-        params = definition.parameters
         if "supplement" in params and type(params["supplement"]) is not bool:
             raise ValueError("补角参数必须是布尔值")
         counts = {
@@ -488,6 +502,22 @@ def evaluate_measurement(document: Any, definition: MeasurementDefinition, *, re
             foot = _foot(point, line, kind == "point_segment_distance")
             metric("distance", "点到线段距离" if kind == "point_segment_distance" else "点到直线垂距", _distance(point, foot))
             draw(line, "source"); draw((point, foot)); anchor = _mid(point, foot)
+        elif kind == "parallel_distance" and features[1].kind == "point":
+            # The through point is the only independent control on the second
+            # line. Derive the line and the physical normal anew on every edit.
+            base, through = _line(features[0]), _point(features[1])
+            foot = _foot(through, base)
+            half_span = (_array(base[1]) - _array(base[0])) / 2
+            parallel = (_p(_array(through) - half_span), _p(_array(through) + half_span))
+            metric("distance", "平行间距", _distance(foot, through))
+            quality["constraint"] = "parallel_through_point"
+            draw(base, "source")
+            draw(parallel, "source")
+            nearest = _foot(through, base, segment=True)
+            if nearest != foot:
+                draw((nearest, foot), "witness")
+            draw((foot, through))
+            anchor = _mid(foot, through)
         elif kind == "parallel_distance":
             line_a, line_b = _line(features[0]), _line(features[1])
             u, v = _direction(*line_a), _direction(*line_b)
@@ -503,9 +533,15 @@ def evaluate_measurement(document: Any, definition: MeasurementDefinition, *, re
             draw(line_a, "source"); draw(line_b, "source"); draw((a, b)); anchor = _mid(a, b)
         elif kind == "projection":
             if len(features) == 2:
-                a, b = _line(features[0]); baseline = _line(features[1])
+                a, b = _line(features[0])
             else:
-                a, b, baseline = _point(features[0]), _point(features[1]), _line(features[2])
+                a, b = _point(features[0]), _point(features[1])
+            if features[-1].kind == "point":
+                baseline = (a, _point(features[-1]))
+                quality["constraint"] = "projection_from_start"
+                draw((a, b), "source")
+            else:
+                baseline = _line(features[-1])
             direction = _direction(*baseline)
             projected = float((_array(b) - _array(a)) @ direction)
             end = _p(_array(a) + direction * projected)
@@ -615,12 +651,19 @@ def evaluate_measurement(document: Any, definition: MeasurementDefinition, *, re
                 metric("length", "长度", length); draw(points, kind="polyline")
             anchor = Point(sum(p.x for p in points) / len(points), sum(p.y for p in points) / len(points))
         elif kind == "coordinates":
-            point, origin, baseline = _point(features[0]), _point(features[1]), _line(features[2])
+            point, origin = _point(features[0]), _point(features[1])
+            if features[2].kind == "point":
+                baseline = (origin, _point(features[2]))
+                quality["constraint"] = "coordinates_from_origin"
+            else:
+                baseline = _line(features[2])
             u = _direction(*baseline); v = np.array((-u[1], u[0])); delta = _array(point) - _array(origin)
             x, y = float(delta @ u), float(delta @ v)
             metric("x", "相对 X", x); metric("y", "相对 Y", y)
             projected = _p(_array(origin) + x * u)
             draw((origin, projected, point), kind="polyline"); draw(baseline, "source"); anchor = point
+            if features[2].kind == "point":
+                draw((origin, _p(_array(origin) + v * _distance(*baseline))), "source")
             quality["coordinate_basis"] = "辅助几何相对坐标；不是样品台坐标"
         elif kind == "width":
             points = features[0].points
@@ -647,9 +690,9 @@ def evaluate_measurement(document: Any, definition: MeasurementDefinition, *, re
             if not selected:
                 raise ValueError("所选指标不适用于当前测量")
             metrics = selected + [item for item in metrics if item.key != chosen]
-        return MeasurementResult(definition.id, "ready", metrics=tuple(metrics), anchor_px=_pixel(anchor, scale), geometry=tuple(geometry), quality=quality)
+        return MeasurementResult(identity, "ready", metrics=tuple(metrics), anchor_px=_pixel(anchor, scale), geometry=tuple(geometry), quality=quality)
     except (ValueError, TypeError, KeyError, IndexError, np.linalg.LinAlgError) as error:
-        return MeasurementResult(definition.id, "invalid", str(error), anchor_px=_pixel(anchor, scale), quality=quality)
+        return MeasurementResult(identity, "invalid", str(error), anchor_px=_pixel(anchor, scale), quality=quality)
 
 
 def evaluate_document(document: Any) -> dict[str, MeasurementResult]:

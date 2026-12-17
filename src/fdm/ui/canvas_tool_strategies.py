@@ -9,6 +9,14 @@ from fdm.geometry import Line, Point, clamp, distance, line_length, snap_to_pixe
 ImageSize = tuple[int, int]
 
 
+def lock_line_axis(anchor: Point, cursor: Point, *, snap_free_axis: bool = False) -> Point:
+    """Choose the closest axis before rounding, and keep the anchor exact."""
+    free = snap_to_pixel_center(cursor) if snap_free_axis else cursor
+    if abs(cursor.x - anchor.x) >= abs(cursor.y - anchor.y):
+        return Point(free.x, anchor.y)
+    return Point(anchor.x, free.y)
+
+
 class CanvasToolStrategy(Protocol):
     tool_modes: tuple[str, ...]
 
@@ -47,12 +55,7 @@ class LineToolStrategy:
         fixed = snap_to_pixel_center(anchor) if snap_to_pixel and snap_anchor else anchor
         moving = candidate
         if constrain_axis:
-            dx = moving.x - fixed.x
-            dy = moving.y - fixed.y
-            if abs(dx) >= abs(dy):
-                moving = Point(moving.x, fixed.y)
-            else:
-                moving = Point(fixed.x, moving.y)
+            moving = lock_line_axis(fixed, moving)
         if snap_to_pixel:
             moving = snap_to_pixel_center(moving)
         fixed = clamp_point_to_image(

@@ -32,12 +32,14 @@ from fdm.ui.professional_rendering import (presentation_result,
 
 # Each slot is either a live reference selected explicitly or a sequence of
 # image-space points. -1 means an explicit Enter/Finish terminates the sequence.
+# ("line", 1) accepts a whole line, or one point when earlier slots already
+# supply the direction (parallel) or the origin (projection / coordinates).
 TOOLS = {
     "distance": ("两点距离 / X、Y 分量", (("line", 2),)),
     "point_line_distance": ("点到直线垂距", (("point", 1), ("line", 2))),
     "point_segment_distance": ("点到线段最短距离", (("point", 1), ("line", 2))),
-    "parallel_distance": ("平行线间距", (("line", 2), ("line", 2))),
-    "projection": ("沿基准方向投影", (("line", 2), ("line", 2))),
+    "parallel_distance": ("平行线间距", (("line", 2), ("line", 1))),
+    "projection": ("沿基准方向投影", (("line", 2), ("line", 1))),
     "angle": ("三点角（中点为顶点）", (("polyline", 3),)),
     "line_angle": ("两直线夹角", (("line", 2), ("line", 2))),
     "circle": ("三点圆：半径 / 直径 / 圆心", (("circle", 3),)),
@@ -47,7 +49,7 @@ TOOLS = {
     "point_circle_distance": ("点到圆边界", (("point", 1), ("circle", 3))),
     "polyline": ("折线长度", (("polyline", -1),)),
     "polygon": ("多边形面积 / 周长", (("polygon", -1),)),
-    "coordinates": ("相对坐标：目标 / 原点 / 方向", (("point", 1), ("point", 1), ("line", 2))),
+    "coordinates": ("相对坐标：目标 / 原点 / 方向", (("point", 1), ("point", 1), ("line", 1))),
     "fit_line": ("手动多点拟合直线", (("fit_line", -1),)),
     "fit_circle": ("手动多点拟合圆", (("fit_circle", -1),)),
     "caliper_line": ("直线卡尺：带状找边", (("line", 2),)),
@@ -67,13 +69,19 @@ TOOL_GROUPS = {
 SOURCE_TITLES = {
     "point_line_distance": ("目标点", "基准线"),
     "point_segment_distance": ("目标点", "基准线段"),
-    "parallel_distance": ("第一条直线", "第二条直线"),
+    "parallel_distance": ("基准线", "平行线"),
     "projection": ("待测线段", "投影基准线"),
     "line_angle": ("第一条直线", "第二条直线"),
     "circle_center_distance": ("第一个圆", "第二个圆"),
     "circle_gap": ("第一个圆", "第二个圆"),
     "point_circle_distance": ("目标点", "基准圆"),
     "coordinates": ("目标点", "坐标原点", "方向基准线"),
+}
+
+POINT_LINE_PROMPTS = {
+    "parallel_distance": "点一下确定平行线位置",
+    "projection": "从线段起点指定投影正方向",
+    "coordinates": "从原点指定 X 轴正方向",
 }
 
 
@@ -275,7 +283,9 @@ class ProfessionalPanel(QWidget):
         titles = SOURCE_TITLES.get(key, ("测量来源",))
         for index, box in enumerate(self.sources):
             previous = box.currentData()
-            box.blockSignals(True); box.clear(); box.addItem("在画布选择", None)
+            box.blockSignals(True); box.clear()
+            via_point = index < len(slots) and slots[index] == ("line", 1)
+            box.addItem(POINT_LINE_PROMPTS[key] if via_point else "在画布选择", None)
             visible = index < len(slots) and not key.startswith("caliper_")
             self.form.setRowVisible(box, visible)
             if visible and document is not None:

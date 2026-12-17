@@ -82,8 +82,13 @@ def test_mount_computes_identity_off_gui_without_pixel_reads_or_persistent_chang
     monkeypatch.setattr(DigitalSlideStore, "list_tile_descriptors", descriptors)
     monkeypatch.setattr(DigitalSlideStore, "read_tile_image", forbidden)
     canvas = DigitalSlideCanvas()
+    # Showing the deferred tab starts verification. Keep the independent
+    # raster renderer out of this metadata-only check.
+    monkeypatch.setattr(canvas, "_start_renderer", lambda: None)
     try:
         canvas.set_slide_document(document, store, defer_rendering=True)
+        assert not document.professional_source_revision_pending and not descriptor_threads
+        canvas.show()
         assert document.professional_source_revision_pending
         wait_until(desktop_application, lambda: not document.professional_source_revision_pending)
         assert document.professional_source_revision == expected
@@ -116,6 +121,8 @@ def test_reopen_same_source_is_stable_and_late_generation_cannot_overwrite_new_d
     canvas = DigitalSlideCanvas()
     try:
         canvas.set_slide_document(first, first_store, defer_rendering=True)
+        assert not first.professional_source_revision_pending
+        canvas.show()
         wait_until(desktop_application, blocked.is_set)
         old_generation = canvas._professional_source_generation
         canvas.set_slide_document(second, second_store, defer_rendering=True)
