@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+import logging
 import math
 import threading
 import time
@@ -25,6 +26,19 @@ from .selection_retention import FieldEndCause, SelectionRetention
 from .evidence_options import measurement_evidence_points
 from .performance import LivePerformanceDiagnostics
 from .range_decisions import RangeDecision, RangeRuleStore, range_side, limits_identity
+
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _frame_pixels(frame):
+    """Return raw pixel ndarray from a FrameHandle (or compatible mock)."""
+    if frame is None:
+        return None
+    pixels = getattr(frame, "pixels", None)
+    if pixels is not None:
+        return pixels
+    return getattr(frame, "image", None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,8 +234,7 @@ class LiveExperimentController(QObject):
         # A modal sample change holds unfinished measurements. Accepted records
         # can still receive completion from the asynchronous evidence writer.
         self.hold_measurement_results = False
-        from fdm.services.diameter_candidate_triage import LongitudinalMaterialPrototypeBank
-        self.material_prototypes = LongitudinalMaterialPrototypeBank()
+        self._material_prototype_banks: dict[tuple[str, str], object] = {}
         self._poll_wake_lock = threading.Lock()
         self._poll_wake_pending = False
         self._completionAvailable.connect(self._drain_poll_wake, Qt.ConnectionType.QueuedConnection)
@@ -1154,6 +1167,14 @@ class LiveExperimentController(QObject):
         self._set_classification_state(intent, "accepted", record.id)
         if evidence.get("state") == "pending":
             self._evidence_records.setdefault(evidence.get("evidence_id", intent.token.frame.frame_id), []).append(record.id)
+        self._record_prototype_example(
+            intent.token.frame,
+            result.get("start"),
+            result.get("end"),
+            record,
+        )
+        if self._automatic_context and self.candidates:
+            self._refresh_candidate_material_suggestions(self._automatic_context)
         self.recordAccepted.emit(record)
         self.changed.emit()
         return record
@@ -1896,26 +1917,114 @@ class LiveExperimentController(QObject):
             candidate.setdefault("state", "available")
             candidate.setdefault("record_id", None)
 
+    def _material_prototype_bank(self, operator_id=None, direction=None):
+        from fdm.services.diameter_candidate_triage import LongitudinalMaterialPrototypeBank
+        op_id = str(operator_id or self.session.active_operator_id or "")
+        dir_key = str(direction or self.session.active_direction or "")
+        key = (op_id, dir_key)
+        bank = self._material_prototype_banks.get(key)
+        if bank is None:
+            bank = LongitudinalMaterialPrototypeBank()
+            self._material_prototype_banks[key] = bank
+        return bank
+
+    @property
+    def material_prototypes(self):
+        return self._material_prototype_bank()
+
+    def _record_prototype_example(self, frame, start, end, record) -> bool:
+        frame_img = _frame_pixels(frame)
+        if frame_img is None or not start or not end or not getattr(record, "material_id", None):
+            return False
+        try:
+            op = self.session.operators.get(record.operator_id)
+            mat_name = next(
+                (m.name for m in op.materials[record.direction] if m.id == record.material_id),
+                record.material_id,
+            ) if op else record.material_id
+            bank = self._material_prototype_bank(record.operator_id, record.direction)
+            bank.add_confirmed_example(
+                frame_img,
+                start,
+                end,
+                record.material_id,
+                mat_name,
+            )
+            return True
+        except Exception:
+            _LOGGER.warning("更新少样本材质原型失败（不影响正常计量入账）。", exc_info=True)
+            return False
+
+    def _refresh_candidate_material_suggestions(self, context) -> bool:
+        if not self.candidates or not context:
+            return False
+        frame = getattr(context.get("token"), "frame", None)
+        image = _frame_pixels(frame)
+        if image is None:
+            return False
+        bank = self._material_prototype_bank(context.get("operator_id"), context.get("direction"))
+        if bank.class_count() < 2:
+            return False
+        active_indices: list[int] = []
+        chords: list[tuple] = []
+        for idx, cand in enumerate(self.candidates):
+            if cand.get("state") != "available":
+                continue
+            triage = cand.get("ai_triage")
+            if isinstance(triage, dict) and triage.get("default_fold"):
+                continue
+            p1 = cand.get("start") or cand.get("p1")
+            p2 = cand.get("end") or cand.get("p2")
+            if p1 and p2:
+                active_indices.append(idx)
+                chords.append((p1, p2))
+        if not active_indices:
+            return False
+        try:
+            preds = bank.predict_batch(image, chords)
+        except Exception:
+            _LOGGER.warning("刷新同视场少样本材质预分类建议失败。", exc_info=True)
+            return False
+        updated = False
+        for idx, (mid, mname, conf) in zip(active_indices, preds):
+            triage = self.candidates[idx].get("ai_triage")
+            if not isinstance(triage, dict):
+                continue
+            if (
+                triage.get("suggested_material_id") != mid
+                or triage.get("suggested_material_name") != mname
+                or triage.get("material_confidence") != conf
+            ):
+                triage["suggested_material_id"] = mid
+                triage["suggested_material_name"] = mname
+                triage["material_confidence"] = conf
+                updated = True
+        return updated
+
     def _attach_candidate_triage(self, context):
         if not self.candidates:
             return
         token = (context or {}).get("token")
         frame = getattr(token, "frame", None)
-        image = getattr(frame, "image", None)
+        image = _frame_pixels(frame)
         if image is None:
             return
         try:
             from fdm.services.diameter_candidate_triage import triage_diameter_candidates
+            bank = self._material_prototype_bank(
+                (context or {}).get("operator_id"),
+                (context or {}).get("direction"),
+            )
             triages = triage_diameter_candidates(
                 image,
                 self.candidates,
-                material_prototypes=self.material_prototypes,
+                material_prototypes=bank,
             )
             for candidate, triage in zip(self.candidates, triages):
                 candidate["ai_triage"] = triage
         except Exception:
             # Never block automatic metrology if optional triage encounters unexpected frame formats.
-            pass
+            _LOGGER.warning("执行全图候选 AI 初筛失败（已保留原始候选）。", exc_info=True)
 
     def sync_candidate_records(self):
         """Undo/delete expose a candidate again; redo restores its record link."""
@@ -2104,23 +2213,13 @@ class LiveExperimentController(QObject):
             if evidence.get("state") == "pending":
                 self._evidence_records.setdefault(evidence.get("evidence_id", context["token"].frame.frame_id), []).append(record.id)
             frame_obj = getattr(context.get("token"), "frame", None)
-            frame_img = getattr(frame_obj, "image", None)
-            if frame_img is not None and original.get("start") and original.get("end") and record.material_id:
-                try:
-                    op = self.session.operators.get(record.operator_id)
-                    mat_name = next(
-                        (m.name for m in op.materials[record.direction] if m.id == record.material_id),
-                        record.material_id,
-                    ) if op else record.material_id
-                    self.material_prototypes.add_confirmed_example(
-                        frame_img,
-                        original["start"],
-                        original["end"],
-                        record.material_id,
-                        mat_name,
-                    )
-                except Exception:
-                    pass
+            self._record_prototype_example(
+                frame_obj,
+                original.get("start"),
+                original.get("end"),
+                record,
+            )
+        self._refresh_candidate_material_suggestions(context)
         for record, (_, result) in zip(records, intents):
             if result.get("_candidate_point_selection") and record.field_id == self.field_id:
                 self.selection_retention.remember(record)

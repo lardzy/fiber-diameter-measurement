@@ -526,12 +526,26 @@ def _triage_single_candidate(
         if float(np.mean(in_bounds)) >= 0.85:
             ring_vals = _bilinear_sample(bg_diff, rx, ry).max(axis=0)
             ring_cov = float(np.mean(ring_vals > 34.0))
-            # Specific check at axial ends (±0.5 * width along tangent)
+            # Specific check at axial ends (±0.5 * width along tangent) AND exterior beyond the rim
+            # (a true bubble terminates at ±r_b so ±1.45..2.0*r_b along the tangent returns to background,
+            # whereas a continuous dark/scaly wool fiber stays dark along the tangent!).
             ax_end_xs = mid[0] + np.outer(np.array([-1.0, 1.0]), r_b * radii_f) * tangent[0]
             ax_end_ys = mid[1] + np.outer(np.array([-1.0, 1.0]), r_b * radii_f) * tangent[1]
             ax_ends = _bilinear_sample(bg_diff, ax_end_xs, ax_end_ys).max(axis=1)
+            out_radii = np.array([1.45, 1.75, 2.05], dtype=np.float64)
+            out_xs = mid[0] + np.outer(np.array([-1.0, 1.0]), r_b * out_radii) * tangent[0]
+            out_ys = mid[1] + np.outer(np.array([-1.0, 1.0]), r_b * out_radii) * tangent[1]
+            out_in_bounds = (out_xs >= 1.0) & (out_xs < w - 1.0) & (out_ys >= 1.0) & (out_ys < h - 1.0)
+            out_vals = _bilinear_sample(bg_diff, out_xs, out_ys)
+            out_max_med = (
+                float(np.max(np.median(out_vals, axis=1)))
+                if bool(np.all(out_in_bounds))
+                else 0.0
+            )
             center_dark = float(_bilinear_sample(bg_diff, np.array([mid[0]]), np.array([mid[1]]))[0])
-            if ring_cov >= 0.80 and float(np.min(ax_ends)) > 36.0 and center_dark < float(np.min(ax_ends)) - 16.0:
+            min_ax_end = float(np.min(ax_ends))
+            terminates_axially = out_max_med < min(36.0, min_ax_end * 0.58)
+            if ring_cov >= 0.80 and min_ax_end > 36.0 and center_dark < min_ax_end - 16.0 and terminates_axially:
                 return _build_triage_record(
                     category=CATEGORY_DEBRIS_DEFOCUS,
                     reason_code="circular_air_bubble",

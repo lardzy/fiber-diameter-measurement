@@ -247,10 +247,10 @@ class CandidatesModel(QAbstractTableModel):
             record = self.accepted_record(index.row())
             value = (f"原候选测值 {original:.4f} μm；当前记录 {record.diameter_um:.4f} μm。修订不会改变原始测量几何。"
                      if record is not None else f"候选测值 {original:.4f} μm，尚未入账。")
-            return "\n".join(filter(None, (value, candidate_diagnostic_text(self.candidates[index.row()]))))
+            return "\n".join(filter(None, (value, candidate_diagnostic_text(self.candidates[index.row()], scale_um_per_px=self.scale))))
         if role == Qt.ItemDataRole.ToolTipRole:
             from fdm.ui.optical_diagnostics import candidate_diagnostic_text
-            return candidate_diagnostic_text(self.candidates[index.row()]) or None
+            return candidate_diagnostic_text(self.candidates[index.row()], scale_um_per_px=self.scale) or None
         if role == Qt.ItemDataRole.DisplayRole:
             material = self.assigned_material(index.row())
             cand = self.candidates[index.row()]
@@ -2036,8 +2036,21 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         self.hide_folded_artifacts_checkbox.setEnabled(stats["folded"] > 0)
         apply_btn = getattr(self, "apply_ai_material_button", None)
         if apply_btn is not None:
-            apply_btn.setVisible(stats["material_suggested"] > 0)
-            apply_btn.setText(f"采纳预分类 ({stats['material_suggested']})")
+            valid_ids = {m.id for m in self.candidate_model.materials}
+            actionable = 0
+            for row, cand in enumerate(candidates):
+                if self._is_row_folded_artifact(row) or row in self.candidate_model.excluded:
+                    continue
+                if not self.candidate_model.available(row):
+                    continue
+                if self.candidate_model.material_id(row) is not None:
+                    continue
+                triage = cand.get("ai_triage")
+                mid = triage.get("suggested_material_id") if isinstance(triage, dict) else None
+                if mid and mid in valid_ids:
+                    actionable += 1
+            apply_btn.setVisible(actionable > 0)
+            apply_btn.setText(f"采纳预分类 ({actionable})")
 
     def _apply_ai_material_suggestions(self) -> None:
         valid_ids = {m.id for m in self.candidate_model.materials}
@@ -2054,6 +2067,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             if mid and mid in valid_ids:
                 if self.candidate_model.setData(self.candidate_model.index(row, 3), mid, Qt.ItemDataRole.EditRole):
                     applied += 1
+        self._apply_candidate_triage_visibility()
         if applied:
             self.statusBar().showMessage(f"已为 {applied} 条未赋类候选填入少样本材质建议，请核对后确认。", 6000)
 

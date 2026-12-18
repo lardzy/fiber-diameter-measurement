@@ -18,7 +18,7 @@ _WARNINGS = {
 }
 
 
-def candidate_diagnostic_text(candidate):
+def candidate_diagnostic_text(candidate, *, scale_um_per_px: float | None = None):
     """Quality features describe evidence; they are never an accuracy score."""
     diagnostic = candidate.get("diagnostics") or {}
     features = candidate.get("quality_features") or diagnostic.get("quality_features") or {}
@@ -42,7 +42,7 @@ def candidate_diagnostic_text(candidate):
     triage = candidate.get("ai_triage")
     if isinstance(triage, dict):
         from fdm.services.diameter_candidate_triage import triage_diagnostic_lines
-        lines.extend(triage_diagnostic_lines(triage))
+        lines.extend(triage_diagnostic_lines(triage, scale_um_per_px=scale_um_per_px))
     if lines:
         lines.append("这些指标用于复核，不代表测量准确率；可继续人工确认。")
     return "\n".join(lines)
@@ -51,10 +51,12 @@ def candidate_diagnostic_text(candidate):
 def record_diagnostic_text(record):
     provenance = record.provenance or {}
     details = dict(provenance.get("candidate_diagnostics") or {})
-    for key in ("structure", "quality_features", "warning_codes", "conflicts_with"):
+    for key in ("structure", "quality_features", "warning_codes", "conflicts_with", "ai_triage"):
         if key in provenance:
             details[key] = provenance[key]
-    return candidate_diagnostic_text(details)
+    cal = provenance.get("calibration")
+    scale_um = cal.get("x_um") if isinstance(cal, dict) else None
+    return candidate_diagnostic_text(details, scale_um_per_px=scale_um)
 
 
 def flat_field_status_text(diagnostics):

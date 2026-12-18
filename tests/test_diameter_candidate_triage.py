@@ -253,3 +253,123 @@ def test_workspace_triage_bar_fold_reveal_and_accept_material(desktop_applicatio
         ws.close()
         host.close()
         desktop_application.processEvents()
+
+
+def test_triage_works_on_readonly_framehandle_pixels_all_formats() -> None:
+    """Real FrameHandle.snapshot sets pixels.flags.writeable=False and supports BGR/GRAY/BGRA."""
+    from fdm.live_experiment.frames import FrameHandle
+
+    bgr = _make_brightfield_canvas(h=220, w=320)
+    cand = _draw_translucent_fiber(bgr, y_center=110, width_px=28, x0=40, x1=280)
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    bgra = cv2.cvtColor(bgr, cv2.COLOR_BGR2BGRA)
+    cands = [cand]
+
+    for arr, fmt in ((bgr, "BGR"), (gray, "GRAY"), (bgra, "BGRA")):
+        fh = FrameHandle.snapshot(arr, source_id="test", pixel_format=fmt)
+        assert fh.pixels.flags.writeable is False
+        bank = LongitudinalMaterialPrototypeBank()
+        bank.add_confirmed_example(fh.pixels, cand["start"], cand["end"], "wool", "羊毛")
+        bank.add_confirmed_example(fh.pixels, [200.0, 96.0], [200.0, 124.0], "poly", "涤纶")
+        triages = triage_diameter_candidates(fh.pixels, cands, material_prototypes=bank)
+        assert len(triages) == 1
+        assert triages[0]["category"] == CATEGORY_VALID_SINGLE
+
+
+def test_controller_end_to_end_framehandle_pixels_triage_and_live_prototype_refresh(desktop_application) -> None:
+    """End-to-end check on real LiveExperimentController + immutable FrameHandle.pixels:
+    1. _attach_candidate_triage reads frame.pixels (not missing frame.image).
+    2. Accepting candidates learns prototypes from frame.pixels and refreshes remaining same-field candidates.
+    3. Accepted record preserves ai_triage in record_diagnostic_text with μm calibration.
+    4. Prototype bank is isolated per (operator_id, direction).
+    """
+    from fdm.live_experiment.controller import CalibrationSnapshot, LiveExperimentController
+    from fdm.live_experiment.frames import FrameHandle, PresentedFrameToken
+    from fdm.live_experiment.models import ExperimentSession, default_materials
+    from fdm.ui.optical_diagnostics import record_diagnostic_text
+
+    # Build a synthetic brightfield image with 2 scaly wool fibers (top) and 2 smooth bright synthetic fibers (bottom)
+    rng = np.random.default_rng(7)
+    bgr = _make_brightfield_canvas(h=360, w=480)
+    wool_ys = (75, 145)
+    poly_ys = (225, 295)
+    raw_cands = []
+    for y0 in wool_ys:
+        c = _draw_translucent_fiber(bgr, y_center=y0, width_px=30, x0=40, x1=440, interior=148)
+        for sx in range(52, 428, 12):
+            cv2.line(bgr, (sx, y0 - 12), (sx + 4, y0 + 12), (82, 86, 92), 2, cv2.LINE_AA)
+        raw_cands.append(c)
+    for y0 in poly_ys:
+        c = _draw_translucent_fiber(bgr, y_center=y0, width_px=28, x0=40, x1=440, interior=214)
+        raw_cands.append(c)
+    bgr = np.clip(bgr.astype(np.int16) + rng.integers(-2, 3, size=bgr.shape), 0, 255).astype(np.uint8)
+
+    frame = FrameHandle.snapshot(bgr, source_id="cam:0", generation=1, sequence=1, live=False)
+    assert not hasattr(frame, "image")
+    assert frame.pixels.flags.writeable is False
+
+    session = ExperimentSession(save_images=False)
+    op = session.add_operator("甲")
+    mats = default_materials()
+    mat_a, mat_b = mats[0].id, mats[1].id
+    session.set_materials(mats, direction="warp")
+    session.set_materials(mats, direction="weft")
+    session.active_direction = "warp"
+
+    ctrl = LiveExperimentController(session)
+    try:
+        cal = CalibrationSnapshot(x_um=0.5, y_um=0.5, revision=1, source="test")
+        ctrl.calibration = cal
+        token = PresentedFrameToken(frame=frame, field_epoch=ctrl.field_epoch, display_revision=1, scale=1.0, offset=(0.0, 0.0))
+        ctrl.presented = token
+        ctrl.state = "ready"
+
+        ctx = {
+            "task_id": "t1",
+            "batch_id": "b1",
+            "token": token,
+            "calibration": cal,
+            "operator_id": op,
+            "direction": "warp",
+            "algorithm": "optical_adaptive",
+            "field_id": ctrl.field_id,
+            "field_epoch": ctrl.field_epoch,
+            "source_id": frame.source_id,
+            "source_generation": frame.generation,
+            "completed": True,
+            "started_at": 0.0,
+            "latency_ms": 12.0,
+            "lease": None,
+            "diagnostics": {},
+            "analysis_config": {},
+        }
+        ctrl._automatic_context = ctx
+        ctrl.candidates = [dict(c) for c in raw_cands]
+        ctrl._ensure_candidate_ids()
+        ctrl._attach_candidate_triage(ctx)
+
+        # Every candidate MUST have ai_triage populated from frame.pixels!
+        assert all(isinstance(c.get("ai_triage"), dict) for c in ctrl.candidates)
+        assert ctrl.candidates[0]["ai_triage"]["category"] == CATEGORY_VALID_SINGLE
+
+        # Accept 1 mat_a + 1 mat_b candidate -> controller learns from frame.pixels & refreshes remaining 2!
+        ctrl.accept_candidates([(0, mat_a), (2, mat_b)])
+        assert ctrl.material_prototypes.class_count() == 2
+        assert ctrl.candidates[1]["ai_triage"]["suggested_material_id"] in {mat_a, mat_b}
+        assert ctrl.candidates[3]["ai_triage"]["suggested_material_id"] in {mat_a, mat_b}
+        assert ctrl.candidates[1]["ai_triage"]["suggested_material_name"] is not None
+
+        # Accepted records preserve ai_triage in record_diagnostic_text!
+        accepted_rec = next(iter(session.measurements.values()))
+        assert isinstance(accepted_rec.provenance.get("ai_triage"), dict)
+        diag_text = record_diagnostic_text(accepted_rec)
+        assert "智能排雷" in diag_text
+
+        # Direction isolation: switching to weft gets a clean empty prototype bank!
+        session.active_direction = "weft"
+        assert ctrl.material_prototypes.class_count() == 0
+        session.active_direction = "warp"
+        assert ctrl.material_prototypes.class_count() == 2
+    finally:
+        ctrl.close()
+        desktop_application.processEvents()
