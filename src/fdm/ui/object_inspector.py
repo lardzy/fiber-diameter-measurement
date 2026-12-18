@@ -74,6 +74,7 @@ class CurrentObjectInspector(QWidget):
     constructionDetachRequested = Signal(str)
     constructionLocateSourcesRequested = Signal(str)
     constructionDefinitionChangeRequested = Signal(str, object)
+    copilotReviewRequested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -118,6 +119,15 @@ class CurrentObjectInspector(QWidget):
         )
         self._summary_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         page_layout.addWidget(self._summary_label)
+
+        self._ai_review_button = QPushButton("AI 复核此测量", self._editor_page)
+        self._ai_review_button.setObjectName("inspectorAiReviewButton")
+        self._ai_review_button.setToolTip(
+            "打开右侧智能副驾驶，结合局部纤维图像与物理初筛证据复核当前选中测量。"
+        )
+        self._ai_review_button.clicked.connect(self._request_copilot_review)
+        self._ai_review_button.hide()
+        page_layout.addWidget(self._ai_review_button)
 
         self._content_group = QGroupBox("文字内容", self._editor_page)
         content_layout = QVBoxLayout(self._content_group)
@@ -484,8 +494,13 @@ class CurrentObjectInspector(QWidget):
         self._appearance = None
         self._text_layout_spec = None
         self._construction_definition = None
+        self._ai_review_button.hide()
         self._empty_label.setText(text)
         self._show_base_properties(self._empty_label)
+
+    def _request_copilot_review(self) -> None:
+        if self._object_type == "measurement" and self._object_id:
+            self.copilotReviewRequested.emit(self._object_id)
 
     def _load_measurement(self, measurement: Measurement) -> None:
         document = self._document
@@ -514,6 +529,7 @@ class CurrentObjectInspector(QWidget):
             self._content_group.hide()
             self._text_layout_group.hide()
             self._construction_group.hide()
+            self._ai_review_button.show()
             self._metadata_group.show()
             self._appearance_group.show()
             self._inheritance_label.show()
@@ -596,6 +612,7 @@ class CurrentObjectInspector(QWidget):
             self._content_group.hide()
             self._text_layout_group.hide()
             self._metadata_group.hide()
+            self._ai_review_button.hide()
             self._construction_group.hide()
             self._appearance_group.show()
             self._inheritance_label.show()
@@ -774,6 +791,7 @@ class CurrentObjectInspector(QWidget):
                 f"叠加对象：{self._overlay_kind_label(kind)}\n创建时间：{self._friendly_time(overlay.created_at)}"
             )
             self._metadata_group.hide()
+            self._ai_review_button.hide()
             is_text = kind == OverlayAnnotationKind.TEXT
             self._content_group.setVisible(is_text)
             self._content_edit.setPlainText(overlay.content if is_text else "")

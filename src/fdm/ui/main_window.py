@@ -1944,6 +1944,9 @@ class MainWindow(QMainWindow):
         self._project_dock: WorkspaceDockWidget | None = None
         self._inspector_dock: WorkspaceDockWidget | None = None
         self._results_dock: WorkspaceDockWidget | None = None
+        self._copilot_dock: WorkspaceDockWidget | None = None
+        self._copilot_panel: Any | None = None
+        self._copilot_dock_tabified: bool = False
         self._adaptive_layout: AdaptiveLayoutController | None = None
         self._fullscreen_controller: FullscreenMeasurementController | None = None
         self._fullscreen_hint_label: QLabel | None = None
@@ -2582,6 +2585,8 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self._results_dock)
         self._results_dock.hide()
 
+        self._install_copilot_dock()
+
         from fdm.ui.professional_measurement import ProfessionalWorkspace
         self.professional_workspace = ProfessionalWorkspace(self)
 
@@ -2638,10 +2643,10 @@ class MainWindow(QMainWindow):
             "使用已导入的 μSAM / SAM3 离线引擎包，在独立 CPU 进程中执行高精度点提示、自动实例或概念分割"
         )
         self._offline_engine_segment_action.triggered.connect(self.run_offline_engine_segmentation)
-        self.local_vlm_copilot_action = QAction("本地多模态智能副驾驶…", self)
+        self.local_vlm_copilot_action = QAction("本地多模态智能副驾驶", self)
         self.local_vlm_copilot_action.setIcon(themed_icon("scale_bar_auto"))
         self.local_vlm_copilot_action.setToolTip(
-            "连接本机 2B–4B 轻量多模态模型（或断网离线引擎）：自然语言配方编排、电镜底栏与比例尺解析、测量异常联合复核"
+            "打开右侧非模态智能副驾驶面板（Ctrl+Shift+A）：自然语言配方编排、电镜底栏与比例尺解析、测量异常联合复核"
         )
         self.local_vlm_copilot_action.triggered.connect(self.open_local_vlm_copilot)
         self.watermark_action = QAction("水印…", self)
@@ -2976,6 +2981,14 @@ class MainWindow(QMainWindow):
         self.toggle_results_panel_action.setChecked(False)
         self.toggle_results_panel_action.setIcon(themed_icon("results", color="#D7E3FC"))
         self.toggle_results_panel_action.triggered.connect(self._toggle_results_panel)
+
+        self.toggle_copilot_panel_action = QAction("智能副驾驶", self)
+        self.toggle_copilot_panel_action.setCheckable(True)
+        self.toggle_copilot_panel_action.setChecked(False)
+        self.toggle_copilot_panel_action.setShortcut("Ctrl+Shift+A")
+        self.toggle_copilot_panel_action.setIcon(themed_icon("scale_bar_auto", color="#D7E3FC"))
+        self.toggle_copilot_panel_action.setToolTip("显示或隐藏右侧本地多模态智能副驾驶停靠面板（Ctrl+Shift+A）")
+        self.toggle_copilot_panel_action.triggered.connect(self._toggle_copilot_panel)
 
         self.reset_workspace_layout_action = QAction("恢复默认布局", self)
         self.reset_workspace_layout_action.triggered.connect(self._reset_workspace_layout)
@@ -3582,6 +3595,7 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self.toggle_project_panel_action)
         view_menu.addAction(self.toggle_inspector_panel_action)
         view_menu.addAction(self.toggle_results_panel_action)
+        view_menu.addAction(self.toggle_copilot_panel_action)
         view_menu.addSeparator()
         view_menu.addAction(self.reset_workspace_layout_action)
         view_menu.addAction(self.focus_workspace_action)
@@ -3837,7 +3851,12 @@ class MainWindow(QMainWindow):
         panel_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         panel_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         panel_menu = QMenu(panel_button)
-        for action in (self.toggle_project_panel_action, self.toggle_inspector_panel_action, self.toggle_results_panel_action):
+        for action in (
+            self.toggle_project_panel_action,
+            self.toggle_inspector_panel_action,
+            self.toggle_results_panel_action,
+            self.toggle_copilot_panel_action,
+        ):
             panel_menu.addAction(action)
         panel_menu.addSeparator()
         panel_menu.addAction(self.reset_workspace_layout_action)
@@ -5455,6 +5474,9 @@ class MainWindow(QMainWindow):
         self._object_inspector.constructionDefinitionChangeRequested.connect(
             self._on_construction_definition_change_requested
         )
+        self._object_inspector.copilotReviewRequested.connect(
+            self.review_measurement_in_copilot
+        )
         self._inspector_scroll = self._inspector_editor_scroll(self._object_inspector)
         self._inspector_scroll.setObjectName("measurementInspectorScroll")
         properties.addWidget(self._inspector_scroll, 1)
@@ -5502,6 +5524,9 @@ class MainWindow(QMainWindow):
             menu = pane.more_menu
             before = pane.delete_selected_button
             menu.insertAction(before, self._area_auto_action)
+            copilot_review_action = QAction("AI 复核选中测量", menu)
+            copilot_review_action.triggered.connect(self.review_selected_measurement_in_copilot)
+            menu.insertAction(before, copilot_review_action)
             menu.insertSeparator(before)
             for label, tab in (("查看统计", "statistics"), ("完整记录表", "records")):
                 action = QAction(label, menu)
@@ -6074,6 +6099,8 @@ class MainWindow(QMainWindow):
             self.capture_preview_action: "实时 采集 相机 摄像头 预览 抓拍",
             self.live_experiment_action: "采集 试验 含量 纤维",
             self.diameter_experiment_action: "采集 试验 直径 测径",
+            self.local_vlm_copilot_action: "AI 副驾驶 多模态 VLM 配方 电镜 比例尺 异常复核",
+            self.toggle_copilot_panel_action: "AI 副驾驶 多模态 侧边栏 面板",
         }
         def visit(menu, path):
             for action in menu.actions():
@@ -8126,6 +8153,7 @@ class MainWindow(QMainWindow):
         operation: ImageOperation | bool | None = None,
         *,
         repeat_recipe: ImageProcessingRecipe | None = None,
+        confirm_repeat: bool = True,
     ) -> ImageProcessingWorkbench | None:
         if not self._ensure_current_pixel_work_available("图像处理"):
             return None
@@ -8152,7 +8180,7 @@ class MainWindow(QMainWindow):
             and (not document.is_digital_slide() or previous.plane == context.plane)
         )
         has_draft = existing is not None and bool(existing.operation_steps())
-        if repeat_recipe is not None or (has_draft and not same_source):
+        if (repeat_recipe is not None and confirm_repeat) or (has_draft and not same_source):
             target = self._processing_source_label(context)
             if repeat_recipe is not None:
                 registry = image_operation_registry()
@@ -8183,7 +8211,10 @@ class MainWindow(QMainWindow):
         if same_source:
             try:
                 if repeat_recipe is not None:
-                    existing.apply_loaded_recipe(repeat_recipe)
+                    if confirm_repeat:
+                        existing.apply_loaded_recipe(repeat_recipe)
+                    else:
+                        existing.load_recipe_from_copilot(repeat_recipe)
                 elif selected_operation is not None:
                     existing.append_operation(selected_operation)
             except (TypeError, ValueError) as exc:
@@ -8239,11 +8270,15 @@ class MainWindow(QMainWindow):
             secondary_images=secondary_images,
             secondary_image_names=secondary_names,
             secondary_image_semantics=secondary_semantics,
+            vlm_config_provider=self._current_local_vlm_config,
             parent=self,
         )
         try:
             if repeat_recipe is not None:
-                workbench.apply_loaded_recipe(repeat_recipe)
+                if confirm_repeat:
+                    workbench.apply_loaded_recipe(repeat_recipe)
+                else:
+                    workbench.load_recipe_from_copilot(repeat_recipe)
             elif selected_operation is not None:
                 workbench.append_operation(selected_operation)
         except (TypeError, ValueError) as exc:
@@ -11853,6 +11888,8 @@ class MainWindow(QMainWindow):
         self._refresh_analysis_results_center()
         self._pending_analysis_result_id = artifact_id
         self._analysis_completed_button.show()
+        if self._copilot_panel is not None:
+            self._copilot_panel.cleanup_runtime()
         if self._analysis_results_center is not None:
             self._analysis_results_center.offer_completed_artifact(artifact_id)
 
@@ -13984,6 +14021,7 @@ class MainWindow(QMainWindow):
             "digital_slide_action": "digital_slide", "capture_frame_action": "capture_frame",
             "switch_capture_device_action": "capture_device", "toggle_project_panel_action": "open_project",
             "toggle_inspector_panel_action": "statistics", "toggle_results_panel_action": "results",
+            "toggle_copilot_panel_action": "scale_bar_auto", "local_vlm_copilot_action": "scale_bar_auto",
             "rename_group_action": "rename", "add_group_action": "add", "toggle_edge_snap_action": "snap",
             "command_search_action": "search",
         }.items():
@@ -21872,6 +21910,9 @@ class MainWindow(QMainWindow):
         if self._slide_acquisition_active():
             new_settings = self._settings_with_locked_digital_slide_values(new_settings)
         self._activate_app_settings(new_settings)
+        if self._copilot_panel is not None:
+            self._copilot_panel.set_ai_models_dir(self._app_settings.ai_models_dir)
+            self._copilot_panel.set_config(self._current_local_vlm_config())
         refresh_widget_theme(dialog)
         self._save_app_settings(context="设置")
         self._apply_screenshot_settings(new_screenshot_settings, parent=dialog)
@@ -23699,37 +23740,104 @@ class MainWindow(QMainWindow):
         self._apply_document_change(document, f"写入离线引擎分割（{len(instances)} 个）", mutate)
         self.statusBar().showMessage(f"已写入 {len(instances)} 个离线引擎分割轮廓。", 5000)
 
-    def open_local_vlm_copilot(self) -> None:
-        document = self.current_document()
+    def _current_local_vlm_config(self):
+        from fdm.services.local_vlm_copilot import LocalVlmConfig, get_managed_vlm_server
+
+        server = get_managed_vlm_server()
+        if server.is_running:
+            return LocalVlmConfig(
+                enabled=True,
+                base_url=server.base_url,
+                model_name=server.active_model_name or self._app_settings.local_vlm_model_name,
+                timeout_seconds=self._app_settings.local_vlm_timeout_seconds,
+            ).normalized()
+        return LocalVlmConfig(
+            enabled=self._app_settings.local_vlm_enabled,
+            base_url=self._app_settings.local_vlm_base_url,
+            model_name=self._app_settings.local_vlm_model_name,
+            timeout_seconds=self._app_settings.local_vlm_timeout_seconds,
+        ).normalized()
+
+    def _install_copilot_dock(self) -> None:
+        from fdm.ui.local_vlm_copilot_panel import LocalVlmCopilotPanel
+
+        panel = LocalVlmCopilotPanel(
+            self,
+            config=self._current_local_vlm_config(),
+            ai_models_dir=self._app_settings.ai_models_dir,
+        )
+        panel.openRecipeInWorkbenchRequested.connect(self._on_copilot_open_recipe_in_workbench)
+        panel.createDerivedImageRequested.connect(self._on_copilot_create_derived_image)
+        panel.saveRecipePresetRequested.connect(self._on_copilot_save_recipe_preset)
+        panel.openScaleLoupeRequested.connect(self._on_copilot_open_scale_loupe)
+        panel.saveMetadataOnlyRequested.connect(self._on_copilot_save_metadata_only)
+        panel.locateMeasurementRequested.connect(self._activate_measurement_id)
+        panel.configChanged.connect(self._on_copilot_config_changed)
+        self._copilot_panel = panel
+
+        dock = WorkspaceDockWidget("智能副驾驶", "copilotDock", self)
+        dock.setAllowedAreas(
+            Qt.DockWidgetArea.RightDockWidgetArea | Qt.DockWidgetArea.LeftDockWidgetArea
+        )
+        dock.setPanelWidget(panel)
+        self.setTabPosition(Qt.DockWidgetArea.RightDockWidgetArea, QTabWidget.TabPosition.North)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+        if self._inspector_dock is not None:
+            self.tabifyDockWidget(self._inspector_dock, dock)
+        dock.hide()
+        dock.visibilityChanged.connect(self._on_copilot_dock_visibility_changed)
+        self._copilot_dock = dock
+        self._copilot_dock_tabified = False
+
+    def _on_copilot_dock_visibility_changed(self, visible: bool) -> None:
+        if hasattr(self, "toggle_copilot_panel_action"):
+            self.toggle_copilot_panel_action.blockSignals(True)
+            self.toggle_copilot_panel_action.setChecked(bool(visible))
+            self.toggle_copilot_panel_action.blockSignals(False)
+        if visible:
+            self._sync_copilot_context(force=True)
+
+    def _toggle_copilot_panel(self, _checked: bool = False) -> None:
+        dock = self._copilot_dock
+        if dock is None:
+            return
+        if dock.isVisible():
+            dock.hide()
+        else:
+            self.open_local_vlm_copilot()
+
+    def _current_document_qimage(self, document: ImageDocument | None) -> QImage | None:
         if document is None:
-            QMessageBox.information(self, "本地多模态智能副驾驶", "请先打开图片。")
-            return
+            return None
         image = self._images.get(document.id)
-        if image is None or image.isNull():
-            canvas = self.current_canvas()
-            grabbed = getattr(canvas, "_image", None) if canvas is not None else None
-            if isinstance(grabbed, QImage) and not grabbed.isNull():
-                image = grabbed
-        if image is None or image.isNull():
-            QMessageBox.warning(self, "本地多模态智能副驾驶", "当前图像尚未加载完成。")
-            return
+        if image is not None and not image.isNull():
+            return image
+        canvas = self._canvases.get(document.id) or self.current_canvas()
+        grabbed = getattr(canvas, "_image", None) if canvas is not None else None
+        if isinstance(grabbed, QImage) and not grabbed.isNull():
+            return grabbed
+        return None
 
-        from fdm.services.local_vlm_copilot import LocalVlmConfig, MicroscopyMetadataResult
-        from fdm.ui.local_vlm_copilot_dialog import LocalVlmCopilotDialog
+    def _extract_measurement_crop_and_triage(
+        self,
+        document: ImageDocument,
+        image: QImage | None,
+        measurement: Measurement,
+    ) -> tuple[QImage | None, dict[str, object], str]:
+        triage: dict[str, object] = {}
+        payload = getattr(measurement, "debug_payload", None)
+        if isinstance(payload, dict) and isinstance(payload.get("ai_triage"), dict):
+            triage = dict(payload["ai_triage"])
+        if measurement.diameter_px is not None and "measured_diameter_px" not in triage:
+            triage["measured_diameter_px"] = round(float(measurement.diameter_px), 2)
 
-        # Build optional crop & Phase 2A physics evidence from selected measurement if any
-        anomaly_crop: QImage | None = None
-        anomaly_triage: dict[str, object] = {}
-        selected = document.selected_measurement() if hasattr(document, "selected_measurement") else None
-        if selected is not None:
-            payload = getattr(selected, "debug_payload", None)
-            if isinstance(payload, dict) and isinstance(payload.get("ai_triage"), dict):
-                anomaly_triage = dict(payload["ai_triage"])
+        crop: QImage | None = None
+        if image is not None and not image.isNull():
             pts: list[Point] = []
-            if selected.line_px is not None:
-                pts.extend([selected.line_px.start, selected.line_px.end])
-            if selected.polygon_px:
-                pts.extend(selected.polygon_px)
+            if measurement.line_px is not None:
+                pts.extend([measurement.line_px.start, measurement.line_px.end])
+            if measurement.polygon_px:
+                pts.extend(measurement.polygon_px)
             if pts:
                 xs = [p.x for p in pts]
                 ys = [p.y for p in pts]
@@ -23739,82 +23847,232 @@ class MainWindow(QMainWindow):
                 x1 = min(image.width(), int(max(xs)) + pad)
                 y1 = min(image.height(), int(max(ys)) + pad)
                 if x1 - x0 >= 32 and y1 - y0 >= 32:
-                    anomaly_crop = image.copy(x0, y0, x1 - x0, y1 - y0)
+                    crop = image.copy(x0, y0, x1 - x0, y1 - y0)
 
-        vlm_cfg = LocalVlmConfig(
-            enabled=self._app_settings.local_vlm_enabled,
-            base_url=self._app_settings.local_vlm_base_url,
-            model_name=self._app_settings.local_vlm_model_name,
-            timeout_seconds=self._app_settings.local_vlm_timeout_seconds,
+        idx_num = 1
+        for i, item in enumerate(document.measurements, start=1):
+            if item.id == measurement.id:
+                idx_num = i
+                break
+        unit = measurement.display_unit(document.calibration)
+        label = f"#{idx_num} · {measurement.display_value():.4g} {unit}"
+        triage_tag = str(triage.get("label") or triage.get("triage_label") or "").strip()
+        if triage_tag and triage_tag != "valid_single":
+            label += " · ⚠ 待核"
+        return crop, triage, label
+
+    def _sync_copilot_context(self, *, force: bool = False) -> None:
+        panel = self._copilot_panel
+        dock = self._copilot_dock
+        if panel is None or dock is None:
+            return
+        if not force and not dock.isVisible():
+            return
+        from fdm.ui.local_vlm_copilot_panel import CopilotWorkspaceContext
+
+        document = self.current_document()
+        if document is None:
+            panel.set_workspace_context(CopilotWorkspaceContext())
+            return
+        image = self._current_document_qimage(document)
+        cal = document.calibration
+        if cal is not None:
+            cal_summary = f"已标定 {cal.pixels_per_unit:.2f} px/{cal.unit}"
+        else:
+            cal_summary = "未标定"
+
+        selected_id = document.view_state.selected_measurement_id
+        if not selected_id:
+            selected_ids = self._records_controller.selected_measurement_ids()
+            selected_id = selected_ids[0] if selected_ids else None
+        selected = document.get_measurement(selected_id) if selected_id else None
+
+        sel_crop: QImage | None = None
+        sel_triage: dict[str, object] = {}
+        sel_label = ""
+        if selected is not None:
+            sel_crop, sel_triage, sel_label = self._extract_measurement_crop_and_triage(
+                document, image, selected
+            )
+
+        panel.set_workspace_context(
+            CopilotWorkspaceContext(
+                document_name=self._document_display_name(document),
+                image=image,
+                is_calibrated=cal is not None,
+                calibration_summary=cal_summary,
+                selected_measurement_id=selected.id if selected is not None else None,
+                selected_measurement_label=sel_label,
+                selected_measurement_crop=sel_crop,
+                selected_triage_info=sel_triage,
+            )
         )
-        dialog = LocalVlmCopilotDialog(
-            self,
-            image=image,
-            config=vlm_cfg,
-            ai_models_dir=self._app_settings.ai_models_dir,
-            anomaly_crop=anomaly_crop,
-            anomaly_triage_info=anomaly_triage,
+
+    def _show_copilot_dock(self) -> None:
+        dock = self._copilot_dock
+        if dock is None:
+            return
+        if not self._copilot_dock_tabified and self._inspector_dock is not None and self._inspector_dock.isVisible():
+            self.tabifyDockWidget(self._inspector_dock, dock)
+            self._copilot_dock_tabified = True
+        dock.show()
+        dock.raise_()
+
+    def open_local_vlm_copilot(self) -> None:
+        dock = self._copilot_dock
+        panel = self._copilot_panel
+        if dock is None or panel is None:
+            return
+        self._show_copilot_dock()
+        self._sync_copilot_context(force=True)
+        panel._prompt_edit.setFocus()
+
+    def review_selected_measurement_in_copilot(self) -> None:
+        document = self.current_document()
+        if document is None:
+            self.open_local_vlm_copilot()
+            return
+        selected_ids = self._records_controller.selected_measurement_ids()
+        target_id = selected_ids[0] if selected_ids else document.view_state.selected_measurement_id
+        if not target_id:
+            self.open_local_vlm_copilot()
+            self.statusBar().showMessage("请先选中一条测量记录后再发起 AI 复核。", 4000)
+            return
+        self.review_measurement_in_copilot(target_id)
+
+    def review_measurement_in_copilot(self, measurement_id: str) -> None:
+        document = self.current_document()
+        self.open_local_vlm_copilot()
+        panel = self._copilot_panel
+        if document is None or panel is None:
+            return
+        measurement = document.get_measurement(measurement_id)
+        if measurement is None:
+            return
+        image = self._current_document_qimage(document)
+        crop, triage, label = self._extract_measurement_crop_and_triage(document, image, measurement)
+        panel.trigger_anomaly_review(
+            crop=crop or image,
+            triage_info=triage,
+            measurement_id=measurement.id,
+            measurement_label=label,
         )
 
-        def _on_save_preset(preset_name: str, recipe: ImageProcessingRecipe) -> None:
-            try:
-                self._image_recipe_preset_store.upsert(preset_name, recipe)
-                self.statusBar().showMessage(f"已保存副驾驶推荐配方预设：{preset_name}", 5000)
-            except Exception as exc:  # noqa: BLE001
-                QMessageBox.warning(self, "保存配方预设", str(exc))
+    def review_live_candidate_in_copilot(
+        self,
+        *,
+        crop: QImage,
+        triage_info: Mapping[str, object],
+        label: str,
+        question: str = "",
+    ) -> None:
+        dock = self._copilot_dock
+        panel = self._copilot_panel
+        if dock is None or panel is None:
+            return
+        self._show_copilot_dock()
+        panel.trigger_anomaly_review(
+            crop=crop,
+            triage_info=dict(triage_info),
+            measurement_id=None,
+            measurement_label=label,
+            question=question,
+        )
 
-        def _on_open_workbench(recipe: ImageProcessingRecipe) -> None:
-            dialog.accept()
-            self._open_image_processing_workbench(repeat_recipe=recipe)
+    def _on_copilot_open_recipe_in_workbench(self, recipe: ImageProcessingRecipe) -> None:
+        self._open_image_processing_workbench(repeat_recipe=recipe, confirm_repeat=False)
 
-        def _on_apply_calibration(meta: MicroscopyMetadataResult) -> None:
-            if not self._calibration_target_available(document):
-                return
-            if not (meta.scale_value and meta.scale_unit and meta.scale_length_px and meta.scale_length_px >= 2.0):
-                return
-            ppu = float(meta.scale_length_px) / float(meta.scale_value)
-            cal = Calibration(
-                mode="image_scale",
-                pixels_per_unit=ppu,
-                unit=str(meta.scale_unit),
-                source_label=f"副驾驶解析标尺 {meta.scale_value:g}{meta.scale_unit}",
-            )
+    def _on_copilot_create_derived_image(self, recipe: ImageProcessingRecipe, exec_res: object) -> None:
+        if not self._ensure_current_pixel_work_available("生成派生图片"):
+            return
+        source = self._create_processing_source_context()
+        if source is None:
+            return
+        context, _roi_mask, _roi_summary = source
+        source_document = self.project.get_document(context.document_id)
+        if source_document is None:
+            return
+        out_image = getattr(exec_res, "output_image", None)
+        if not isinstance(out_image, QImage) or out_image.isNull():
+            QMessageBox.warning(self, "生成派生图片", "副驾驶配方尚未生成有效预览图像。")
+            return
+        from fdm.services.local_vlm_copilot import qimage_to_rgb
+        from fdm.ui.image_processing_workbench import array_to_raster_plane
 
-            def mutate() -> None:
-                document.calibration = cal
-                if meta.scale_line_px is not None:
-                    x1, y1, x2, y2 = meta.scale_line_px
-                    document.metadata["calibration_line"] = LineSegment(
-                        Point(x1, y1), Point(x2, y2)
-                    ).to_dict()
-                document.metadata["microscopy_metadata"] = {
-                    "instrument_mode": meta.instrument_mode,
-                    "accelerating_voltage_kv": meta.accelerating_voltage_kv,
-                    "working_distance_mm": meta.working_distance_mm,
-                    "magnification": meta.magnification,
-                    "raw_footer_text": meta.raw_footer_text,
-                    "source": meta.source,
-                }
-                document.recalculate_measurements()
+        result_raster = array_to_raster_plane(qimage_to_rgb(out_image))
+        operations = context.derivation_prefix + recipe.operations
+        full_recipe = ImageProcessingRecipe.from_operations(operations)
+        outcome = self._commit_derived_image(
+            source_document=source_document,
+            source_plane=context.plane,
+            result_raster=result_raster,
+            recipe=full_recipe,
+            calibration=source_document.calibration,
+            result_semantic=None,
+            source_path=context.source_path,
+            roi_snapshot=None,
+        )
+        if not outcome.success:
+            QMessageBox.warning(self, "生成派生图片", outcome.message)
+            return
+        self._last_successful_image_recipe = full_recipe
+        self.repeat_last_image_processing_action.setEnabled(True)
+        self.statusBar().showMessage(
+            "已由副驾驶配方直接生成派生图片；原图片、测量对象和标定未被修改。",
+            5000,
+        )
 
-            self._apply_document_change(
-                document,
-                "副驾驶解析比例尺标定",
-                mutate,
-                sync_sidecar=True,
-                impact=DocumentChangeImpact.CALIBRATION,
-            )
-            self.statusBar().showMessage(
-                f"已应用副驾驶解析标尺：{meta.scale_value:g} {meta.scale_unit}（{ppu:.2f} px/{meta.scale_unit}）",
-                5000,
-            )
+    def _on_copilot_save_recipe_preset(self, preset_name: str, recipe: ImageProcessingRecipe) -> None:
+        try:
+            self._image_recipe_preset_store.upsert(preset_name, recipe)
+            self.statusBar().showMessage(f"已保存副驾驶推荐配方预设：{preset_name}", 5000)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "保存配方预设", str(exc))
 
-        dialog.saveRecipePresetRequested.connect(_on_save_preset)
-        dialog.openRecipeInWorkbenchRequested.connect(_on_open_workbench)
-        dialog.applyCalibrationRequested.connect(_on_apply_calibration)
-        dialog.exec()
+    def _on_copilot_open_scale_loupe(self, meta: object, detection: object) -> None:
+        document = self.current_document()
+        if document is None or not self._calibration_target_available(document):
+            return
+        image = self._current_document_qimage(document)
+        if image is None or image.isNull():
+            self.statusBar().showMessage("当前图像尚无可用于标尺核对的原始像素视口。", 4500)
+            return
+        self._confirm_and_apply_scale_bar_detection(
+            document,
+            image,
+            detection,
+            microscopy_meta=meta,
+        )
 
-        updated_cfg = dialog.persisted_config()
+    def _on_copilot_save_metadata_only(self, meta: object) -> None:
+        document = self.current_document()
+        if document is None:
+            return
+        meta_dict = {
+            "instrument_mode": getattr(meta, "instrument_mode", ""),
+            "accelerating_voltage_kv": getattr(meta, "accelerating_voltage_kv", None),
+            "working_distance_mm": getattr(meta, "working_distance_mm", None),
+            "magnification": getattr(meta, "magnification", None),
+            "raw_footer_text": getattr(meta, "raw_footer_text", ""),
+            "source": getattr(meta, "source", ""),
+        }
+
+        def mutate() -> None:
+            document.metadata["microscopy_metadata"] = dict(meta_dict)
+
+        self._apply_document_change(
+            document,
+            "写入电镜成像元数据",
+            mutate,
+            sync_sidecar=True,
+        )
+        self.statusBar().showMessage("已将电镜成像元数据写入当前图像（支持撤销）。", 4500)
+
+    def _on_copilot_config_changed(self, updated_cfg: object) -> None:
+        from fdm.services.local_vlm_copilot import LocalVlmConfig
+
+        if not isinstance(updated_cfg, LocalVlmConfig):
+            return
         self._app_settings.local_vlm_enabled = updated_cfg.enabled
         self._app_settings.local_vlm_base_url = updated_cfg.base_url
         self._app_settings.local_vlm_model_name = updated_cfg.model_name
@@ -24989,6 +25247,8 @@ class MainWindow(QMainWindow):
         self._display_cache_transforms.clear()
         self._cleanup_session_processed_assets()
         self._cleanup_session_analysis_assets()
+        if self._copilot_panel is not None:
+            self._copilot_panel.cleanup_runtime()
         if self._analysis_results_center is not None:
             self._analysis_results_center.close()
             self._analysis_results_center.set_artifacts(())
@@ -25265,6 +25525,8 @@ class MainWindow(QMainWindow):
         self.project_session_controller.clear_unresolved_documents()
         self._document_order.clear()
         self._cleanup_session_analysis_assets()
+        if self._copilot_panel is not None:
+            self._copilot_panel.cleanup_runtime()
         if self._analysis_results_center is not None:
             self._analysis_results_center.close()
             self._analysis_results_center.set_artifacts(())
@@ -26614,6 +26876,7 @@ class MainWindow(QMainWindow):
             label, can_open=bool(professional_targets or construction_id or overlay_id or selected_ids),
             can_batch_edit=editable and len(selected_ids) > 1,
         )
+        self._sync_copilot_context()
 
     def _on_canvas_view_zoom_changed(self, document_id: str) -> None:
         document = self.current_document()
@@ -26709,27 +26972,14 @@ class MainWindow(QMainWindow):
         )
         self.statusBar().showMessage("图内标尺标定已更新", 4000)
 
-    def auto_detect_image_scale_bar(self) -> bool:
-        document = self.current_document()
-        if document is None or not self._calibration_target_available(document):
-            return False
-        image = self._images.get(document.id)
-        if image is None or image.isNull():
-            canvas = self.current_canvas()
-            grabbed = getattr(canvas, "_image", None) if canvas is not None else None
-            if isinstance(grabbed, QImage) and not grabbed.isNull():
-                image = grabbed
-        if image is None or image.isNull():
-            self.statusBar().showMessage("当前图像尚无可用于自动识别比例尺的原始像素视口。", 4500)
-            return False
-
-        from fdm.services.scale_bar_detection import detect_scale_bar
-
-        detection = detect_scale_bar(image)
-        if detection is None:
-            self.statusBar().showMessage("未检测到清晰的图内比例尺，请使用“手动标定”画线标定。", 5000)
-            return False
-
+    def _confirm_and_apply_scale_bar_detection(
+        self,
+        document: ImageDocument,
+        image: QImage,
+        detection: object,
+        *,
+        microscopy_meta: object | None = None,
+    ) -> bool:
         open_ids = {item.id for item in self.project.documents}
         dialog = DetectedScaleBarDialog(
             self,
@@ -26751,31 +27001,114 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("比例尺起止点间距过短，请调整端点后再标定。", 4500)
             return False
         pixels_per_unit = line_length(line) / actual_length
+        source_prefix = "VLM 接力标尺" if microscopy_meta is not None else "自动识别标尺"
         calibration = Calibration(
             mode="image_scale",
             pixels_per_unit=pixels_per_unit,
             unit=unit,
-            source_label=f"自动识别标尺 {actual_length:g}{unit}",
+            source_label=f"{source_prefix} {actual_length:g}{unit}",
+        )
+        meta_dict = (
+            {
+                "instrument_mode": getattr(microscopy_meta, "instrument_mode", ""),
+                "accelerating_voltage_kv": getattr(microscopy_meta, "accelerating_voltage_kv", None),
+                "working_distance_mm": getattr(microscopy_meta, "working_distance_mm", None),
+                "magnification": getattr(microscopy_meta, "magnification", None),
+                "raw_footer_text": getattr(microscopy_meta, "raw_footer_text", ""),
+                "source": getattr(microscopy_meta, "source", ""),
+            }
+            if microscopy_meta is not None
+            else None
         )
         if apply_to_project:
             self._apply_project_default_calibration(calibration, label="自动识别并设置项目统一标尺")
+            if meta_dict is not None:
+                self._apply_document_change(
+                    document,
+                    "写入电镜成像元数据",
+                    lambda: document.metadata.__setitem__("microscopy_metadata", dict(meta_dict)),
+                    sync_sidecar=True,
+                )
             self.statusBar().showMessage(f"已应用自动识别项目统一比例尺：{actual_length:g} {unit}", 4500)
             return True
 
         def mutate() -> None:
             document.calibration = calibration
             document.metadata["calibration_line"] = line.to_dict()
+            if meta_dict is not None:
+                document.metadata["microscopy_metadata"] = dict(meta_dict)
             document.recalculate_measurements()
 
         self._apply_document_change(
             document,
-            "自动识别图内标定",
+            "VLM 接力图内标定" if microscopy_meta is not None else "自动识别图内标定",
             mutate,
             sync_sidecar=True,
             impact=DocumentChangeImpact.CALIBRATION,
         )
-        self.statusBar().showMessage(f"已应用自动识别比例尺：{actual_length:g} {unit}", 4500)
+        self.statusBar().showMessage(
+            f"已应用{source_prefix}：{actual_length:g} {unit}（{pixels_per_unit:.2f} px/{unit}）",
+            4500,
+        )
+        canvas = self.current_canvas()
+        if canvas is not None:
+            canvas.focus_canvas()
         return True
+
+    def auto_detect_image_scale_bar(self) -> bool:
+        document = self.current_document()
+        if document is None or not self._calibration_target_available(document):
+            return False
+        image = self._current_document_qimage(document)
+        if image is None or image.isNull():
+            self.statusBar().showMessage("当前图像尚无可用于自动识别比例尺的原始像素视口。", 4500)
+            return False
+
+        from fdm.services.scale_bar_detection import detect_scale_bar
+
+        detection = detect_scale_bar(image)
+        microscopy_meta = None
+        if detection is None or detection.actual_length is None:
+            vlm_cfg = self._current_local_vlm_config()
+            if vlm_cfg.enabled:
+                from dataclasses import replace as _dc_replace
+                from fdm.services.local_vlm_copilot import (
+                    build_scale_bar_detection_from_metadata,
+                    parse_microscopy_metadata,
+                )
+
+                self.statusBar().showMessage("离线未完整识别比例尺，正在调用本地 VLM 接力解析底栏…", 6000)
+                QApplication.processEvents()
+                meta = parse_microscopy_metadata(image, vlm_cfg)
+                vlm_det = build_scale_bar_detection_from_metadata(image, meta)
+                if vlm_det is not None:
+                    detection = vlm_det
+                    microscopy_meta = meta
+                elif detection is not None and meta.scale_value is not None:
+                    canonical_unit = {
+                        "μm": "um", "µm": "um", "um": "um", "nm": "nm", "mm": "mm", "cm": "cm"
+                    }.get(str(meta.scale_unit or detection.unit or "um").strip(), detection.unit)
+                    detection = _dc_replace(
+                        detection,
+                        actual_length=float(meta.scale_value),
+                        unit=canonical_unit,
+                        raw_label=f"{meta.scale_value:g} {meta.scale_unit or canonical_unit}",
+                    )
+                    microscopy_meta = meta
+
+        if detection is None:
+            self.statusBar().showMessage(
+                "未检测到清晰的图内比例尺；可使用“手动标定”画线，或按 Ctrl+Shift+A 打开智能副驾驶启用本地 VLM 解析复杂电镜底栏。",
+                6000,
+            )
+            return False
+
+        return self._confirm_and_apply_scale_bar_detection(
+            document,
+            image,
+            detection,
+            microscopy_meta=microscopy_meta,
+        )
 
     def _set_centerline_trace_enabled(self, enabled: bool) -> None:
         self._centerline_trace_active = bool(enabled)
@@ -30405,6 +30738,8 @@ class MainWindow(QMainWindow):
         if not self.image_analysis_task_controller.wait_for_done(5_000):
             event.ignore()
             return
+        if self._copilot_panel is not None:
+            self._copilot_panel.cleanup_runtime()
         if self._analysis_results_center is not None:
             self._analysis_results_center.close()
         self._cleanup_session_analysis_assets()

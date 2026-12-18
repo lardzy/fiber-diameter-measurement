@@ -14,6 +14,7 @@ Designed for lab workstations with strict hardware limits:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import StrEnum
 import atexit
 import base64
 import json
@@ -34,6 +35,7 @@ import httpx
 import numpy as np
 from PySide6.QtGui import QImage
 
+from fdm.geometry import Line, Point
 from fdm.image_processing_models import ImageOperationSpec, ImageProcessingRecipe
 from fdm.services.image_processing import (
     ImageOperation,
@@ -43,6 +45,7 @@ from fdm.services.image_processing import (
 )
 from fdm.services.compute_budget import HEAVY_COMPUTE_BUDGET
 from fdm.services.scale_bar_detection import (
+    ScaleBarDetectionResult,
     detect_best_scale_bar_geometry,
     detect_scale_bar,
 )
@@ -64,6 +67,7 @@ _SUPPORTED_RECIPE_OPS: dict[str, dict[str, Any]] = {
     "flat_field_correction": {
         "defaults": {
             "flat_field_source": "estimated",
+            "secondary_document_id": "",
             "radius": 45.0,
             "method": "gaussian",
             "preserve_mean": True,
@@ -84,7 +88,7 @@ _SUPPORTED_RECIPE_OPS: dict[str, dict[str, Any]] = {
         "chinese_name": "局部对比度增强 (CLAHE)",
     },
     "bilateral_filter": {
-        "defaults": {"diameter": 5, "sigma_color": 25.0, "sigma_space": 2.0},
+        "defaults": {"diameter": 5, "sigma_color": 25.0, "sigma_space": 2.0, "border_mode": "reflect"},
         "chinese_name": "双边保边降噪",
     },
     "unsharp_mask": {
@@ -96,7 +100,7 @@ _SUPPORTED_RECIPE_OPS: dict[str, dict[str, Any]] = {
         "chinese_name": "中值滤波去噪",
     },
     "normalize": {
-        "defaults": {"per_channel": False},
+        "defaults": {"output_min": 0.0, "output_max": 255.0, "per_channel": False},
         "chinese_name": "灰度归一化",
     },
     "stripe_suppression": {
@@ -766,6 +770,67 @@ def _extract_json_object(text: str) -> dict[str, Any] | None:
     return None
 
 
+class CopilotCancelledError(RuntimeError):
+    """Raised when the user interrupts a running copilot task."""
+
+
+class CopilotIntentKind(StrEnum):
+    RECIPE = "recipe"
+    METADATA_SCALE = "metadata_scale"
+    ANOMALY_REVIEW = "anomaly_review"
+    GENERAL_QA = "general_qa"
+
+
+@dataclass(frozen=True, slots=True)
+class GeneralQaResult:
+    answer: str
+    source: str = "offline_fallback"
+    latency_ms: float = 0.0
+    metrics: ImageQualityMetrics | None = None
+
+
+def route_copilot_intent(
+    prompt: str,
+    *,
+    has_selected_measurement: bool = False,
+    is_calibrated: bool = False,
+) -> CopilotIntentKind:
+    """Classify a free-form user prompt into one of the four structured copilot actions."""
+    text = str(prompt or "").strip().lower()
+    if not text:
+        if has_selected_measurement:
+            return CopilotIntentKind.ANOMALY_REVIEW
+        if not is_calibrated:
+            return CopilotIntentKind.METADATA_SCALE
+        return CopilotIntentKind.RECIPE
+
+    scale_kws = ("比例尺", "标尺", "标定", "底栏", "放大倍率", "倍率", "电压", "工作距离", "kv", "wd", "scale", "calibrat", "metadata", "元数据")
+    anomaly_kws = ("异常", "复核", "髓腔", "交叉", "粘连", "气泡", "离焦", "伪影", "误检", "偏细", "偏粗", "这条", "该根", "测量准", "anomaly", "medulla", "crossing")
+    recipe_kws = ("配方", "预处理", "暗角", "光照", "平场", "去背景", "滚球", "对比度", "clahe", "降噪", "去噪", "锐化", "条纹", "滤波", "清晰", "增强", "处理步骤", "recipe", "denoise", "enhance", "flat field", "destripe")
+
+    if any(k in text for k in scale_kws):
+        return CopilotIntentKind.METADATA_SCALE
+    if any(k in text for k in anomaly_kws) and (has_selected_measurement or any(k in text for k in ("髓腔", "交叉", "气泡", "离焦", "误检", "异常", "复核"))):
+        return CopilotIntentKind.ANOMALY_REVIEW
+    if any(k in text for k in recipe_kws):
+        return CopilotIntentKind.RECIPE
+    return CopilotIntentKind.GENERAL_QA
+
+
+def _check_cancel(cancel_check: Callable[[], bool] | None) -> None:
+    if cancel_check is not None and cancel_check():
+        raise CopilotCancelledError("已中断副驾驶任务。")
+
+
+def _emit_progress(
+    progress_callback: Callable[[int, str], None] | None,
+    pct: int,
+    message: str,
+) -> None:
+    if progress_callback is not None:
+        progress_callback(max(0, min(100, int(pct))), str(message))
+
+
 def _chat_completion_json(
     config: LocalVlmConfig,
     *,
@@ -774,7 +839,9 @@ def _chat_completion_json(
     image_data_urls: Sequence[str] = (),
     max_tokens: int = 768,
     temperature: float = 0.0,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> tuple[dict[str, Any] | None, float, str]:
+    _check_cancel(cancel_check)
     cfg = config.normalized()
     if not cfg.enabled:
         return None, 0.0, "local_vlm_disabled"
@@ -794,13 +861,17 @@ def _chat_completion_json(
     }
     try:
         with HEAVY_COMPUTE_BUDGET.slot("local_vlm_copilot"):
+            _check_cancel(cancel_check)
             with _httpx_client(cfg.base_url, cfg.timeout_seconds) as client:
                 resp = client.post(f"{cfg.base_url}/v1/chat/completions", json=payload)
                 resp.raise_for_status()
                 body = resp.json()
+    except CopilotCancelledError:
+        raise
     except Exception as exc:  # noqa: BLE001
         return None, (time.perf_counter() - t0) * 1000.0, f"request_error: {exc}"
 
+    _check_cancel(cancel_check)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     try:
         msg = body["choices"][0]["message"]["content"]
@@ -810,6 +881,59 @@ def _chat_completion_json(
     if parsed is None:
         return None, elapsed_ms, f"non_json_output: {str(msg)[:160]}"
     return parsed, elapsed_ms, "ok"
+
+
+def _chat_completion_text(
+    config: LocalVlmConfig,
+    *,
+    system_prompt: str,
+    user_text: str,
+    image_data_urls: Sequence[str] = (),
+    history: Sequence[tuple[str, str]] = (),
+    max_tokens: int = 512,
+    temperature: float = 0.2,
+    cancel_check: Callable[[], bool] | None = None,
+) -> tuple[str | None, float, str]:
+    _check_cancel(cancel_check)
+    cfg = config.normalized()
+    if not cfg.enabled:
+        return None, 0.0, "local_vlm_disabled"
+    t0 = time.perf_counter()
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+    for role, text in history[-6:]:
+        if role in {"user", "assistant"} and str(text or "").strip():
+            messages.append({"role": role, "content": str(text).strip()})
+    content: list[dict[str, Any]] = []
+    for url in image_data_urls:
+        content.append({"type": "image_url", "image_url": {"url": url}})
+    content.append({"type": "text", "text": user_text})
+    messages.append({"role": "user", "content": content})
+    payload = {
+        "model": cfg.model_name,
+        "temperature": float(temperature),
+        "max_tokens": int(max_tokens),
+        "messages": messages,
+    }
+    try:
+        with HEAVY_COMPUTE_BUDGET.slot("local_vlm_copilot"):
+            _check_cancel(cancel_check)
+            with _httpx_client(cfg.base_url, cfg.timeout_seconds) as client:
+                resp = client.post(f"{cfg.base_url}/v1/chat/completions", json=payload)
+                resp.raise_for_status()
+                body = resp.json()
+    except CopilotCancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        return None, (time.perf_counter() - t0) * 1000.0, f"request_error: {exc}"
+    _check_cancel(cancel_check)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    try:
+        msg = str(body["choices"][0]["message"]["content"] or "").strip()
+    except (KeyError, IndexError, TypeError):
+        return None, elapsed_ms, "invalid_response_schema"
+    if not msg:
+        return None, elapsed_ms, "empty_response"
+    return msg, elapsed_ms, "ok"
 
 
 def probe_vlm_connection(config: LocalVlmConfig) -> VlmConnectionStatus:
@@ -924,14 +1048,20 @@ def _normalize_unit(value: Any) -> str | None:
 def parse_microscopy_metadata(
     image: QImage | np.ndarray,
     config: LocalVlmConfig | None = None,
+    *,
+    cancel_check: Callable[[], bool] | None = None,
+    progress_callback: Callable[[int, str], None] | None = None,
 ) -> MicroscopyMetadataResult:
     """Parse SEM/Optical footer metadata & scale bar via local VLM + Phase 1 pixel detector."""
+    _check_cancel(cancel_check)
+    _emit_progress(progress_callback, 15, "正在检测图内实体比例尺线段…")
     rgb = _to_rgb_array(image)
     qimg = image if isinstance(image, QImage) else rgb_to_qimage(rgb)
     h, w = rgb.shape[:2]
 
     # Step 1: Fast offline pixel-accurate scale-bar detection (Phase 1)
     bar_det = detect_scale_bar(qimg)
+    _check_cancel(cancel_check)
     bar_line: tuple[float, float, float, float] | None = None
     bar_len_px: float | None = None
     offline_val: float | None = None
@@ -988,6 +1118,7 @@ def parse_microscopy_metadata(
         '"raw_footer_text": "exact text seen on the info bar"}\n'
         "Notes: convert 'x1.20k' to 1200, 'x1.0k' to 1000. Use null if a field is absent."
     )
+    _emit_progress(progress_callback, 45, "正在通过本地 VLM 解析电镜底栏与标尺文字…")
     parsed, elapsed_ms, status = _chat_completion_json(
         cfg,
         system_prompt=system_prompt,
@@ -995,7 +1126,9 @@ def parse_microscopy_metadata(
         image_data_urls=urls,
         max_tokens=384,
         temperature=0.0,
+        cancel_check=cancel_check,
     )
+    _emit_progress(progress_callback, 88, "正在融合像素级标尺端点与电镜参数…")
     if parsed is None:
         return MicroscopyMetadataResult(
             scale_value=offline_val,
@@ -1109,6 +1242,7 @@ def _sanitize_operation_step(
             method = "gaussian"
         clean = {
             "flat_field_source": "estimated",
+            "secondary_document_id": "",
             "radius": _f("radius", 8.0, 180.0),
             "method": method,
             "preserve_mean": _b("preserve_mean", True),
@@ -1132,6 +1266,7 @@ def _sanitize_operation_step(
             "diameter": _i("diameter", 3, 13, odd=True),
             "sigma_color": _f("sigma_color", 8.0, 100.0),
             "sigma_space": _f("sigma_space", 1.0, 12.0),
+            "border_mode": "reflect",
         }
     elif key == "unsharp_mask":
         clean = {
@@ -1142,7 +1277,11 @@ def _sanitize_operation_step(
     elif key == "median_filter":
         clean = {"radius": _i("radius", 1, 5)}
     elif key == "normalize":
-        clean = {"per_channel": _b("per_channel", False)}
+        clean = {
+            "output_min": 0.0,
+            "output_max": 255.0,
+            "per_channel": _b("per_channel", False),
+        }
     elif key == "stripe_suppression":
         direction = str(params_in.get("direction", "horizontal")).strip().lower()
         if direction not in {"horizontal", "vertical"}:
@@ -1194,7 +1333,13 @@ def _offline_fallback_recipe(
         steps.append(
             ImageOperationSpec(
                 "flat_field_correction",
-                {"flat_field_source": "estimated", "radius": 45.0, "method": "gaussian", "preserve_mean": True},
+                {
+                    "flat_field_source": "estimated",
+                    "secondary_document_id": "",
+                    "radius": 45.0,
+                    "method": "gaussian",
+                    "preserve_mean": True,
+                },
             )
         )
         reasons.append(f"平场估计校正低频光照不均（当前不均度 {metrics.illumination_unevenness:.1f}）")
@@ -1203,7 +1348,7 @@ def _offline_fallback_recipe(
         steps.append(
             ImageOperationSpec(
                 "bilateral_filter",
-                {"diameter": 5, "sigma_color": 24.0, "sigma_space": 2.0},
+                {"diameter": 5, "sigma_color": 24.0, "sigma_space": 2.0, "border_mode": "reflect"},
             )
         )
         reasons.append(f"保边双边滤波抑制颗粒噪声（当前高频噪声 {metrics.high_freq_noise:.1f}）")
@@ -1232,14 +1377,20 @@ def recommend_image_recipe(
     image: QImage | np.ndarray,
     user_goal: str,
     config: LocalVlmConfig | None = None,
+    *,
+    cancel_check: Callable[[], bool] | None = None,
+    progress_callback: Callable[[int, str], None] | None = None,
 ) -> CopilotRecipeRecommendation:
     """Translate natural-language microscopy enhancement goal into an executable FDM recipe."""
+    _check_cancel(cancel_check)
+    _emit_progress(progress_callback, 15, "正在诊断当前显微图像光照与对比度指标…")
     rgb = _to_rgb_array(image)
     metrics = compute_image_quality_metrics(rgb)
     goal_clean = str(user_goal or "").strip() or "均匀光照并增强纤维边缘对比度，便于后续直径与截面分割"
     cfg = (config or LocalVlmConfig()).normalized()
 
     if not cfg.enabled:
+        _emit_progress(progress_callback, 80, "正在使用离线物理规则编排预处理配方…")
         steps, reasons, diag, rat = _offline_fallback_recipe(goal_clean, metrics)
         return CopilotRecipeRecommendation(
             recipe=ImageProcessingRecipe.from_operations(steps),
@@ -1251,6 +1402,8 @@ def recommend_image_recipe(
             metrics=metrics,
         )
 
+    _check_cancel(cancel_check)
+    _emit_progress(progress_callback, 40, "正在请求本地 VLM 编排可复现 FDM 算子配方…")
     img_url = _encode_rgb_data_url(rgb, max_edge=640)
     ops_doc = (
         "Allowed operation_id and exact parameter schemas:\n"
@@ -1288,6 +1441,7 @@ def recommend_image_recipe(
         image_data_urls=[img_url],
         max_tokens=768,
         temperature=0.0,
+        cancel_check=cancel_check,
     )
     if parsed is not None and isinstance(parsed.get("steps"), list):
         valid_steps: list[ImageOperationSpec] = []
@@ -1330,15 +1484,23 @@ def recommend_image_recipe(
 def execute_copilot_recipe(
     image: QImage,
     recipe: ImageProcessingRecipe,
+    *,
+    cancel_check: Callable[[], bool] | None = None,
+    progress_callback: Callable[[int, str], None] | None = None,
 ) -> CopilotRecipeExecution:
     """Execute an FDM ImageProcessingRecipe step-by-step and quantify before/after quality."""
+    _check_cancel(cancel_check)
     current = qimage_to_rgb(image)
     before = compute_image_quality_metrics(current)
     registry = image_operation_registry()
     timings: list[tuple[str, float]] = []
     t_total = time.perf_counter()
+    total_ops = max(1, len(recipe.operations))
 
-    for spec in recipe.operations:
+    for idx, spec in enumerate(recipe.operations, start=1):
+        _check_cancel(cancel_check)
+        label = registry[spec.operation_id].chinese_name if spec.operation_id in registry else spec.operation_id
+        _emit_progress(progress_callback, 60 + int(round(36.0 * idx / total_ops)), f"正在试运行第 {idx}/{total_ops} 步：{label}…")
         op_enum = ImageOperation(spec.operation_id)
         t0 = time.perf_counter()
         req = ImageOperationRequest.create(
@@ -1358,7 +1520,6 @@ def execute_copilot_recipe(
             else:
                 arr = np.clip(arr, 0, 255).astype(np.uint8)
         current = np.ascontiguousarray(arr)
-        label = registry[spec.operation_id].chinese_name if spec.operation_id in registry else spec.operation_id
         timings.append((label, round((time.perf_counter() - t0) * 1000.0, 1)))
 
     after = compute_image_quality_metrics(current)
@@ -1384,8 +1545,13 @@ def explain_measurement_anomaly(
     triage_info: Mapping[str, Any] | None = None,
     user_question: str = "",
     config: LocalVlmConfig | None = None,
+    *,
+    cancel_check: Callable[[], bool] | None = None,
+    progress_callback: Callable[[int, str], None] | None = None,
 ) -> AnomalyReviewResult:
     """Explain a flagged measurement anomaly by fusing Phase 2A physics evidence with local VLM."""
+    _check_cancel(cancel_check)
+    _emit_progress(progress_callback, 20, "正在整理局部显微视野与物理初筛证据…")
     rgb = _to_rgb_array(image_crop)
     info = dict(triage_info) if isinstance(triage_info, Mapping) else {}
     label = str(info.get("label") or info.get("triage_label") or "").strip().lower()
@@ -1456,6 +1622,7 @@ def explain_measurement_anomaly(
         '"explanation":"简明中文机理分析（结合图像视觉与物理证据）",'
         '"recommended_action":"具体可执行的复核操作建议"}'
     )
+    _emit_progress(progress_callback, 50, "正在调用本地 VLM 结合物理剖面复核异常…")
     parsed, elapsed_ms, status = _chat_completion_json(
         cfg,
         system_prompt=system_prompt,
@@ -1463,6 +1630,7 @@ def explain_measurement_anomaly(
         image_data_urls=[img_url],
         max_tokens=420,
         temperature=0.0,
+        cancel_check=cancel_check,
     )
     if parsed is None:
         return _offline_result(f"本地 VLM 回退：{status}", elapsed_ms)
@@ -1483,4 +1651,136 @@ def explain_measurement_anomaly(
         source=f"vlm+physics:{short_model_name(cfg.model_name)}",
         latency_ms=round(elapsed_ms, 1),
         evidence_summary=evidence_summary,
+    )
+
+
+def build_scale_bar_detection_from_metadata(
+    image: QImage | np.ndarray,
+    meta: MicroscopyMetadataResult,
+) -> ScaleBarDetectionResult | None:
+    """Convert VLM + sub-pixel bar metadata into a ScaleBarDetectionResult for DetectedScaleBarDialog."""
+    if meta.scale_line_px is None or meta.scale_length_px is None or meta.scale_length_px < 2.0:
+        return None
+    rgb = _to_rgb_array(image)
+    h, w = rgb.shape[:2]
+    x1, y1, x2, y2 = meta.scale_line_px
+    x_lo, x_hi = min(x1, x2), max(x1, x2)
+    y_mid = 0.5 * (y1 + y2)
+    canonical_unit = {"μm": "um", "µm": "um", "um": "um", "nm": "nm", "mm": "mm", "cm": "cm"}.get(
+        str(meta.scale_unit or "um").strip(),
+        "um",
+    )
+    display_unit = "μm" if canonical_unit == "um" else canonical_unit
+    raw_label = (
+        f"{meta.scale_value:g} {display_unit}"
+        if meta.scale_value is not None
+        else (meta.raw_footer_text or "")
+    )
+    pad_x = max(28, int(round((x_hi - x_lo) * 0.18)))
+    pad_y = max(32, int(round(h * 0.08)))
+    rx0 = max(0, int(round(x_lo)) - pad_x)
+    ry0 = max(0, int(round(y_mid)) - pad_y)
+    rx1 = min(w, int(round(x_hi)) + pad_x)
+    ry1 = min(h, int(round(y_mid)) + pad_y)
+    return ScaleBarDetectionResult(
+        line_px=Line(Point(float(x_lo), float(y_mid)), Point(float(x_hi), float(y_mid))),
+        pixel_length=float(meta.scale_length_px),
+        actual_length=float(meta.scale_value) if meta.scale_value is not None else None,
+        unit=canonical_unit,
+        raw_label=raw_label,
+        confidence=0.94 if meta.scale_value is not None else 0.78,
+        has_end_ticks=False,
+        polarity="bright" if meta.instrument_mode.upper() in {"SEM", "ESEM"} else "dark",
+        roi_bbox=(rx0, ry0, rx1, ry1),
+        debug_payload={
+            "source": meta.source,
+            "center_x_span": (round(float(x_lo), 3), round(float(x_hi), 3)),
+            "microscopy_metadata": {
+                "instrument_mode": meta.instrument_mode,
+                "accelerating_voltage_kv": meta.accelerating_voltage_kv,
+                "working_distance_mm": meta.working_distance_mm,
+                "magnification": meta.magnification,
+                "raw_footer_text": meta.raw_footer_text,
+            },
+        },
+    )
+
+
+def answer_microscopy_question(
+    image: QImage | np.ndarray,
+    question: str,
+    *,
+    context_summary: str = "",
+    history: Sequence[tuple[str, str]] = (),
+    config: LocalVlmConfig | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    progress_callback: Callable[[int, str], None] | None = None,
+) -> GeneralQaResult:
+    """Answer open-ended microscopy / fiber-metrology questions grounded in active workspace context."""
+    _check_cancel(cancel_check)
+    _emit_progress(progress_callback, 20, "正在分析当前图像质量与测量上下文…")
+    rgb = _to_rgb_array(image)
+    metrics = compute_image_quality_metrics(rgb)
+    q_clean = str(question or "").strip() or "请简要评估当前显微图像的成像质量，并给出测量建议。"
+    cfg = (config or LocalVlmConfig()).normalized()
+
+    def _offline_answer(note: str = "", elapsed_ms: float = 0.0) -> GeneralQaResult:
+        mode = "明场光学" if metrics.background_is_bright else "暗场/电镜 (SEM)"
+        tips: list[str] = []
+        if metrics.illumination_unevenness >= 14.0:
+            tips.append(f"存在较明显光照不均（不均度 {metrics.illumination_unevenness:.1f}），建议先执行“平场校正 + CLAHE”再测径。")
+        if metrics.global_contrast_std < 35.0:
+            tips.append(f"全局对比度偏低（{metrics.global_contrast_std:.1f}），建议增强局部对比度以提升边缘吸附稳定性。")
+        if metrics.high_freq_noise >= 7.0:
+            tips.append(f"高频颗粒噪声较高（{metrics.high_freq_noise:.1f}），建议适度双边保边降噪。")
+        if not tips:
+            tips.append("当前成像光照较均匀、边界梯度清晰，可直接开展自动/半自动直径与横截面测量。")
+        body = (
+            f"【离线成像诊断】{mode}图像（{metrics.width}×{metrics.height}），"
+            f"光照不均度 {metrics.illumination_unevenness:.1f}，全局对比度 {metrics.global_contrast_std:.1f}，"
+            f"边缘梯度 {metrics.local_edge_gradient:.1f}。\n"
+            + "\n".join(f"• {t}" for t in tips)
+        )
+        if note:
+            body += f"\n（提示：启用本地 2B–4B VLM 后可回答更细致的视觉问答；当前回退原因：{note}）"
+        return GeneralQaResult(
+            answer=body,
+            source="offline_fallback",
+            latency_ms=round(elapsed_ms, 1),
+            metrics=metrics,
+        )
+
+    if not cfg.enabled:
+        return _offline_answer()
+
+    _emit_progress(progress_callback, 50, "正在向本地多模态 VLM 提问…")
+    img_url = _encode_rgb_data_url(rgb, max_edge=768)
+    system_prompt = (
+        "You are an embedded microscopy metrology copilot inside Fiber Diameter Measurement (FDM) software. "
+        "Give concise, accurate, actionable Chinese responses grounded in the visible microscopy image and workspace context."
+    )
+    user_text = (
+        f"Active workspace context: {context_summary or 'Single microscopy image opened in FDM'}\n"
+        f"Image diagnostics: {metrics.width}x{metrics.height}, bright_bg={metrics.background_is_bright}, "
+        f"illumination_unevenness={metrics.illumination_unevenness}, contrast_std={metrics.global_contrast_std}, "
+        f"edge_gradient={metrics.local_edge_gradient}.\n"
+        f"User question: {q_clean}"
+    )
+    reply, elapsed_ms, status = _chat_completion_text(
+        cfg,
+        system_prompt=system_prompt,
+        user_text=user_text,
+        image_data_urls=[img_url],
+        history=history,
+        max_tokens=512,
+        temperature=0.15,
+        cancel_check=cancel_check,
+    )
+    if reply is None:
+        return _offline_answer(status, elapsed_ms)
+    return GeneralQaResult(
+        answer=reply,
+        source=f"vlm:{short_model_name(cfg.model_name)}",
+        latency_ms=round(elapsed_ms, 1),
+        metrics=metrics,
     )

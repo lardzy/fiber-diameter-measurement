@@ -833,3 +833,339 @@ class LocalVlmCopilotDialog(QDialog):
     def closeEvent(self, event) -> None:
         self._cleanup_managed_runtime()
         super().closeEvent(event)
+
+
+class LocalVlmRuntimeSettingsDialog(QDialog):
+    """Compact runtime & endpoint configuration dialog opened from the Copilot dock's ⚙ button."""
+
+    def __init__(
+        self,
+        parent: QWidget | None,
+        *,
+        config: LocalVlmConfig,
+        ai_models_dir: str | None = None,
+        managed_server: ManagedLocalVlmServer | None = None,
+        auto_stop_on_close: bool = True,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("本地多模态推理引擎与服务配置")
+        self.resize(640, 440)
+        self.setMinimumSize(560, 390)
+
+        self._ai_models_dir = ai_models_dir
+        self._initial_config = config.normalized()
+        self._managed_server = managed_server or get_managed_vlm_server()
+        self._discovered_local_models: list[DiscoveredLocalVlmModel] = []
+        self._engine_location = find_llama_server_executable(ai_models_dir)
+        self._start_worker: _ManagedVlmStartWorker | None = None
+        self._start_cancel_event = threading.Event()
+        self._last_start_result: ManagedVlmStartResult | None = None
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(10)
+
+        # ── Section 1: Managed local llama-server runtime ──
+        managed_group = QGroupBox("内置 / 本机托管推理引擎（llama-server，一键启停）", self)
+        managed_vbox = QVBoxLayout(managed_group)
+        managed_vbox.setContentsMargins(10, 10, 10, 10)
+        managed_vbox.setSpacing(8)
+
+        weight_row = QHBoxLayout()
+        weight_row.setSpacing(8)
+        weight_row.addWidget(QLabel("本地 GGUF 权重：", managed_group))
+        self._local_weight_combo = QComboBox(managed_group)
+        self._local_weight_combo.setMinimumWidth(240)
+        weight_row.addWidget(self._local_weight_combo, 1)
+        self._refresh_weights_btn = QPushButton("刷新目录", managed_group)
+        self._refresh_weights_btn.clicked.connect(self.refresh_local_models)
+        weight_row.addWidget(self._refresh_weights_btn)
+        managed_vbox.addLayout(weight_row)
+
+        ctrl_row = QHBoxLayout()
+        ctrl_row.setSpacing(8)
+        self._managed_toggle_btn = QPushButton("启动托管服务", managed_group)
+        self._managed_toggle_btn.clicked.connect(self._on_managed_toggle_clicked)
+        ctrl_row.addWidget(self._managed_toggle_btn)
+
+        self._auto_stop_check = QCheckBox("退出软件时自动停止托管服务并释放显存/内存", managed_group)
+        self._auto_stop_check.setChecked(bool(auto_stop_on_close))
+        ctrl_row.addWidget(self._auto_stop_check, 1)
+        managed_vbox.addLayout(ctrl_row)
+
+        self._start_progress_bar = QProgressBar(managed_group)
+        self._start_progress_bar.setRange(0, 100)
+        self._start_progress_bar.setValue(0)
+        self._start_progress_bar.setTextVisible(True)
+        self._start_progress_bar.setFixedHeight(16)
+        self._start_progress_bar.setVisible(False)
+        managed_vbox.addWidget(self._start_progress_bar)
+
+        self._managed_hint_label = QLabel("", managed_group)
+        self._managed_hint_label.setWordWrap(True)
+        self._managed_hint_label.setProperty("secondary", True)
+        refresh_widget_theme(self._managed_hint_label)
+        managed_vbox.addWidget(self._managed_hint_label)
+        root.addWidget(managed_group)
+
+        # ── Section 2: OpenAI-compatible Endpoint (Managed / Ollama / LM Studio) ──
+        endpoint_group = QGroupBox("OpenAI 兼容接口（托管启动后自动填入，也可直连外部 Ollama / LM Studio）", self)
+        endpoint_vbox = QVBoxLayout(endpoint_group)
+        endpoint_vbox.setContentsMargins(10, 10, 10, 10)
+        endpoint_vbox.setSpacing(8)
+
+        self._enable_check = QCheckBox("启用本地 VLM 增强（关闭或离线时自动回退至物理/规则引擎）", endpoint_group)
+        self._enable_check.setChecked(bool(self._initial_config.enabled))
+        endpoint_vbox.addWidget(self._enable_check)
+
+        form = QFormLayout()
+        form.setContentsMargins(0, 2, 0, 2)
+        form.setSpacing(8)
+
+        url_row = QHBoxLayout()
+        url_row.setSpacing(8)
+        self._url_edit = QLineEdit(self._initial_config.base_url, endpoint_group)
+        self._url_edit.setPlaceholderText("http://127.0.0.1:8080")
+        url_row.addWidget(self._url_edit, 1)
+        self._test_conn_btn = QPushButton("测试连接", endpoint_group)
+        self._test_conn_btn.clicked.connect(self.run_connection_test)
+        url_row.addWidget(self._test_conn_btn)
+        form.addRow("服务地址：", url_row)
+
+        self._model_combo = QComboBox(endpoint_group)
+        self._model_combo.setEditable(True)
+        for name in RECOMMENDED_VLM_MODELS:
+            self._model_combo.addItem(name)
+        self._model_combo.setCurrentText(self._initial_config.model_name)
+        self._model_combo.currentTextChanged.connect(self._update_weight_advisory)
+        form.addRow("模型名称：", self._model_combo)
+        endpoint_vbox.addLayout(form)
+
+        self._conn_status_label = QLabel("", endpoint_group)
+        self._conn_status_label.setWordWrap(True)
+        self._conn_status_label.setProperty("secondary", True)
+        refresh_widget_theme(self._conn_status_label)
+        endpoint_vbox.addWidget(self._conn_status_label)
+        root.addWidget(endpoint_group)
+
+        root.addStretch(1)
+
+        # ── Footer Buttons ──
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        tip = QLabel("推荐将 2B–4B 量化权重放入项目默认目录 runtime/ai-models/local-vlm/。", self)
+        tip.setWordWrap(True)
+        tip.setProperty("secondary", True)
+        refresh_widget_theme(tip)
+        btn_row.addWidget(tip, 1)
+
+        self._cancel_btn = QPushButton("取消", self)
+        self._cancel_btn.clicked.connect(self.reject)
+        self._save_btn = QPushButton("保存并应用", self)
+        self._save_btn.setProperty("emphasis", "primary")
+        refresh_widget_theme(self._save_btn)
+        self._save_btn.clicked.connect(self.accept)
+        btn_row.addWidget(self._cancel_btn)
+        btn_row.addWidget(self._save_btn)
+        root.addLayout(btn_row)
+
+        self.refresh_local_models()
+        if self._managed_server.is_running:
+            self._url_edit.setText(self._managed_server.base_url)
+            if self._model_combo.findText(self._managed_server.active_model_name) < 0:
+                self._model_combo.insertItem(0, self._managed_server.active_model_name)
+            self._model_combo.setCurrentText(self._managed_server.active_model_name)
+            self._enable_check.setChecked(True)
+            mode_cn = "GPU 加速" if self._managed_server.backend_mode == "gpu" else "纯 CPU"
+            self._conn_status_label.setStyleSheet("color: #34D399; font-weight: 600;")
+            self._conn_status_label.setText(
+                f"✓ 托管服务运行中（{self._managed_server.engine_source} · {mode_cn} · {self._managed_server.base_url}）"
+            )
+        else:
+            self._update_weight_advisory()
+
+    def refresh_local_models(self) -> None:
+        self._engine_location = find_llama_server_executable(self._ai_models_dir)
+        self._discovered_local_models = discover_local_vlm_models(self._ai_models_dir)
+        self._local_weight_combo.clear()
+        if self._discovered_local_models:
+            for item in self._discovered_local_models:
+                tag = "含视觉投影" if item.mmproj_path is not None else "缺 mmproj"
+                self._local_weight_combo.addItem(f"{item.name} ({item.size_mb:.0f} MB · {tag})", item)
+                if self._model_combo.findText(item.name) < 0:
+                    self._model_combo.insertItem(0, item.name)
+        else:
+            self._local_weight_combo.addItem("未在 runtime/ai-models/local-vlm/ 发现 GGUF 权重", None)
+
+        if self._engine_location is not None:
+            self._managed_hint_label.setText(f"已检测到引擎：{self._engine_location.source_label}")
+        else:
+            self._managed_hint_label.setText(
+                "未检测到内置/系统 llama-server（可将可执行文件放入 runtime/vlm-engine/，或使用下方外部 Ollama 服务）。"
+            )
+        self._sync_managed_controls()
+
+    def _selected_local_model(self) -> DiscoveredLocalVlmModel | None:
+        data = self._local_weight_combo.currentData()
+        return data if isinstance(data, DiscoveredLocalVlmModel) else None
+
+    def _is_starting(self) -> bool:
+        return self._start_worker is not None and self._start_worker.isRunning()
+
+    def _sync_managed_controls(self) -> None:
+        starting = self._is_starting()
+        running = self._managed_server.is_running
+        has_engine = self._engine_location is not None
+        has_model = self._selected_local_model() is not None
+        self._local_weight_combo.setEnabled(not starting and not running and has_model)
+        self._refresh_weights_btn.setEnabled(not starting and not running)
+        self._start_progress_bar.setVisible(starting)
+        if starting:
+            self._managed_toggle_btn.setText("中断启动")
+            self._managed_toggle_btn.setEnabled(True)
+            self._managed_toggle_btn.setProperty("emphasis", "stop")
+        elif running:
+            self._managed_toggle_btn.setText("停止托管服务")
+            self._managed_toggle_btn.setEnabled(True)
+            self._managed_toggle_btn.setProperty("emphasis", "")
+        else:
+            self._managed_toggle_btn.setText("启动托管服务")
+            self._managed_toggle_btn.setEnabled(has_engine and has_model)
+            self._managed_toggle_btn.setProperty("emphasis", "primary" if (has_engine and has_model) else "")
+        refresh_widget_theme(self._managed_toggle_btn)
+
+    def _on_managed_toggle_clicked(self) -> None:
+        if self._is_starting():
+            self.cancel_managed_start()
+        elif self._managed_server.is_running:
+            self.stop_managed_service()
+        else:
+            self.start_managed_service()
+
+    def start_managed_service(self) -> None:
+        if self._is_starting():
+            return
+        model = self._selected_local_model()
+        if model is None:
+            self._conn_status_label.setStyleSheet("color: #F87171;")
+            self._conn_status_label.setText("未在模型目录 local-vlm/ 发现可用 GGUF 权重。")
+            return
+        self._start_cancel_event = threading.Event()
+        self._start_progress_bar.setValue(5)
+        self._conn_status_label.setStyleSheet("")
+        self._conn_status_label.setText(f"正在拉起托管服务加载 {model.name}…")
+
+        worker = _ManagedVlmStartWorker(
+            server=self._managed_server,
+            model=model,
+            ai_models_dir=self._ai_models_dir,
+            cancel_event=self._start_cancel_event,
+            parent=self,
+        )
+        worker.progressChanged.connect(self._on_start_progress)
+        worker.finishedStart.connect(self._on_start_finished)
+        worker.finished.connect(self._on_start_thread_done)
+        self._start_worker = worker
+        self._sync_managed_controls()
+        worker.start()
+
+    def cancel_managed_start(self) -> None:
+        if self._is_starting():
+            self._start_cancel_event.set()
+            self._managed_toggle_btn.setEnabled(False)
+            self._conn_status_label.setText("正在中断启动本地托管服务…")
+
+    def stop_managed_service(self) -> None:
+        stopped = self._managed_server.stop()
+        self._enable_check.setChecked(False)
+        self._sync_managed_controls()
+        self._conn_status_label.setStyleSheet("")
+        self._conn_status_label.setText(
+            "已停止托管服务并释放显存/内存。" if stopped else "托管服务当前未运行。"
+        )
+
+    def wait_for_managed_start(self, timeout_ms: int = 45000) -> bool:
+        deadline = time.monotonic() + max(0.1, timeout_ms / 1000.0)
+        while self._start_worker is not None and time.monotonic() < deadline:
+            QApplication.processEvents()
+            if self._start_worker is not None:
+                self._start_worker.wait(20)
+                QApplication.processEvents()
+        QApplication.processEvents()
+        return self._start_worker is None
+
+    def _on_start_progress(self, pct: int, message: str) -> None:
+        self._start_progress_bar.setValue(max(0, min(100, int(pct))))
+        self._conn_status_label.setText(message)
+
+    def _on_start_finished(self, result: ManagedVlmStartResult) -> None:
+        self._last_start_result = result
+        if result.ok:
+            self._url_edit.setText(result.base_url)
+            if self._model_combo.findText(result.model_name) < 0:
+                self._model_combo.insertItem(0, result.model_name)
+            self._model_combo.setCurrentText(result.model_name)
+            self._enable_check.setChecked(True)
+            self._conn_status_label.setStyleSheet("color: #34D399; font-weight: 600;")
+            self._conn_status_label.setText(f"✓ {result.message}")
+        else:
+            self._conn_status_label.setStyleSheet("color: #F87171;")
+            self._conn_status_label.setText(f"✕ {result.message}")
+
+    def _on_start_thread_done(self) -> None:
+        worker = self._start_worker
+        self._start_worker = None
+        if worker is not None:
+            worker.deleteLater()
+        self._sync_managed_controls()
+
+    def _update_weight_advisory(self) -> None:
+        if self._managed_server.is_running or self._is_starting():
+            return
+        level, msg = check_model_weight_advisory(self._model_combo.currentText())
+        if level == "warning":
+            self._conn_status_label.setStyleSheet("color: #FBBF24; font-weight: 600;")
+            self._conn_status_label.setText(f"⚠ {msg}")
+        else:
+            self._conn_status_label.setStyleSheet("")
+            self._conn_status_label.setText(msg)
+
+    def run_connection_test(self) -> None:
+        status = probe_vlm_connection(self.current_config())
+        if status.reachable:
+            self._conn_status_label.setStyleSheet("color: #34D399; font-weight: 600;")
+            self._conn_status_label.setText(f"✓ {status.message}")
+            if status.detected_models:
+                first = short_model_name(status.detected_models[0])
+                if self._model_combo.findText(first) < 0:
+                    self._model_combo.insertItem(0, first)
+                self._model_combo.setCurrentText(first)
+                self._enable_check.setChecked(True)
+        else:
+            self._conn_status_label.setStyleSheet("color: #F87171;")
+            self._conn_status_label.setText(f"✕ {status.message}")
+
+    def current_config(self) -> LocalVlmConfig:
+        return LocalVlmConfig(
+            enabled=self._enable_check.isChecked(),
+            base_url=self._url_edit.text().strip() or "http://127.0.0.1:8080",
+            model_name=self._model_combo.currentText().strip() or "qwen3-vl-2b-instruct",
+            timeout_seconds=self._initial_config.timeout_seconds,
+        ).normalized()
+
+    def auto_stop_on_close(self) -> bool:
+        return self._auto_stop_check.isChecked()
+
+    def _stop_inflight_start_worker(self) -> None:
+        if self._start_worker is not None and self._start_worker.isRunning():
+            self._start_cancel_event.set()
+            self._start_worker.wait(5000)
+        self._start_worker = None
+
+    def done(self, result: int) -> None:
+        self._stop_inflight_start_worker()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:
+        self._stop_inflight_start_worker()
+        super().closeEvent(event)

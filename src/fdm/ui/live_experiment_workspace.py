@@ -2071,6 +2071,90 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         if applied:
             self.statusBar().showMessage(f"已为 {applied} 条未赋类候选填入少样本材质建议，请核对后确认。", 6000)
 
+    def _review_selected_candidate_with_ai(self) -> None:
+        candidates = self.candidate_model.candidates
+        if not candidates:
+            return
+        row = self.candidate_table.currentIndex().row() if self.candidate_table.currentIndex().isValid() else -1
+        if not (0 <= row < len(candidates)):
+            # Prefer the first high-priority or folded anomaly candidate when none is explicitly selected.
+            row = next(
+                (
+                    i
+                    for i, c in enumerate(candidates)
+                    if isinstance(c.get("ai_triage"), dict)
+                    and (c["ai_triage"].get("review_priority") == "high" or c["ai_triage"].get("default_fold"))
+                ),
+                0,
+            )
+        cand = candidates[row]
+        triage = cand.get("ai_triage") if isinstance(cand.get("ai_triage"), dict) else {}
+        triage_payload: dict[str, object] = {
+            "label": str(triage.get("category") or ""),
+            "score": triage.get("confidence"),
+            "measured_diameter_px": round(float(cand.get("width_px", 0.0)), 2),
+            "reason": str(triage.get("reason") or ""),
+        }
+        outer = triage.get("outer_wall_suggestion")
+        if isinstance(outer, dict) and outer.get("width_px"):
+            triage_payload["suggested_outer_diameter_px"] = round(float(outer["width_px"]), 2)
+
+        import numpy as np
+        from fdm.live_experiment.controller import _frame_pixels
+        from fdm.services.local_vlm_copilot import rgb_to_qimage
+
+        frame = getattr(self.controller, "latest_frame", None)
+        if frame is None:
+            presented = getattr(self.controller, "presented", None)
+            frame = getattr(presented, "frame", None)
+        pixels = _frame_pixels(frame)
+        if pixels is None:
+            self.statusBar().showMessage("当前视场暂无可用于 AI 解读的原始像素帧。", 4500)
+            return
+        arr = np.asarray(pixels)
+        if arr.ndim == 2:
+            rgb = np.stack([arr, arr, arr], axis=-1)
+        elif arr.shape[-1] == 4:
+            rgb = arr[..., :3][..., ::-1]
+        elif arr.shape[-1] == 3:
+            rgb = arr[..., ::-1]
+        else:
+            rgb = arr[..., :3]
+        if rgb.dtype != np.uint8:
+            rgb = np.clip(rgb, 0, 255).astype(np.uint8)
+        rgb = np.ascontiguousarray(rgb)
+
+        h, w = rgb.shape[:2]
+        p1 = cand.get("start") or cand.get("p1")
+        p2 = cand.get("end") or cand.get("p2")
+        if p1 and p2:
+            xs = [float(p1[0]), float(p2[0])]
+            ys = [float(p1[1]), float(p2[1])]
+            pad = max(56, int(max(abs(xs[1] - xs[0]), abs(ys[1] - ys[0])) * 1.6))
+            x0 = max(0, int(min(xs)) - pad)
+            y0 = max(0, int(min(ys)) - pad)
+            x1 = min(w, int(max(xs)) + pad)
+            y1 = min(h, int(max(ys)) + pad)
+            crop_arr = rgb[y0:y1, x0:x1] if (x1 - x0 >= 32 and y1 - y0 >= 32) else rgb
+        else:
+            crop_arr = rgb
+
+        crop_img = rgb_to_qimage(np.ascontiguousarray(crop_arr))
+        ordinal = cand.get("ordinal", row + 1)
+        diam_um = float(cand.get("width_px", 0.0)) * float(self.candidate_model.scale)
+        cand_label = f"实时候选 C{ordinal} · {diam_um:.2f} μm"
+
+        reviewer = getattr(self.host, "review_live_candidate_in_copilot", None)
+        if callable(reviewer):
+            reviewer(crop=crop_img, triage_info=triage_payload, label=cand_label)
+            self.statusBar().showMessage(f"已在右侧智能副驾驶发起对 {cand_label} 的物理+视觉联合解读。", 4500)
+        else:
+            from fdm.services.local_vlm_copilot import explain_measurement_anomaly
+
+            res = explain_measurement_anomaly(crop_img, triage_payload)
+            self._last_ai_candidate_review = res
+            self.statusBar().showMessage(f"AI 解读（{cand_label}）：{res.chinese_label} — {res.recommended_action}", 8000)
+
     def _assign_candidate_material(self):
         material_id = self.material.currentData()
         if material_id is None:

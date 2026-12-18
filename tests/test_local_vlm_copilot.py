@@ -13,11 +13,16 @@ from PySide6.QtGui import QImage
 import pytest
 
 from fdm.services.local_vlm_copilot import (
+    CopilotCancelledError,
+    CopilotIntentKind,
     DiscoveredLocalVlmModel,
     LocalVlmConfig,
     ManagedLocalVlmServer,
+    MicroscopyMetadataResult,
     _normalize_magnification,
     _sanitize_operation_step,
+    answer_microscopy_question,
+    build_scale_bar_detection_from_metadata,
     check_model_weight_advisory,
     compute_image_quality_metrics,
     discover_local_vlm_models,
@@ -29,9 +34,11 @@ from fdm.services.local_vlm_copilot import (
     probe_vlm_connection,
     recommend_image_recipe,
     rgb_to_qimage,
+    route_copilot_intent,
 )
 from fdm.settings import AppSettings, default_ai_models_directory
-from fdm.ui.local_vlm_copilot_dialog import LocalVlmCopilotDialog
+from fdm.ui.local_vlm_copilot_dialog import LocalVlmCopilotDialog, LocalVlmRuntimeSettingsDialog
+from fdm.ui.local_vlm_copilot_panel import CopilotWorkspaceContext, LocalVlmCopilotPanel
 
 
 def _make_uneven_optical_image(w: int = 360, h: int = 240) -> QImage:
@@ -403,3 +410,170 @@ HTTPServer(("127.0.0.1", port), H).serve_forever()
         assert persisted.base_url == "http://127.0.0.1:8080"
     finally:
         server.stop()
+
+
+def test_intent_router_general_qa_cancellation_and_scale_bar_bridge() -> None:
+    assert route_copilot_intent("消除暗角并增强边缘对比度") == CopilotIntentKind.RECIPE
+    assert route_copilot_intent("帮我识别电镜底栏和比例尺") == CopilotIntentKind.METADATA_SCALE
+    assert (
+        route_copilot_intent("为什么这里被标记髓腔误检？", has_selected_measurement=True)
+        == CopilotIntentKind.ANOMALY_REVIEW
+    )
+    assert route_copilot_intent("评估一下这张图的成像质量") == CopilotIntentKind.GENERAL_QA
+
+    # Cancellation guard check across service entrypoints
+    img = _make_uneven_optical_image()
+    with pytest.raises(CopilotCancelledError):
+        recommend_image_recipe(img, "去暗角", LocalVlmConfig(enabled=False), cancel_check=lambda: True)
+    with pytest.raises(CopilotCancelledError):
+        parse_microscopy_metadata(img, LocalVlmConfig(enabled=False), cancel_check=lambda: True)
+    with pytest.raises(CopilotCancelledError):
+        explain_measurement_anomaly(img, {}, config=LocalVlmConfig(enabled=False), cancel_check=lambda: True)
+    with pytest.raises(CopilotCancelledError):
+        answer_microscopy_question(img, "怎么样？", config=LocalVlmConfig(enabled=False), cancel_check=lambda: True)
+
+    # Offline QA diagnostic fallback
+    qa = answer_microscopy_question(
+        img,
+        "当前光照是否均匀？",
+        context_summary="sample.png · 未标定",
+        config=LocalVlmConfig(enabled=False),
+    )
+    assert qa.source == "offline_fallback"
+    assert "光照不均" in qa.answer
+
+    # Scale-bar detection bridge from VLM metadata -> DetectedScaleBarDialog input
+    sem = _make_sem_scale_bar_image()
+    meta = MicroscopyMetadataResult(
+        scale_value=30.0,
+        scale_unit="μm",
+        scale_length_px=120.5,
+        scale_line_px=(270.0, 281.0, 390.5, 281.0),
+        accelerating_voltage_kv=15.0,
+        working_distance_mm=10.4,
+        magnification=1200.0,
+        instrument_mode="SEM",
+        raw_footer_text="15.0kV WD10.4mm x1.20k 30 um",
+        source="vlm:Qwen3-VL-2B",
+    )
+    det = build_scale_bar_detection_from_metadata(sem, meta)
+    assert det is not None
+    assert det.unit == "um"
+    assert det.actual_length == pytest.approx(30.0)
+    assert det.pixel_length == pytest.approx(120.5)
+    assert det.line_px.start.x == pytest.approx(270.0)
+    assert det.line_px.end.x == pytest.approx(390.5)
+    assert det.debug_payload["microscopy_metadata"]["accelerating_voltage_kv"] == pytest.approx(15.0)
+
+
+def test_non_modal_copilot_panel_action_cards_and_settings_dialog(desktop_application) -> None:
+    del desktop_application
+    img = _make_uneven_optical_image()
+    panel = LocalVlmCopilotPanel(None, config=LocalVlmConfig(enabled=False))
+
+    # Context strip & dynamic quick chips adapt to uncalibrated -> selected measurement
+    panel.set_workspace_context(
+        CopilotWorkspaceContext(
+            document_name="wool_optical.jpg",
+            image=img,
+            is_calibrated=False,
+            calibration_summary="未标定",
+        )
+    )
+    assert "wool_optical.jpg" in panel._ctx_doc_label.text()
+    assert panel._quick_chip_buttons[0].text() == "识别底栏与比例尺"
+
+    panel.set_workspace_context(
+        CopilotWorkspaceContext(
+            document_name="wool_optical.jpg",
+            image=img,
+            is_calibrated=True,
+            calibration_summary="已标定 6.50 px/um",
+            selected_measurement_id="meas-1",
+            selected_measurement_label="#1 · 18.4 μm · ⚠ 待核",
+            selected_measurement_crop=img.copy(40, 40, 120, 120),
+            selected_triage_info={
+                "label": "medulla_inner_wall",
+                "score": 0.91,
+                "measured_diameter_px": 18.4,
+                "suggested_outer_diameter_px": 37.5,
+            },
+        )
+    )
+    assert panel._ctx_sel_label.isVisible() is False or "选中测量" in panel._ctx_sel_label.text()
+    assert panel._quick_chip_buttons[0].text() == "复核当前测量"
+
+    # Collect signals emitted by Action Cards
+    wb_recipes: list[object] = []
+    derived_calls: list[tuple[object, object]] = []
+    saved_presets: list[tuple[str, object]] = []
+    located_ids: list[str] = []
+    saved_meta: list[object] = []
+    panel.openRecipeInWorkbenchRequested.connect(lambda r: wb_recipes.append(r))
+    panel.createDerivedImageRequested.connect(lambda r, e: derived_calls.append((r, e)))
+    panel.saveRecipePresetRequested.connect(lambda n, r: saved_presets.append((n, r)))
+    panel.locateMeasurementRequested.connect(lambda mid: located_ids.append(mid))
+    panel.saveMetadataOnlyRequested.connect(lambda m: saved_meta.append(m))
+
+    # 1. Async recipe orchestration -> Recipe Action Card buttons
+    panel.trigger_recipe("去暗角并增强边界")
+    assert panel.wait_for_idle(timeout_ms=15000) is True
+    assert panel.last_recommendation() is not None
+    assert panel.last_execution() is not None
+    card_buttons = {b.text(): b for b in panel.findChildren(type(panel._send_btn))}
+    assert "载入工作台微调" in card_buttons
+    assert "直接生成派生图" in card_buttons
+    assert "存为预设" in card_buttons
+    card_buttons["载入工作台微调"].click()
+    card_buttons["直接生成派生图"].click()
+    card_buttons["存为预设"].click()
+    assert len(wb_recipes) == 1
+    assert len(derived_calls) == 1
+    assert len(saved_presets) == 1
+
+    # 2. Async anomaly review -> Anomaly Action Card with canvas locator
+    panel.trigger_anomaly_review()
+    assert panel.wait_for_idle(timeout_ms=15000) is True
+    assert panel.last_anomaly_review() is not None
+    assert panel.last_anomaly_review().verdict == "medulla_inner_wall"
+    locate_btns = [b for b in panel.findChildren(type(panel._send_btn)) if b.text() == "在画布定位该纤维"]
+    assert len(locate_btns) == 1
+    locate_btns[0].click()
+    assert located_ids == ["meas-1"]
+
+    # 3. Async metadata parse -> Metadata Action Card
+    panel.set_workspace_context(
+        CopilotWorkspaceContext(
+            document_name="sem_sample.jpg",
+            image=_make_sem_scale_bar_image(),
+            is_calibrated=False,
+        )
+    )
+    panel.trigger_metadata_parse()
+    assert panel.wait_for_idle(timeout_ms=15000) is True
+    assert panel.last_metadata() is not None
+    save_meta_btns = [b for b in panel.findChildren(type(panel._send_btn)) if b.text() == "仅存元数据"]
+    assert len(save_meta_btns) == 1
+    save_meta_btns[0].click()
+    assert len(saved_meta) == 1
+
+    # 4. General QA prompt + feed clear
+    panel.submit_prompt("请评估当前成像质量")
+    assert panel.wait_for_idle(timeout_ms=15000) is True
+    assert panel.last_qa() is not None
+    assert panel.card_count() >= 4
+    panel.clear_feed()
+    assert panel.card_count() == 0
+
+    # 5. Runtime settings dialog guardrail & config readback
+    settings_dlg = LocalVlmRuntimeSettingsDialog(
+        panel,
+        config=LocalVlmConfig(enabled=False, base_url="http://127.0.0.1:8080", model_name="qwen3-vl-2b-instruct"),
+    )
+    settings_dlg._model_combo.setCurrentText("qwen2.5-vl-8b-instruct")
+    assert "⚠" in settings_dlg._conn_status_label.text()
+    settings_dlg._model_combo.setCurrentText("qwen3-vl-2b-instruct")
+    settings_dlg._enable_check.setChecked(True)
+    assert settings_dlg.current_config().enabled is True
+    settings_dlg.close()
+    panel.close()

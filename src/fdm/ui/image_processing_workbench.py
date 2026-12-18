@@ -6,14 +6,17 @@ import math
 from pathlib import Path
 import shutil
 import tempfile
+import threading
+import time
 from typing import Callable, Mapping
 from uuid import uuid4
 
 import numpy as np
 from numpy.typing import NDArray
-from PySide6.QtCore import QObject, QPoint, QRunnable, QRect, QRectF, Qt, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QPoint, QRunnable, QRect, QRectF, Qt, QThread, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QCloseEvent, QImage, QMouseEvent, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
@@ -61,6 +64,14 @@ from fdm.services.image_processing import (
     resolve_resize_interpolation,
     resolve_image_operation_capability,
     validate_image_processing_recipe,
+)
+from fdm.services.local_vlm_copilot import (
+    CopilotCancelledError,
+    CopilotRecipeRecommendation,
+    LocalVlmConfig,
+    get_managed_vlm_server,
+    recommend_image_recipe,
+    short_model_name,
 )
 from fdm.ui.image_parameter_data import (
     count_parameter_range,
@@ -3559,6 +3570,45 @@ def default_operation_spec(
     )
 
 
+class _WorkbenchAiRecipeWorker(QThread):
+    """Non-blocking background worker for the workbench's inline AI recipe bar."""
+
+    progressChanged = Signal(int, str)
+    recipeReady = Signal(object)  # CopilotRecipeRecommendation
+    cancelled = Signal(str)
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        *,
+        image: QImage,
+        goal: str,
+        config: LocalVlmConfig,
+        cancel_event: threading.Event,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._image = image.copy()
+        self._goal = goal
+        self._config = config.normalized()
+        self._cancel_event = cancel_event
+
+    def run(self) -> None:
+        try:
+            rec = recommend_image_recipe(
+                self._image,
+                self._goal,
+                self._config,
+                cancel_check=self._cancel_event.is_set,
+                progress_callback=lambda pct, msg: self.progressChanged.emit(int(pct), str(msg)),
+            )
+            self.recipeReady.emit(rec)
+        except CopilotCancelledError as exc:
+            self.cancelled.emit(str(exc) or "已中断 AI 配方编排。")
+        except Exception as exc:  # pragma: no cover - defensive runtime guard
+            self.failed.emit(f"AI 配方编排失败：{exc}")
+
+
 class ImageProcessingWorkbench(QDialog):
     """Non-modal Chinese workbench for an ordered, non-destructive recipe."""
 
@@ -3586,6 +3636,7 @@ class ImageProcessingWorkbench(QDialog):
         secondary_image_semantics: Mapping[str, RasterSemantic] | None = None,
         executor: ImageTaskExecutor | None = None,
         resource_check_directory: Path | str | None = None,
+        vlm_config_provider: Callable[[], LocalVlmConfig] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -3688,6 +3739,10 @@ class ImageProcessingWorkbench(QDialog):
         self._final_in_progress = False
         self._shutdown_started = False
         self._dispose_when_idle = False
+        self._vlm_config_provider = vlm_config_provider
+        self._ai_recipe_worker: _WorkbenchAiRecipeWorker | None = None
+        self._ai_recipe_cancel_event = threading.Event()
+        self._last_ai_recommendation: CopilotRecipeRecommendation | None = None
 
         self._controller = ImageProcessingTaskController(
             executor=executor,
@@ -3805,6 +3860,128 @@ class ImageProcessingWorkbench(QDialog):
         if not isinstance(recipe, ImageProcessingRecipe):
             raise TypeError("recipe 必须是 ImageProcessingRecipe")
         self.set_operation_steps(recipe.operations, validate_complete=True)
+
+    def load_recipe_from_copilot(
+        self,
+        recipe: ImageProcessingRecipe,
+        *,
+        note: str = "",
+    ) -> None:
+        """Load a Copilot-orchestrated recipe silently for live preview and slider tuning."""
+
+        self.apply_loaded_recipe(recipe)
+        step_count = len(recipe.operations)
+        summary = note.strip() or f"已载入智能副驾驶推荐的 {step_count} 步配方，可在右侧精调参数并预览。"
+        self._ai_status_label.setText(summary)
+        self._ai_status_label.setVisible(True)
+        self._status_label.setText(summary)
+
+    def _resolve_vlm_config(self) -> LocalVlmConfig:
+        if self._vlm_config_provider is not None:
+            try:
+                cfg = self._vlm_config_provider()
+                if isinstance(cfg, LocalVlmConfig):
+                    return cfg.normalized()
+            except Exception:
+                pass
+        server = get_managed_vlm_server()
+        if server.is_running:
+            return LocalVlmConfig(
+                enabled=True,
+                base_url=server.base_url,
+                model_name=server.active_model_name or "qwen3-vl-2b-instruct",
+            ).normalized()
+        return LocalVlmConfig(enabled=False)
+
+    def _is_ai_orchestrating(self) -> bool:
+        return self._ai_recipe_worker is not None and self._ai_recipe_worker.isRunning()
+
+    def _on_ai_recipe_button_clicked(self) -> None:
+        if self._is_ai_orchestrating():
+            self.cancel_ai_recipe_orchestration()
+        else:
+            self.trigger_ai_recipe_orchestration()
+
+    def trigger_ai_recipe_orchestration(self, goal: str | None = None) -> None:
+        if self._is_ai_orchestrating() or self._final_in_progress:
+            return
+        if self._contains_replay_only_steps():
+            self._ai_status_label.setText("当前为旧版重放锁定配方，无法替换步骤。")
+            self._ai_status_label.setVisible(True)
+            return
+        if goal is not None:
+            self._ai_goal_edit.setText(goal)
+        prompt = self._ai_goal_edit.text().strip() or "消除光照不均并增强纤维边缘对比度便于测径"
+        self._ai_recipe_cancel_event = threading.Event()
+        self._ai_status_label.setText("正在分析图像质量并编排 FDM 算子步骤…")
+        self._ai_status_label.setVisible(True)
+
+        sample_img = self._overview_image if not self._overview_image.isNull() else self._source_sample_image
+        worker = _WorkbenchAiRecipeWorker(
+            image=sample_img,
+            goal=prompt,
+            config=self._resolve_vlm_config(),
+            cancel_event=self._ai_recipe_cancel_event,
+            parent=self,
+        )
+        worker.progressChanged.connect(self._on_ai_recipe_progress)
+        worker.recipeReady.connect(self._on_ai_recipe_ready)
+        worker.cancelled.connect(self._on_ai_recipe_cancelled)
+        worker.failed.connect(self._on_ai_recipe_failed)
+        worker.finished.connect(self._on_ai_recipe_thread_done)
+        self._ai_recipe_worker = worker
+        self._update_actions()
+        worker.start()
+
+    def cancel_ai_recipe_orchestration(self) -> None:
+        if self._is_ai_orchestrating():
+            self._ai_recipe_cancel_event.set()
+            self._ai_recipe_btn.setEnabled(False)
+            self._ai_status_label.setText("正在中断 AI 配方编排…")
+
+    def wait_for_ai_recipe(self, timeout_ms: int = 15000) -> bool:
+        deadline = time.monotonic() + max(0.1, timeout_ms / 1000.0)
+        while self._ai_recipe_worker is not None and time.monotonic() < deadline:
+            QApplication.processEvents()
+            if self._ai_recipe_worker is not None:
+                self._ai_recipe_worker.wait(20)
+                QApplication.processEvents()
+        QApplication.processEvents()
+        return self._ai_recipe_worker is None
+
+    def _on_ai_recipe_progress(self, _pct: int, message: str) -> None:
+        self._ai_status_label.setText(message)
+        self._ai_status_label.setVisible(True)
+
+    def _on_ai_recipe_ready(self, rec: CopilotRecipeRecommendation) -> None:
+        self._last_ai_recommendation = rec
+        try:
+            self.apply_loaded_recipe(rec.recipe)
+        except Exception as exc:
+            self._ai_status_label.setText(f"推荐配方与当前像素类型不兼容：{exc}")
+            self._ai_status_label.setVisible(True)
+            return
+        src = "离线规则引擎" if rec.source == "offline_fallback" else short_model_name(rec.source.split(":", 1)[-1])
+        msg = f"已按 {src} 编排 {len(rec.recipe.operations)} 步，可在右侧微调参数（支持撤销）。"
+        self._ai_status_label.setText(msg)
+        self._ai_status_label.setVisible(True)
+        self._status_label.setText(msg)
+
+    def _on_ai_recipe_cancelled(self, message: str) -> None:
+        self._ai_status_label.setText(message)
+        self._ai_status_label.setVisible(True)
+
+    def _on_ai_recipe_failed(self, message: str) -> None:
+        self._ai_status_label.setText(message)
+        self._ai_status_label.setVisible(True)
+
+    def _on_ai_recipe_thread_done(self) -> None:
+        worker = self._ai_recipe_worker
+        self._ai_recipe_worker = None
+        if worker is not None:
+            worker.deleteLater()
+        self._update_actions()
+        self._delete_when_tasks_idle()
 
     def append_operation(self, operation_id: ImageOperation | str) -> None:
         self.append_step(self.make_default_operation_spec(operation_id))
@@ -4174,10 +4351,14 @@ class ImageProcessingWorkbench(QDialog):
 
     def cancel_tasks(self) -> None:
         self._preview_timer.stop()
+        self.cancel_ai_recipe_orchestration()
         self._controller.cancel_all()
 
     def _begin_shutdown(self, *, dispose_when_idle: bool) -> None:
         self._preview_timer.stop()
+        if self._ai_recipe_worker is not None and self._ai_recipe_worker.isRunning():
+            self._ai_recipe_cancel_event.set()
+            self._ai_recipe_worker.wait(4000)
         if not self._shutdown_started:
             self._shutdown_started = True
             self._controller.close()
@@ -4187,6 +4368,8 @@ class ImageProcessingWorkbench(QDialog):
 
     def _delete_when_tasks_idle(self) -> None:
         if not self._dispose_when_idle:
+            return
+        if self._is_ai_orchestrating():
             return
         if any(
             self._controller.is_busy(kind)
@@ -4340,6 +4523,42 @@ class ImageProcessingWorkbench(QDialog):
     def _build_steps_panel(self, parent: QWidget) -> QWidget:
         panel = QGroupBox("处理步骤", parent)
         layout = QVBoxLayout(panel)
+
+        ai_bar = QFrame(panel)
+        ai_bar.setObjectName("workbenchAiRecipeBar")
+        ai_bar.setFrameShape(QFrame.Shape.StyledPanel)
+        ai_vbox = QVBoxLayout(ai_bar)
+        ai_vbox.setContentsMargins(7, 6, 7, 6)
+        ai_vbox.setSpacing(5)
+
+        ai_title = QLabel("AI 配方助手（自然语言编排步骤）", ai_bar)
+        ai_title.setProperty("secondary", True)
+        ai_vbox.addWidget(ai_title)
+
+        ai_row = QHBoxLayout()
+        ai_row.setContentsMargins(0, 0, 0, 0)
+        ai_row.setSpacing(5)
+        self._ai_goal_edit = QLineEdit(ai_bar)
+        self._ai_goal_edit.setPlaceholderText("如：去暗角并增强纤维边界")
+        self._ai_goal_edit.setToolTip(
+            "输入期望的图像预处理目标，回车或点击“编排”将自动填充可微调的 FDM 算子步骤。"
+        )
+        self._ai_goal_edit.returnPressed.connect(self._on_ai_recipe_button_clicked)
+        ai_row.addWidget(self._ai_goal_edit, 1)
+
+        self._ai_recipe_btn = QPushButton("编排", ai_bar)
+        self._ai_recipe_btn.setProperty("emphasis", "primary")
+        self._ai_recipe_btn.setFixedWidth(56)
+        self._ai_recipe_btn.clicked.connect(self._on_ai_recipe_button_clicked)
+        ai_row.addWidget(self._ai_recipe_btn)
+        ai_vbox.addLayout(ai_row)
+
+        self._ai_status_label = QLabel("", ai_bar)
+        self._ai_status_label.setWordWrap(True)
+        self._ai_status_label.setProperty("secondary", True)
+        self._ai_status_label.setVisible(False)
+        ai_vbox.addWidget(self._ai_status_label)
+        layout.addWidget(ai_bar)
 
         add_form = QFormLayout()
         self._category_combo = NoWheelComboBox(panel)
@@ -6458,7 +6677,10 @@ class ImageProcessingWorkbench(QDialog):
         if isinstance(widget, NoWheelDoubleSpinBox):
             return widget.value()
         if isinstance(widget, NoWheelComboBox):
-            return widget.currentData()
+            data = widget.currentData()
+            if field.kind == "secondary_image" and data is None:
+                return ""
+            return data
         if isinstance(widget, QLineEdit):
             tokens = (
                 widget.text()
@@ -7086,6 +7308,13 @@ class ImageProcessingWorkbench(QDialog):
             )
         )
         self._add_step_button.setEnabled(not final_busy and not replay_only)
+        ai_busy = self._is_ai_orchestrating()
+        self._ai_goal_edit.setEnabled(not final_busy and not replay_only and not ai_busy)
+        self._ai_recipe_btn.setText("中断" if ai_busy else "编排")
+        self._ai_recipe_btn.setEnabled(not final_busy and (ai_busy or not replay_only))
+        self._ai_recipe_btn.setProperty("emphasis", "stop" if ai_busy else "primary")
+        self._ai_recipe_btn.style().unpolish(self._ai_recipe_btn)
+        self._ai_recipe_btn.style().polish(self._ai_recipe_btn)
 
     def _show_preview_raster(self, raster: RasterPlane) -> None:
         self._preview_current = True
