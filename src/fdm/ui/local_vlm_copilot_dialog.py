@@ -37,6 +37,7 @@ from fdm.services.local_vlm_copilot import (
     LocalVlmConfig,
     MicroscopyMetadataResult,
     check_model_weight_advisory,
+    discover_local_vlm_models,
     execute_copilot_recipe,
     explain_measurement_anomaly,
     parse_microscopy_metadata,
@@ -135,6 +136,7 @@ class LocalVlmCopilotDialog(QDialog):
         *,
         image: QImage,
         config: LocalVlmConfig,
+        ai_models_dir: str | None = None,
         anomaly_crop: QImage | None = None,
         anomaly_triage_info: Mapping[str, Any] | None = None,
     ) -> None:
@@ -142,6 +144,9 @@ class LocalVlmCopilotDialog(QDialog):
         self.setWindowTitle("本地多模态智能副驾驶（2B–4B 轻量端侧 VLM）")
         self.resize(1040, 720)
         self.setMinimumSize(900, 640)
+
+        self._ai_models_dir = ai_models_dir
+        self._discovered_local_models = discover_local_vlm_models(ai_models_dir)
 
         self._image = image.convertToFormat(QImage.Format.Format_RGB888)
         self._anomaly_crop = (
@@ -185,6 +190,9 @@ class LocalVlmCopilotDialog(QDialog):
         self._model_combo.setMinimumWidth(210)
         for name in RECOMMENDED_VLM_MODELS:
             self._model_combo.addItem(name)
+        for item in self._discovered_local_models:
+            if self._model_combo.findText(item.name) < 0:
+                self._model_combo.insertItem(0, item.name)
         self._model_combo.setCurrentText(config.model_name)
         self._model_combo.currentTextChanged.connect(self._update_weight_advisory)
         row1.addWidget(self._model_combo, 1)
@@ -199,6 +207,18 @@ class LocalVlmCopilotDialog(QDialog):
         self._conn_status_label.setProperty("secondary", True)
         refresh_widget_theme(self._conn_status_label)
         conn_vbox.addWidget(self._conn_status_label)
+        if self._discovered_local_models:
+            summary_items = "、".join(
+                f"{m.name} ({m.size_mb:.0f} MB)" for m in self._discovered_local_models[:3]
+            )
+            local_hint = QLabel(
+                f"已发现默认模型目录 local-vlm/ 下的本地权重：{summary_items}",
+                conn_group,
+            )
+            local_hint.setWordWrap(True)
+            local_hint.setProperty("secondary", True)
+            refresh_widget_theme(local_hint)
+            conn_vbox.addWidget(local_hint)
         root.addWidget(conn_group)
 
         # ── Main 3-Tab Workspace ──

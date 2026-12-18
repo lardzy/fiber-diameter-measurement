@@ -39,6 +39,7 @@ from fdm.services.scale_bar_detection import (
     detect_best_scale_bar_geometry,
     detect_scale_bar,
 )
+from fdm.settings import ai_local_vlm_directory
 
 
 RECOMMENDED_VLM_MODELS: tuple[str, ...] = (
@@ -105,6 +106,58 @@ _SUPPORTED_RECIPE_OPS: dict[str, dict[str, Any]] = {
         "chinese_name": "百分位对比度拉伸",
     },
 }
+
+
+@dataclass(frozen=True, slots=True)
+class DiscoveredLocalVlmModel:
+    name: str
+    model_path: Path
+    mmproj_path: Path | None
+    size_mb: float
+
+    def llama_server_command(self, port: int = 8080) -> str:
+        parts = [f'llama-server -m "{self.model_path}"']
+        if self.mmproj_path is not None:
+            parts.append(f'--mmproj "{self.mmproj_path}"')
+        parts.append(f"--host 127.0.0.1 --port {int(port)} -ngl 99 -c 4096")
+        return " ".join(parts)
+
+
+def discover_local_vlm_models(
+    ai_models_dir: str | Path | None = None,
+) -> list[DiscoveredLocalVlmModel]:
+    """Discover local GGUF + mmproj VLM models pasted under <ai_models_dir>/local-vlm/."""
+    vlm_root = ai_local_vlm_directory(ai_models_dir)
+    if not vlm_root.is_dir():
+        return []
+    discovered: list[DiscoveredLocalVlmModel] = []
+    # Scan both direct GGUFs and one-level subdirectories (e.g. qwen3_vl_2b/)
+    folders = [vlm_root]
+    try:
+        folders.extend(sorted(p for p in vlm_root.iterdir() if p.is_dir() and not p.name.startswith(".")))
+    except OSError:
+        return []
+    for folder in folders:
+        try:
+            ggufs = sorted(folder.glob("*.gguf"))
+        except OSError:
+            continue
+        if not ggufs:
+            continue
+        mmprojs = [p for p in ggufs if "mmproj" in p.name.lower()]
+        mains = [p for p in ggufs if "mmproj" not in p.name.lower()]
+        mmproj = mmprojs[0] if mmprojs else None
+        for mpath in mains:
+            total_bytes = mpath.stat().st_size + (mmproj.stat().st_size if mmproj else 0)
+            discovered.append(
+                DiscoveredLocalVlmModel(
+                    name=mpath.stem,
+                    model_path=mpath,
+                    mmproj_path=mmproj,
+                    size_mb=round(total_bytes / (1024.0 * 1024.0), 1),
+                )
+            )
+    return discovered
 
 
 @dataclass(frozen=True, slots=True)

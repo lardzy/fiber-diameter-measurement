@@ -3,14 +3,17 @@ from __future__ import annotations
 
 from collections import Counter
 from pathlib import Path
+import threading
+import time
 from typing import Sequence
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QButtonGroup,
     QDialog,
     QDialogButtonBox,
@@ -19,6 +22,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QRadioButton,
     QSlider,
@@ -32,6 +36,7 @@ from fdm.geometry import Point, point_in_polygon
 from fdm.models import UNCATEGORIZED_COLOR, UNCATEGORIZED_LABEL
 from fdm.services.cross_section_universal import (
     CrossSectionMaterialLibrary,
+    SegmentationCancelledError,
     UniversalCrossSectionInstance,
     UniversalCrossSectionResult,
     UniversalCrossSectionService,
@@ -203,6 +208,87 @@ class _UniversalCrossSectionPreview(QWidget):
         super().mousePressEvent(event)
 
 
+class _UniversalSegmentationWorker(QThread):
+    """Background worker executing universal cross-section segmentation & feature extraction."""
+
+    progressChanged = Signal(int, str)
+    completed = Signal(object, object)  # (UniversalCrossSectionResult, built_doc_library | None)
+    cancelled = Signal()
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        *,
+        service: UniversalCrossSectionService,
+        image: QImage,
+        cache_key: str,
+        use_doc_mode: bool,
+        doc_labeled: Sequence[tuple[str, Sequence[Point]]],
+        existing_doc_library: CrossSectionMaterialLibrary | None,
+        saved_library: CrossSectionMaterialLibrary | None,
+        use_saved_mode: bool,
+        min_confidence: float,
+        cancel_event: threading.Event,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._service = service
+        # Copy into a detached QImage so worker thread never races with UI painting.
+        self._image = image.convertToFormat(QImage.Format.Format_RGB888).copy()
+        self._cache_key = cache_key
+        self._use_doc_mode = bool(use_doc_mode)
+        self._doc_labeled = list(doc_labeled)
+        self._existing_doc_library = existing_doc_library
+        self._saved_library = saved_library
+        self._use_saved_mode = bool(use_saved_mode)
+        self._min_confidence = float(min_confidence)
+        self._cancel_event = cancel_event
+
+    def _is_cancelled(self) -> bool:
+        return self._cancel_event.is_set()
+
+    def _emit_progress(self, pct: int, text: str) -> None:
+        if not self._is_cancelled():
+            self.progressChanged.emit(int(pct), str(text))
+
+    def run(self) -> None:
+        try:
+            built_doc_lib = self._existing_doc_library
+            active_lib: CrossSectionMaterialLibrary | None = None
+            if self._use_doc_mode and self._doc_labeled:
+                if built_doc_lib is None:
+                    built_doc_lib = self._service.build_library_from_labeled_polygons(
+                        self._image,
+                        self._doc_labeled,
+                        cache_key=self._cache_key,
+                        cancel_check=self._is_cancelled,
+                        progress_callback=self._emit_progress,
+                    )
+                active_lib = built_doc_lib
+            elif self._use_saved_mode and self._saved_library is not None and self._saved_library.entries:
+                active_lib = self._saved_library
+
+            result = self._service.segment_and_classify(
+                self._image,
+                cache_key=self._cache_key,
+                library=active_lib,
+                min_confidence=self._min_confidence,
+                cancel_check=self._is_cancelled,
+                progress_callback=self._emit_progress,
+            )
+            if self._is_cancelled():
+                self.cancelled.emit()
+                return
+            self.completed.emit(result, built_doc_lib)
+        except SegmentationCancelledError:
+            self.cancelled.emit()
+        except Exception as exc:  # noqa: BLE001
+            if self._is_cancelled():
+                self.cancelled.emit()
+            else:
+                self.failed.emit(str(exc))
+
+
 class UniversalCrossSectionDialog(QDialog):
     """Interactive dialog for class-agnostic touching cross-section segmentation & few-shot classification."""
 
@@ -215,10 +301,11 @@ class UniversalCrossSectionDialog(QDialog):
         document_labeled_polygons: Sequence[tuple[str, Sequence[Point]]] = (),
         library_path: str | Path | None = None,
         service: UniversalCrossSectionService | None = None,
+        auto_start: bool = True,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("通用智能截面分割与少样本材质识别")
-        self.resize(940, 590)
+        self.resize(960, 620)
         self._image = image
         self._cache_key = cache_key
         self._doc_labeled = list(document_labeled_polygons)
@@ -229,28 +316,52 @@ class UniversalCrossSectionDialog(QDialog):
         self._result: UniversalCrossSectionResult | None = None
         self._included: set[int] = set()
         self._label_order: list[str] = []
+        self._worker: _UniversalSegmentationWorker | None = None
+        self._cancel_event = threading.Event()
+        self._last_cancelled = False
+        self._auto_start_pending = bool(auto_start)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 12, 14, 12)
         root.setSpacing(10)
 
-        header = QLabel(
+        self._header_label = QLabel(
             f"通用粘连截面分割（突破固定 YOLACT 类别限制） · 特征引擎：{self._service.feature_backend_label}",
             self,
         )
-        header.setWordWrap(True)
-        root.addWidget(header)
+        self._header_label.setWordWrap(True)
+        root.addWidget(self._header_label)
 
         body = QHBoxLayout()
         body.setSpacing(12)
 
-        # Left: interactive preview
+        # Left: interactive preview + interruptible progress bar
         left_col = QVBoxLayout()
         left_col.setSpacing(6)
         self.preview = _UniversalCrossSectionPreview(image, self)
         self.preview.instanceToggled.connect(self._toggle_instance)
         left_col.addWidget(self.preview, 1)
-        self._status_label = QLabel("就绪：正在初始化分割与特征提取…", self)
+
+        self._progress_container = QWidget(self)
+        prog_row = QHBoxLayout(self._progress_container)
+        prog_row.setContentsMargins(0, 2, 0, 2)
+        prog_row.setSpacing(8)
+        self._progress_bar = QProgressBar(self._progress_container)
+        self._progress_bar.setRange(0, 100)
+        self._progress_bar.setValue(0)
+        self._progress_bar.setTextVisible(True)
+        self._progress_bar.setFormat("%p%")
+        self._progress_bar.setFixedHeight(20)
+        self._cancel_run_btn = QPushButton("中断", self._progress_container)
+        self._cancel_run_btn.setToolTip("立即中断当前的粘连截面分割与特征提取任务")
+        self._cancel_run_btn.setFixedHeight(26)
+        self._cancel_run_btn.clicked.connect(self.cancel_segmentation)
+        prog_row.addWidget(self._progress_bar, 1)
+        prog_row.addWidget(self._cancel_run_btn)
+        self._progress_container.setVisible(False)
+        left_col.addWidget(self._progress_container)
+
+        self._status_label = QLabel("就绪：正在准备后台分割任务…", self)
         self._status_label.setProperty("secondary", True)
         refresh_widget_theme(self._status_label)
         left_col.addWidget(self._status_label)
@@ -349,6 +460,7 @@ class UniversalCrossSectionDialog(QDialog):
         if self._commit_button is not None:
             self._commit_button.setText("写入当前图测量记录")
             self._commit_button.setProperty("emphasis", "primary")
+            self._commit_button.setEnabled(False)
             refresh_widget_theme(self._commit_button)
         cancel_btn = buttons.button(QDialogButtonBox.StandardButton.Cancel)
         if cancel_btn is not None:
@@ -357,7 +469,8 @@ class UniversalCrossSectionDialog(QDialog):
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
 
-        self.run_segmentation()
+        if auto_start:
+            QTimer.singleShot(0, self.run_segmentation)
 
     def _load_saved_library(self) -> CrossSectionMaterialLibrary:
         try:
@@ -422,18 +535,125 @@ class UniversalCrossSectionDialog(QDialog):
                 self._seg_only_radio.setChecked(True)
         self._reclassify_live()
 
+    def is_running(self) -> bool:
+        return self._worker is not None and self._worker.isRunning()
+
+    def _set_busy_ui(self, busy: bool) -> None:
+        self._progress_container.setVisible(busy)
+        self._cancel_run_btn.setEnabled(busy)
+        self._cancel_run_btn.setText("中断")
+        self._rerun_btn.setEnabled(not busy)
+        self._select_all_btn.setEnabled(not busy and self._result is not None)
+        self._conf_slider.setEnabled(not busy)
+        self._doc_mode_radio.setEnabled(not busy and bool(self._doc_labeled))
+        self._lib_mode_radio.setEnabled(not busy and bool(self._saved_library.entries))
+        self._seg_only_radio.setEnabled(not busy)
+        self._save_proto_btn.setEnabled(not busy and bool(self._doc_labeled))
+        self._clear_proto_btn.setEnabled(not busy and bool(self._saved_library.entries))
+        if self._commit_button is not None:
+            self._commit_button.setEnabled((not busy) and bool(self._included))
+
     def run_segmentation(self) -> None:
-        lib = self._active_library()
-        min_conf = self._conf_slider.value() / 100.0
-        result = self._service.segment_and_classify(
-            self._image,
+        self._auto_start_pending = False
+        if self.is_running():
+            return
+        self._last_cancelled = False
+        self._cancel_event = threading.Event()
+        self._progress_bar.setValue(2)
+        self._status_label.setText("正在启动后台粘连截面分割与特征提取…")
+        self._set_busy_ui(True)
+
+        worker = _UniversalSegmentationWorker(
+            service=self._service,
+            image=self._image,
             cache_key=self._cache_key,
-            library=lib,
-            min_confidence=min_conf,
+            use_doc_mode=self._doc_mode_radio.isChecked(),
+            doc_labeled=self._doc_labeled,
+            existing_doc_library=self._doc_library,
+            saved_library=self._saved_library,
+            use_saved_mode=self._lib_mode_radio.isChecked(),
+            min_confidence=self._conf_slider.value() / 100.0,
+            cancel_event=self._cancel_event,
+            parent=self,
         )
+        worker.progressChanged.connect(self._on_worker_progress)
+        worker.completed.connect(self._on_worker_completed)
+        worker.cancelled.connect(self._on_worker_cancelled)
+        worker.failed.connect(self._on_worker_failed)
+        worker.finished.connect(self._on_worker_finished)
+        self._worker = worker
+        worker.start()
+
+    def cancel_segmentation(self) -> None:
+        if not self.is_running():
+            return
+        self._cancel_event.set()
+        self._cancel_run_btn.setEnabled(False)
+        self._cancel_run_btn.setText("正在中断…")
+        self._status_label.setText("正在中断当前分割任务…")
+
+    def wait_for_worker(self, timeout_ms: int = 20000) -> bool:
+        """Process Qt events until any pending/active background segmentation finishes."""
+        deadline = time.monotonic() + max(0.05, timeout_ms / 1000.0)
+        while (self._auto_start_pending or self._worker is not None) and time.monotonic() < deadline:
+            QApplication.processEvents()
+            if self._worker is not None:
+                self._worker.wait(15)
+                QApplication.processEvents()
+            elif self._auto_start_pending:
+                time.sleep(0.005)
+        QApplication.processEvents()
+        return (not self._auto_start_pending) and (self._worker is None)
+
+    def _on_worker_progress(self, pct: int, message: str) -> None:
+        self._progress_bar.setValue(max(0, min(100, int(pct))))
+        self._status_label.setText(message)
+
+    def _on_worker_completed(
+        self,
+        result: UniversalCrossSectionResult,
+        built_doc_lib: CrossSectionMaterialLibrary | None,
+    ) -> None:
+        if built_doc_lib is not None:
+            self._doc_library = built_doc_lib
         self._result = result
         self._included = set(range(len(result.instances)))
+        self._progress_bar.setValue(100)
+        self._header_label.setText(
+            f"通用粘连截面分割（突破固定 YOLACT 类别限制） · 特征引擎：{result.feature_backend}"
+        )
+        self._set_busy_ui(False)
         self._refresh_summary_and_preview()
+
+    def _on_worker_cancelled(self) -> None:
+        self._last_cancelled = True
+        self._set_busy_ui(False)
+        self._status_label.setText("已中断分割任务；可调整选项后点击“重新分割”重试，或直接取消关闭。")
+
+    def _on_worker_failed(self, error_text: str) -> None:
+        self._set_busy_ui(False)
+        self._status_label.setText(f"分割失败：{error_text}")
+
+    def _on_worker_finished(self) -> None:
+        worker = self._worker
+        self._worker = None
+        if worker is not None:
+            worker.deleteLater()
+
+    def _stop_worker(self, wait_ms: int = 5000) -> None:
+        worker = self._worker
+        if worker is not None and worker.isRunning():
+            self._cancel_event.set()
+            worker.wait(wait_ms)
+        self._worker = None
+
+    def done(self, result: int) -> None:
+        self._stop_worker()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:
+        self._stop_worker()
+        super().closeEvent(event)
 
     def _reclassify_live(self) -> None:
         threshold = self._conf_slider.value() / 100.0

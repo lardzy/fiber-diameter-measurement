@@ -16,6 +16,7 @@ from fdm.services.local_vlm_copilot import (
     _sanitize_operation_step,
     check_model_weight_advisory,
     compute_image_quality_metrics,
+    discover_local_vlm_models,
     execute_copilot_recipe,
     explain_measurement_anomaly,
     is_local_loopback_url,
@@ -24,7 +25,7 @@ from fdm.services.local_vlm_copilot import (
     recommend_image_recipe,
     rgb_to_qimage,
 )
-from fdm.settings import AppSettings
+from fdm.settings import AppSettings, default_ai_models_directory
 from fdm.ui.local_vlm_copilot_dialog import LocalVlmCopilotDialog
 
 
@@ -70,8 +71,18 @@ def _make_sem_scale_bar_image(w: int = 420, h: int = 300) -> QImage:
     return rgb_to_qimage(rgb)
 
 
-def test_app_settings_local_vlm_roundtrip() -> None:
+def test_app_settings_local_vlm_roundtrip(tmp_path) -> None:
+    custom_models = tmp_path / "custom-ai-models"
+    (custom_models / "local-vlm" / "qwen3_2b").mkdir(parents=True)
+    (custom_models / "local-vlm" / "qwen3_2b" / "Qwen3VL-2B.gguf").write_bytes(b"gguf-main")
+    (custom_models / "local-vlm" / "qwen3_2b" / "mmproj-Qwen3VL-2B.gguf").write_bytes(b"gguf-mm")
+
+    default_s = AppSettings()
+    assert default_s.ai_models_dir == default_ai_models_directory()
+    assert default_s.ai_models_dir.endswith("runtime/ai-models")
+
     s = AppSettings(
+        ai_models_dir=str(custom_models),
         local_vlm_enabled=True,
         local_vlm_base_url="http://127.0.0.1:8091/",
         local_vlm_model_name="qwen3-vl-2b-instruct",
@@ -79,10 +90,17 @@ def test_app_settings_local_vlm_roundtrip() -> None:
     )
     payload = s.to_dict()
     restored = AppSettings.from_dict(payload)
+    assert restored.ai_models_dir == str(custom_models.resolve())
     assert restored.local_vlm_enabled is True
     assert restored.local_vlm_base_url == "http://127.0.0.1:8091"
     assert restored.local_vlm_model_name == "qwen3-vl-2b-instruct"
     assert restored.local_vlm_timeout_seconds == pytest.approx(45.0)
+
+    discovered = discover_local_vlm_models(custom_models)
+    assert len(discovered) == 1
+    assert discovered[0].name == "Qwen3VL-2B"
+    assert discovered[0].mmproj_path is not None
+    assert "llama-server" in discovered[0].llama_server_command()
 
 
 def test_hardware_guardrail_warns_against_8b_9b_models() -> None:

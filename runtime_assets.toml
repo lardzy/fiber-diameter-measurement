@@ -5,6 +5,7 @@ ignored_untracked_prefixes = [
   "build/",
   "dist/",
   "runtime/content-templates/",
+  "runtime/ai-models/",
 ]
 
 [profiles.core]

@@ -147,6 +147,8 @@ def test_universal_cross_section_dialog_ui_workflow(desktop_application, tmp_pat
         service=svc,
     )
     try:
+        # Dialog opens immediately without blocking UI thread, then finishes asynchronously
+        assert dlg.wait_for_worker(timeout_ms=15000) is True
         initial = dlg.selected_instances()
         assert len(initial) >= 11
         assert any(inst.predicted_label == "棉" for inst in initial)
@@ -169,6 +171,77 @@ def test_universal_cross_section_dialog_ui_workflow(desktop_application, tmp_pat
         dlg._conf_slider.setValue(95)
         desktop_application.processEvents()
         assert dlg._conf_value_label.text() == "95%"
+    finally:
+        dlg.close()
+        desktop_application.processEvents()
+
+
+def test_universal_cross_section_dialog_progress_and_cancel(desktop_application, tmp_path: Path) -> None:
+    import time
+    from fdm.services.cross_section_universal import SegmentationCancelledError
+
+    rgb, _ = _make_touching_multiclass_cross_section()
+    qimg = _rgb_to_qimage(rgb)
+
+    class _SlowCancellableService(UniversalCrossSectionService):
+        def __init__(self) -> None:
+            super().__init__(use_edgesam_refinement=False)
+            self.saw_cancel = False
+
+        def segment_and_classify(
+            self,
+            image,
+            *,
+            cache_key="",
+            library=None,
+            min_confidence=0.5,
+            min_area_px=800,
+            cancel_check=None,
+            progress_callback=None,
+        ):
+            for step in range(1, 40):
+                if cancel_check is not None and cancel_check():
+                    self.saw_cancel = True
+                    raise SegmentationCancelledError("cancelled by test")
+                if progress_callback is not None:
+                    progress_callback(step * 2, f"模拟分割阶段 {step}/40…")
+                time.sleep(0.015)
+            return super().segment_and_classify(
+                image,
+                cache_key=cache_key,
+                library=library,
+                min_confidence=min_confidence,
+                min_area_px=min_area_px,
+                cancel_check=cancel_check,
+                progress_callback=progress_callback,
+            )
+
+    slow_svc = _SlowCancellableService()
+    dlg = UniversalCrossSectionDialog(
+        None,
+        image=qimg,
+        cache_key="cancel_test",
+        library_path=tmp_path / "cancel_proto.json",
+        service=slow_svc,
+        auto_start=False,
+    )
+    try:
+        dlg.show()
+        dlg.run_segmentation()
+        desktop_application.processEvents()
+        assert dlg._progress_container.isVisible() is True
+        # Let progress advance briefly, then click cancel
+        deadline = time.monotonic() + 1.0
+        while dlg._progress_bar.value() < 4 and time.monotonic() < deadline:
+            desktop_application.processEvents()
+            time.sleep(0.01)
+        dlg._cancel_run_btn.click()
+        assert dlg.wait_for_worker(timeout_ms=5000) is True
+        assert slow_svc.saw_cancel is True
+        assert dlg._last_cancelled is True
+        assert "已中断" in dlg._status_label.text()
+        assert dlg._progress_container.isVisible() is False
+        assert dlg._rerun_btn.isEnabled() is True
     finally:
         dlg.close()
         desktop_application.processEvents()

@@ -24,7 +24,11 @@ from typing import Any, Mapping, Sequence
 import cv2
 import numpy as np
 
-from fdm.settings import bundle_resource_root, settings_directory
+from fdm.settings import (
+    ai_vision_models_directory,
+    bundle_resource_root,
+    settings_directory,
+)
 
 TRIAGE_SCHEMA_VERSION = 1
 
@@ -133,13 +137,19 @@ def _is_darkfield_or_sem(gray_u8: np.ndarray) -> bool:
     return p50 < 105.0 and p85 < 165.0
 
 
-def _resolve_optional_onnx_path(filename: str) -> Path | None:
+def _resolve_optional_onnx_path(
+    filename: str,
+    *,
+    ai_models_dir: str | Path | None = None,
+) -> Path | None:
     env_dir = os.environ.get("FDM_VISION_MODEL_DIR", "").strip()
     candidates = []
     if env_dir:
         candidates.append(Path(env_dir).expanduser() / filename)
     candidates.extend(
         [
+            ai_vision_models_directory(ai_models_dir) / filename,
+            bundle_resource_root() / "runtime" / "ai-models" / "vision-models" / filename,
             bundle_resource_root() / "runtime" / "vision-models" / filename,
             settings_directory() / "vision-models" / filename,
             Path(".tmp/models-bench/onnx_exports") / filename,

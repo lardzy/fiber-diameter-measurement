@@ -39,12 +39,21 @@ from fdm.geometry import Point, clean_ring, polygon_area
 from fdm.services.compute_budget import heavy_compute
 from fdm.services.prompt_segmentation import PromptSegmentationService
 from fdm.services.reference_instance_propagation import _fill_enclosed_objects
-from fdm.settings import MagicSegmentModelVariant, bundle_resource_root, settings_directory
+from fdm.settings import (
+    MagicSegmentModelVariant,
+    ai_vision_models_directory,
+    bundle_resource_root,
+    settings_directory,
+)
 
 DINOV2_DENSE_ONNX_FILENAME = "dinov2_vits14_reg4_dense518.onnx"
 PROTOTYPE_LIBRARY_FORMAT = "fdm.cross-section-material-prototypes"
 PROTOTYPE_LIBRARY_SCHEMA_VERSION = 1
 PROTOTYPE_LIBRARY_FILENAME = "fiber-material-prototypes.json"
+
+
+class SegmentationCancelledError(RuntimeError):
+    """Raised when the user interrupts universal cross-section segmentation."""
 
 
 def _l2_norm(vec: np.ndarray) -> np.ndarray:
@@ -80,13 +89,15 @@ def _qimage_or_array_to_rgb(image: Any) -> np.ndarray:
     return arr[:, : w * 3].reshape((h, w, 3)).copy()
 
 
-def _resolve_dinov2_onnx_path() -> Path | None:
+def _resolve_dinov2_onnx_path(ai_models_dir: str | Path | None = None) -> Path | None:
     env_dir = os.environ.get("FDM_VISION_MODEL_DIR", "").strip()
     candidates = []
     if env_dir:
         candidates.append(Path(env_dir).expanduser() / DINOV2_DENSE_ONNX_FILENAME)
     candidates.extend(
         [
+            ai_vision_models_directory(ai_models_dir) / DINOV2_DENSE_ONNX_FILENAME,
+            bundle_resource_root() / "runtime" / "ai-models" / "vision-models" / DINOV2_DENSE_ONNX_FILENAME,
             bundle_resource_root() / "runtime" / "vision-models" / DINOV2_DENSE_ONNX_FILENAME,
             settings_directory() / "vision-models" / DINOV2_DENSE_ONNX_FILENAME,
             Path(".tmp/models-bench/onnx_exports") / DINOV2_DENSE_ONNX_FILENAME,
@@ -101,26 +112,42 @@ def _resolve_dinov2_onnx_path() -> Path | None:
 class DenseDinoFeatureExtractor:
     """Single-pass CPU ONNX DINOv2-ViT-S/14-reg4 dense semantic feature map extractor with LRU cache."""
 
-    def __init__(self, model_path: str | Path | None = None, *, max_cache: int = 3) -> None:
+    def __init__(
+        self,
+        model_path: str | Path | None = None,
+        *,
+        ai_models_dir: str | Path | None = None,
+        max_cache: int = 3,
+    ) -> None:
         self._explicit_path = Path(model_path) if model_path is not None else None
+        self._ai_models_dir = ai_models_dir
         self._session = None
         self._input_name = ""
         self._checked = False
         self._cache: OrderedDict[str, np.ndarray] = OrderedDict()
         self._max_cache = max(1, int(max_cache))
 
+    def resolved_model_path(self) -> Path | None:
+        if self._explicit_path is not None and self._explicit_path.is_file():
+            return self._explicit_path
+        return _resolve_dinov2_onnx_path(self._ai_models_dir)
+
     def available(self) -> bool:
         return self._ensure_session() is not None
 
     @property
     def backend_label(self) -> str:
-        return "DINOv2-ViT-S/14-reg4 ONNX + 几何形态融合" if self.available() else "旋转不变几何/空腔形态特征（离线零模型）"
+        # Fast non-blocking file presence check so UI initialization never stalls loading ONNX.
+        has_weights = self._session is not None or (
+            not self._checked and self.resolved_model_path() is not None
+        )
+        return "DINOv2-ViT-S/14-reg4 ONNX + 几何形态融合" if has_weights else "旋转不变几何/空腔形态特征（离线零模型）"
 
     def _ensure_session(self):
         if self._checked:
             return self._session
         self._checked = True
-        path = self._explicit_path if (self._explicit_path and self._explicit_path.is_file()) else _resolve_dinov2_onnx_path()
+        path = self.resolved_model_path()
         if path is None:
             return None
         try:
@@ -647,10 +674,16 @@ class UniversalCrossSectionService:
         *,
         model_variant: str = MagicSegmentModelVariant.EDGE_SAM_3X,
         dino_extractor: DenseDinoFeatureExtractor | None = None,
+        ai_models_dir: str | Path | None = None,
         use_edgesam_refinement: bool = True,
     ) -> None:
         self._model_variant = model_variant
-        self._dino = dino_extractor or _DEFAULT_DINO_EXTRACTOR
+        if dino_extractor is not None:
+            self._dino = dino_extractor
+        elif ai_models_dir is not None:
+            self._dino = DenseDinoFeatureExtractor(ai_models_dir=ai_models_dir)
+        else:
+            self._dino = _DEFAULT_DINO_EXTRACTOR
         self._use_edgesam = bool(use_edgesam_refinement)
         self._segmenter: PromptSegmentationService | None = None
 
@@ -678,11 +711,21 @@ class UniversalCrossSectionService:
         *,
         cache_key: str = "",
         base_library: CrossSectionMaterialLibrary | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+        progress_callback: Callable[[int, str], None] | None = None,
     ) -> CrossSectionMaterialLibrary:
         """Build or augment a few-shot material prototype library directly from user-labeled polygons."""
+        def _check() -> None:
+            if cancel_check is not None and cancel_check():
+                raise SegmentationCancelledError("已中断分割任务。")
+
+        _check()
+        if progress_callback is not None:
+            progress_callback(4, "正在提取当前图少样本材质原型特征…")
         rgb = _qimage_or_array_to_rgb(image)
         h, w = rgb.shape[:2]
         dense_map = self._dino.extract_dense_map(rgb, cache_key=cache_key)
+        _check()
         lib = CrossSectionMaterialLibrary(
             {k: MaterialPrototypeEntry.from_dict(v.to_dict()) for k, v in base_library.entries.items()}
             if base_library is not None
@@ -691,6 +734,7 @@ class UniversalCrossSectionService:
         grouped_g: dict[str, list[np.ndarray]] = {}
         grouped_d: dict[str, list[np.ndarray]] = {}
         for label, poly in labeled_polygons:
+            _check()
             clean = str(label).strip()
             if not clean or len(poly) < 3:
                 continue
@@ -714,36 +758,55 @@ class UniversalCrossSectionService:
         min_confidence: float = 0.50,
         min_area_px: int = 800,
         cancel_check: Callable[[], bool] | None = None,
+        progress_callback: Callable[[int, str], None] | None = None,
     ) -> UniversalCrossSectionResult:
         t0 = perf_counter()
 
         def _check() -> None:
             if cancel_check is not None and cancel_check():
-                raise RuntimeError("请求已取消。")
+                raise SegmentationCancelledError("已中断分割任务。")
+
+        def _emit(pct: int, msg: str) -> None:
+            if progress_callback is not None:
+                progress_callback(max(0, min(100, int(pct))), msg)
 
         _check()
+        _emit(6, "正在分析图像模态与背景光照…")
         rgb = _qimage_or_array_to_rgb(image)
         h, w = rgb.shape[:2]
         gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
         is_bf = _is_brightfield_cross_section(gray)
+        _check()
+        _emit(12, "正在准备分割引擎（亮场/SEM 自适应）…")
         seg = self._get_segmenter()
         raw_masks: list[tuple[np.ndarray, str]] = []
         modality = "brightfield" if is_bf else "sem_or_darkfield"
 
         if is_bf:
-            raw_masks = self._segment_brightfield(rgb, gray, image, seg, cache_key=cache_key, min_area_px=min_area_px, check=_check)
+            raw_masks = self._segment_brightfield(
+                rgb, gray, image, seg, cache_key=cache_key, min_area_px=min_area_px, check=_check, emit=_emit
+            )
         else:
-            raw_masks = self._segment_sem_or_darkfield(rgb, gray, image, seg, cache_key=cache_key, min_area_px=min_area_px, check=_check)
+            raw_masks = self._segment_sem_or_darkfield(
+                rgb, gray, image, seg, cache_key=cache_key, min_area_px=min_area_px, check=_check, emit=_emit
+            )
 
         _check()
+        _emit(62, f"正在去重与合并候选轮廓（初筛 {len(raw_masks)} 个）…")
         deduped = _deduplicate_masks(raw_masks)
 
         # Single-pass DINOv2 dense feature extraction (~100 ms CPU for ALL instances at once!)
+        _check()
+        _emit(70, "正在提取整图 DINOv2 / 几何语义特征…")
         dense_map = self._dino.extract_dense_map(rgb, cache_key=cache_key) if deduped else None
 
         instances: list[UniversalCrossSectionInstance] = []
-        for mask, src in deduped:
+        total_dedup = max(1, len(deduped))
+        for i_inst, (mask, src) in enumerate(deduped, start=1):
             _check()
+            if i_inst == 1 or i_inst % 4 == 0 or i_inst == total_dedup:
+                pct = 74 + int(round(23.0 * i_inst / total_dedup))
+                _emit(pct, f"正在生成轮廓与少样本归类（{i_inst}/{total_dedup}）…")
             poly, rings, poly_area = _mask_to_polygon_and_rings(mask)
             if len(poly) < 3 or poly_area < float(min_area_px) * 0.75:
                 continue
@@ -775,6 +838,7 @@ class UniversalCrossSectionService:
             )
         instances.sort(key=lambda item: (int(item.centroid[1] // 80), item.centroid[0]))
         elapsed_ms = (perf_counter() - t0) * 1000.0
+        _emit(100, f"分割与分类完成（共 {len(instances)} 根）")
         return UniversalCrossSectionResult(
             instances=instances,
             modality=modality,
@@ -800,8 +864,10 @@ class UniversalCrossSectionService:
         cache_key: str,
         min_area_px: int,
         check: Callable[[], None],
+        emit: Callable[[int, str], None] = lambda _p, _m: None,
     ) -> list[tuple[np.ndarray, str]]:
         h, w = gray.shape
+        emit(16, "正在估计背景并提取亮场纤维壁障…")
         bg_map = _local_background_map(gray)
         bg_diff = np.maximum(0.0, bg_map - gray.astype(np.float32))
         smooth = cv2.GaussianBlur(gray, (3, 3), 0.9)
@@ -932,8 +998,13 @@ class UniversalCrossSectionService:
 
         other_fiber_mask_base = (ws >= 1) & (ws <= len(valid_seeds))
         out: list[tuple[np.ndarray, str]] = []
+        total_seeds = max(1, len(valid_seeds))
+        emit(28, f"正在分离粘连截面并精修轮廓（共 {len(valid_seeds)} 个候选）…")
         for idx in range(1, len(valid_seeds) + 1):
             check()
+            if idx == 1 or idx % 3 == 0 or idx == total_seeds:
+                pct = 28 + int(round(24.0 * idx / total_seeds))
+                emit(pct, f"正在分离与精修截面轮廓（{idx}/{total_seeds}）…")
             raw_wm = ws == idx
             # Only fill interior holes (e.g. hollow lumen) that do NOT belong to another fiber!
             wm = ndi.binary_fill_holes(raw_wm) & (~(other_fiber_mask_base & (~raw_wm)))
@@ -974,6 +1045,7 @@ class UniversalCrossSectionService:
 
         # Sparse sweep for border-clipped fibers whose dark wall wasn't closed inside the frame
         if seg is not None:
+            emit(54, "正在扫描边缘残缺截面…")
             covered = np.zeros((h, w), dtype=bool)
             for m, _ in out:
                 covered |= m
@@ -1029,6 +1101,7 @@ class UniversalCrossSectionService:
         cache_key: str,
         min_area_px: int,
         check: Callable[[], None],
+        emit: Callable[[int, str], None] = lambda _p, _m: None,
     ) -> list[tuple[np.ndarray, str]]:
         del rgb
         h, w = gray.shape
@@ -1036,12 +1109,19 @@ class UniversalCrossSectionService:
         out: list[tuple[np.ndarray, str]] = []
         if seg is not None:
             grid = 11
+            total_pts = grid * grid
+            emit(18, f"正在执行 SEM/暗场全图网格分割（{total_pts} 提示点）…")
             xs = np.linspace(max(16, w // (grid * 2)), w - max(16, w // (grid * 2)), grid)
             ys = np.linspace(max(16, h // (grid * 2)), h - max(16, h // (grid * 2)), grid)
             scored: list[tuple[float, np.ndarray]] = []
+            step_i = 0
             for py in ys:
                 for px in xs:
                     check()
+                    step_i += 1
+                    if step_i == 1 or step_i % 6 == 0 or step_i == total_pts:
+                        pct = 18 + int(round(40.0 * step_i / total_pts))
+                        emit(pct, f"正在执行 SEM/暗场实例分割（{step_i}/{total_pts}）…")
                     try:
                         res = seg.predict_polygon(
                             image=source_image,

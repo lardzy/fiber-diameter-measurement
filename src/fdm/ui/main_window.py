@@ -23561,6 +23561,7 @@ class MainWindow(QMainWindow):
         if image is None or image.isNull():
             QMessageBox.warning(self, "通用智能截面分割", "当前图像尚未加载完成。")
             return
+        from fdm.services.cross_section_universal import UniversalCrossSectionService
         from fdm.ui.universal_cross_section_dialog import UniversalCrossSectionDialog
 
         # Harvest existing labeled area measurements on this image as zero-retrain few-shot prototypes!
@@ -23578,6 +23579,7 @@ class MainWindow(QMainWindow):
             image=image,
             cache_key=f"doc:{document.id}:{int(image.cacheKey())}",
             document_labeled_polygons=labeled_polygons,
+            service=UniversalCrossSectionService(ai_models_dir=self._app_settings.ai_models_dir),
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -23641,14 +23643,19 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "离线引擎增强分割", "当前图像尚未加载完成。")
             return
         from fdm.services.segmentation_engines import OfflineSegmentationEngineService
+        from fdm.settings import ai_offline_engines_directory
         from fdm.ui.offline_engine_segment_dialog import OfflineEngineSegmentDialog
 
         service = OfflineSegmentationEngineService(settings_directory() / "segmentation-engines")
+        effective_records = service.merge_discovered_packs(
+            self._app_settings.offline_segmentation_engine_packs,
+            ai_offline_engines_directory(self._app_settings.ai_models_dir),
+        )
         dialog = OfflineEngineSegmentDialog(
             self,
             image=image,
             image_path=document.path if document.path else None,
-            records=self._app_settings.offline_segmentation_engine_packs,
+            records=effective_records,
             service=service,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -23744,6 +23751,7 @@ class MainWindow(QMainWindow):
             self,
             image=image,
             config=vlm_cfg,
+            ai_models_dir=self._app_settings.ai_models_dir,
             anomaly_crop=anomaly_crop,
             anomaly_triage_info=anomaly_triage,
         )

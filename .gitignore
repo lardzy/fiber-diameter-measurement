@@ -37,3 +37,10 @@ __pycache__/
 /runtime/content-templates/sheet.xlt
 /runtime/content-templates/sheet_dia.xlt
 /runtime/content-templates/副本-面积法-定量试验原始记录-新系统.xlsm
+# Optional AI / segmentation / VLM weights dropped into the default in-project model directory
+/runtime/ai-models/vision-models/*
+!/runtime/ai-models/vision-models/.gitkeep
+/runtime/ai-models/offline-engines/*
+!/runtime/ai-models/offline-engines/.gitkeep
+/runtime/ai-models/local-vlm/*
+!/runtime/ai-models/local-vlm/.gitkeep

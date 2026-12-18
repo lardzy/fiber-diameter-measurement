@@ -189,19 +189,39 @@ def test_offline_engine_dialogs_ui_and_commit_flow(desktop_application, tmp_path
     assert not dlg._sessions  # Cleanly shut down on done()
 
 
-_MICROSAM_MODEL_DIR = Path(".tmp/models-bench/phase3/microsam_vit_t_lm")
+def test_discover_and_merge_packs_in_default_directory(tmp_path: Path) -> None:
+    engines_dir = tmp_path / "offline-engines"
+    _create_mock_v2_pack(engines_dir / "micro_sam_auto", engine_id="micro_sam")
+    service = OfflineSegmentationEngineService(tmp_path / "managed")
+
+    discovered = service.discover_packs(engines_dir)
+    assert len(discovered) == 1
+    assert discovered[0].engine_id == "micro_sam"
+
+    merged = service.merge_discovered_packs([], engines_dir)
+    assert len(merged) == 1
+    # Configured pack takes precedence over auto-discovered pack with the same engine_id
+    explicit_pack = _create_mock_v2_pack(tmp_path / "explicit_micro_sam", engine_id="micro_sam")
+    explicit_rec = service.inspect(explicit_pack).record
+    merged_override = service.merge_discovered_packs([explicit_rec], engines_dir)
+    assert len(merged_override) == 1
+    assert Path(merged_override[0].path).resolve() == explicit_pack.resolve()
+
+
+_MICROSAM_PACK_DIR = Path("runtime/ai-models/offline-engines/micro_sam_vit_t_lm")
 _REAL_CS_IMG = Path(".tmp/intelligent-measurement-samples/optical_cross_section_02_viscose_trilobal.jpg")
 
 
 @pytest.mark.skipif(
-    not (_MICROSAM_MODEL_DIR / "encoder.fp16.onnx").is_file() or not _REAL_CS_IMG.is_file(),
-    reason="Optional local μSAM ViT-T LM ONNX benchmark weights not present",
+    not (_MICROSAM_PACK_DIR / "engine.json").is_file() or not _REAL_CS_IMG.is_file(),
+    reason="Optional local μSAM ViT-T LM ONNX pack not present in runtime/ai-models/offline-engines",
 )
 def test_real_micro_sam_onnx_pack_end_to_end(tmp_path: Path) -> None:
+    # Verify both direct auto-discovery of runtime/ai-models/offline-engines AND build_micro_sam_onnx_pack
     pack_dir = build_micro_sam_onnx_pack(
         tmp_path / "micro_sam_vit_t_pack",
-        encoder_onnx=_MICROSAM_MODEL_DIR / "encoder.fp16.onnx",
-        decoder_onnx=_MICROSAM_MODEL_DIR / "decoder.onnx",
+        encoder_onnx=_MICROSAM_PACK_DIR / "encoder.onnx",
+        decoder_onnx=_MICROSAM_PACK_DIR / "decoder.onnx",
         display_name="μSAM ViT-T LM (CPU ONNX)",
         version="vit-t-lm-e2e",
         python_executable=sys.executable,

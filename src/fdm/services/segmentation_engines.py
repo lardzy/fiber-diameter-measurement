@@ -314,6 +314,56 @@ class OfflineSegmentationEngineService:
         shutil.rmtree(root)
         return True
 
+    def discover_packs(self, directory: str | Path) -> list[OfflineSegmentationEnginePack]:
+        """Auto-discover verified offline engine packs dropped into a directory (e.g. runtime/ai-models/offline-engines)."""
+        root = Path(directory).expanduser()
+        if not root.is_dir():
+            return []
+        found: list[OfflineSegmentationEnginePack] = []
+        seen_ids: set[str] = set()
+        candidates: list[Path] = []
+        if (root / "engine.json").is_file() or (root / "manifest.json").is_file():
+            candidates.append(root)
+        else:
+            try:
+                candidates.extend(sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")))
+            except OSError:
+                return []
+        for subdir in candidates:
+            try:
+                inspection = self.inspect(subdir, managed=False)
+            except (OSError, ValueError):
+                continue
+            rec = inspection.record
+            if rec.engine_id in seen_ids:
+                continue
+            seen_ids.add(rec.engine_id)
+            found.append(rec)
+        return found
+
+    def merge_discovered_packs(
+        self,
+        configured: Sequence[OfflineSegmentationEnginePack],
+        directory: str | Path,
+    ) -> list[OfflineSegmentationEnginePack]:
+        """Return configured packs plus auto-discovered packs from the default/configured AI models folder."""
+        merged: list[OfflineSegmentationEnginePack] = []
+        seen_ids: set[str] = set()
+        for pack in configured:
+            try:
+                norm = pack.normalized_copy()
+            except ValueError:
+                continue
+            if norm.engine_id in seen_ids:
+                continue
+            seen_ids.add(norm.engine_id)
+            merged.append(norm)
+        for pack in self.discover_packs(directory):
+            if pack.engine_id not in seen_ids:
+                seen_ids.add(pack.engine_id)
+                merged.append(pack)
+        return merged
+
 
 def _safe_folder_name(value: str) -> str:
     token = "".join(character if character.isalnum() or character in "._-" else "_" for character in value)

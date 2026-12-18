@@ -5,8 +5,8 @@ from pathlib import Path
 from threading import Thread
 from uuid import uuid4
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontInfo, QFontMetrics
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QFontInfo, QFontMetrics
 from PySide6.QtWidgets import (
     QApplication,
     QColorDialog,
@@ -72,8 +72,13 @@ from fdm.settings import (
     ScaleOverlayStyle,
     ScaleOverlayPlacementMode,
     SUPPORTED_RAW_RECORD_TEMPLATE_SUFFIXES,
+    ai_local_vlm_directory,
+    ai_offline_engines_directory,
+    ai_vision_models_directory,
     application_root,
     bundle_resource_root,
+    default_ai_models_directory,
+    resolve_ai_models_root,
     resolve_app_relative_path,
     resolve_resource_relative_path,
     to_app_relative_path,
@@ -2197,6 +2202,9 @@ class SettingsDialog(QDialog):
                 )
             elif page_key == "image_processing":
                 self._offline_segmentation_engine_packs_draft = []
+                if hasattr(self, "_ai_models_dir_edit"):
+                    self._ai_models_dir_edit.setText(default_ai_models_directory())
+                    self._update_ai_models_summary()
                 self._update_offline_engine_summary()
             elif page_key == "screenshot":
                 self._screenshot_settings_widget.restore_defaults()
@@ -2297,6 +2305,15 @@ class SettingsDialog(QDialog):
                 pack.normalized_copy()
                 for pack in self._offline_segmentation_engine_packs_draft
             ],
+            ai_models_dir=(
+                self._ai_models_dir_edit.text().strip()
+                if hasattr(self, "_ai_models_dir_edit")
+                else self._initial_settings.ai_models_dir
+            ),
+            local_vlm_enabled=self._initial_settings.local_vlm_enabled,
+            local_vlm_base_url=self._initial_settings.local_vlm_base_url,
+            local_vlm_model_name=self._initial_settings.local_vlm_model_name,
+            local_vlm_timeout_seconds=self._initial_settings.local_vlm_timeout_seconds,
             recent_export_dir=self._initial_settings.recent_export_dir,
             recent_project_dir=self._initial_settings.recent_project_dir,
             last_watermark=self._initial_settings.last_watermark,
@@ -2652,11 +2669,38 @@ class SettingsDialog(QDialog):
         quick_form.addRow("", quick_hint)
         magic_segment_form.addRow("", magic_hint)
 
+        ai_models_group = QGroupBox("智能测量模型目录（默认项目内）")
+        ai_models_layout = QVBoxLayout(ai_models_group)
+        ai_models_hint = QLabel(
+            "统一存放 Phase 2/3 可选模型：vision-models/（DINOv2、MobileNetV4 ONNX）、"
+            "offline-engines/（μSAM / SAM3 引擎包）、local-vlm/（2B–4B GGUF）。"
+            "用户可直接将模型粘贴到默认项目内目录，也可自定义为其他磁盘目录。"
+        )
+        ai_models_hint.setWordWrap(True)
+        ai_models_row = QHBoxLayout()
+        self._ai_models_dir_edit = QLineEdit(settings.ai_models_dir or default_ai_models_directory())
+        self._ai_models_dir_edit.setPlaceholderText(default_ai_models_directory())
+        self._ai_models_dir_edit.textChanged.connect(self._update_ai_models_summary)
+        self._ai_models_browse_button = QPushButton("浏览…")
+        self._ai_models_browse_button.clicked.connect(self._browse_ai_models_dir)
+        self._ai_models_reset_button = QPushButton("恢复默认")
+        self._ai_models_reset_button.clicked.connect(self._reset_ai_models_dir)
+        self._ai_models_open_button = QPushButton("打开目录")
+        self._ai_models_open_button.clicked.connect(self._open_ai_models_dir)
+        ai_models_row.addWidget(self._ai_models_dir_edit, 1)
+        ai_models_row.addWidget(self._ai_models_browse_button)
+        ai_models_row.addWidget(self._ai_models_reset_button)
+        ai_models_row.addWidget(self._ai_models_open_button)
+        self._ai_models_summary_label = QLabel()
+        self._ai_models_summary_label.setWordWrap(True)
+        ai_models_layout.addWidget(ai_models_hint)
+        ai_models_layout.addLayout(ai_models_row)
+        ai_models_layout.addWidget(self._ai_models_summary_label)
+
         offline_engine_group = QGroupBox("离线分割引擎（高级）")
         offline_engine_layout = QVBoxLayout(offline_engine_group)
         offline_engine_hint = QLabel(
-            "离线导入、校验和诊断 SAM3 / μSAM 引擎包。此处仅管理资源，"
-            "不会改变现有同类扩选或标准 EdgeSAM 工具。"
+            "离线导入、校验和诊断 SAM3 / μSAM 引擎包（粘贴至默认模型目录的 offline-engines/ 下会自动识别）。"
         )
         offline_engine_hint.setWordWrap(True)
         self._offline_engine_summary_label = QLabel()
@@ -2668,22 +2712,79 @@ class SettingsDialog(QDialog):
         offline_engine_layout.addWidget(offline_engine_hint)
         offline_engine_layout.addWidget(self._offline_engine_summary_label)
         offline_engine_layout.addWidget(self._offline_engine_manage_button)
+        self._update_ai_models_summary()
         self._update_offline_engine_summary()
 
         layout.addWidget(focus_stack_group)
         layout.addWidget(magic_segment_group)
         layout.addWidget(quick_group)
+        layout.addWidget(ai_models_group)
         layout.addWidget(offline_engine_group)
         layout.addStretch(1)
         return self._wrap_settings_page(page)
+
+    def _browse_ai_models_dir(self) -> None:
+        current = resolve_ai_models_root(self._ai_models_dir_edit.text().strip())
+        start_dir = str(current if current.exists() else bundle_resource_root())
+        chosen = QFileDialog.getExistingDirectory(self, "选择智能测量模型根目录", start_dir)
+        if not chosen:
+            return
+        self._ai_models_dir_edit.setText(to_resource_relative_path(chosen))
+        self._update_ai_models_summary()
+        self._update_offline_engine_summary()
+
+    def _reset_ai_models_dir(self) -> None:
+        self._ai_models_dir_edit.setText(default_ai_models_directory())
+        self._update_ai_models_summary()
+        self._update_offline_engine_summary()
+
+    def _open_ai_models_dir(self) -> None:
+        root = resolve_ai_models_root(self._ai_models_dir_edit.text().strip())
+        for sub in ("vision-models", "offline-engines", "local-vlm"):
+            (root / sub).mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(root)))
+
+    def _update_ai_models_summary(self) -> None:
+        label = getattr(self, "_ai_models_summary_label", None)
+        if label is None:
+            return
+        raw_dir = self._ai_models_dir_edit.text().strip() or default_ai_models_directory()
+        root = resolve_ai_models_root(raw_dir)
+        vision_dir = ai_vision_models_directory(raw_dir)
+        has_dino = (vision_dir / "dinov2_vits14_reg4_dense518.onnx").is_file()
+        has_mnv4 = (vision_dir / "mobilenetv4_conv_small_224.onnx").is_file()
+        engine_svc = OfflineSegmentationEngineService(settings_directory() / "segmentation-engines")
+        discovered_engines = engine_svc.discover_packs(ai_offline_engines_directory(raw_dir))
+        from fdm.services.local_vlm_copilot import discover_local_vlm_models
+
+        discovered_vlms = discover_local_vlm_models(raw_dir)
+        vlm_names = "、".join(m.name for m in discovered_vlms[:2]) if discovered_vlms else "未放入"
+        label.setText(
+            f"实际路径：{root}\n"
+            f"已自动发现：DINOv2 {'✓' if has_dino else '未放入'} · "
+            f"MobileNetV4 {'✓' if has_mnv4 else '未放入'} · "
+            f"离线分割引擎 {len(discovered_engines)} 个 · "
+            f"本地 VLM 权重 {len(discovered_vlms)} 组（{vlm_names}）"
+        )
+        self._update_offline_engine_summary()
 
     def _update_offline_engine_summary(self) -> None:
         label = getattr(self, "_offline_engine_summary_label", None)
         if label is None:
             return
+        raw_dir = (
+            self._ai_models_dir_edit.text().strip()
+            if hasattr(self, "_ai_models_dir_edit")
+            else self._initial_settings.ai_models_dir
+        )
+        service = OfflineSegmentationEngineService(settings_directory() / "segmentation-engines")
+        effective = service.merge_discovered_packs(
+            self._offline_segmentation_engine_packs_draft,
+            ai_offline_engines_directory(raw_dir),
+        )
         by_id = {
             pack.engine_id: f"{pack.display_name} {pack.version}"
-            for pack in self._offline_segmentation_engine_packs_draft
+            for pack in effective
         }
         label.setText(
             "；".join(
@@ -2695,11 +2796,20 @@ class SettingsDialog(QDialog):
         )
 
     def _open_offline_segmentation_engine_manager(self) -> None:
+        raw_dir = (
+            self._ai_models_dir_edit.text().strip()
+            if hasattr(self, "_ai_models_dir_edit")
+            else self._initial_settings.ai_models_dir
+        )
         service = OfflineSegmentationEngineService(
             settings_directory() / "segmentation-engines"
         )
-        dialog = OfflineSegmentationEngineDialog(
+        effective = service.merge_discovered_packs(
             self._offline_segmentation_engine_packs_draft,
+            ai_offline_engines_directory(raw_dir),
+        )
+        dialog = OfflineSegmentationEngineDialog(
+            effective,
             service=service,
             parent=self,
         )

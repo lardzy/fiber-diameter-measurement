@@ -622,6 +622,44 @@ def default_area_weights_directory() -> str:
     return str(settings_directory() / "area-models")
 
 
+def default_ai_models_directory() -> str:
+    """Unified default in-project directory for Phase 2/3 AI & segmentation models."""
+    return to_resource_relative_path(runtime_directory() / "ai-models")
+
+
+def resolve_ai_models_root(configured_dir: str | Path | None = None) -> Path:
+    token = str(configured_dir or "").strip()
+    if not token:
+        env_dir = os.environ.get("FDM_AI_MODELS_DIR", "").strip()
+        if env_dir:
+            token = env_dir
+    if not token:
+        # Honor persisted user override even from standalone services without AppSettings handle
+        try:
+            cfg_path = settings_file_path()
+            if cfg_path.is_file():
+                raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    saved = str(raw.get("ai_models_dir", "") or "").strip()
+                    if saved:
+                        token = saved
+        except (OSError, ValueError, TypeError):
+            pass
+    return resolve_resource_relative_path(token, default=default_ai_models_directory())
+
+
+def ai_vision_models_directory(configured_dir: str | Path | None = None) -> Path:
+    return resolve_ai_models_root(configured_dir) / "vision-models"
+
+
+def ai_offline_engines_directory(configured_dir: str | Path | None = None) -> Path:
+    return resolve_ai_models_root(configured_dir) / "offline-engines"
+
+
+def ai_local_vlm_directory(configured_dir: str | Path | None = None) -> Path:
+    return resolve_ai_models_root(configured_dir) / "local-vlm"
+
+
 def default_area_worker_python() -> str:
     if getattr(sys, "frozen", False):
         executable = Path(sys.executable).resolve()
@@ -805,6 +843,7 @@ class AppSettings:
     offline_segmentation_engine_packs: list[OfflineSegmentationEnginePack] = field(
         default_factory=list
     )
+    ai_models_dir: str = field(default_factory=default_ai_models_directory)
     local_vlm_enabled: bool = False
     local_vlm_base_url: str = "http://127.0.0.1:8080"
     local_vlm_model_name: str = "qwen3-vl-2b-instruct"
@@ -1100,6 +1139,7 @@ class AppSettings:
                 continue
             seen_engine_ids.add(normalized_pack.engine_id)
             normalized.offline_segmentation_engine_packs.append(normalized_pack)
+        normalized.ai_models_dir = self._normalize_ai_models_dir(self.ai_models_dir)
         normalized.local_vlm_enabled = bool(self.local_vlm_enabled)
         base_url = str(self.local_vlm_base_url or "").strip().rstrip("/")
         normalized.local_vlm_base_url = base_url or "http://127.0.0.1:8080"
@@ -1357,6 +1397,14 @@ class AppSettings:
             self.area_weights_dir,
             default=default_area_weights_directory(),
         )
+
+    def resolved_ai_models_dir(self) -> Path:
+        return resolve_ai_models_root(self.ai_models_dir)
+
+    @staticmethod
+    def _normalize_ai_models_dir(value: str | Path | None) -> str:
+        token = to_resource_relative_path(value)
+        return token or default_ai_models_directory()
 
     def resolved_area_vendor_root(self) -> Path:
         return resolve_resource_relative_path(
@@ -1723,6 +1771,7 @@ class AppSettings:
                 pack.to_dict()
                 for pack in normalized.offline_segmentation_engine_packs
             ],
+            "ai_models_dir": normalized.ai_models_dir,
             "local_vlm_enabled": normalized.local_vlm_enabled,
             "local_vlm_base_url": normalized.local_vlm_base_url,
             "local_vlm_model_name": normalized.local_vlm_model_name,
@@ -1964,6 +2013,9 @@ class AppSettings:
                             "message": str(exc),
                         }
                     )
+        settings.ai_models_dir = cls._normalize_ai_models_dir(
+            payload.get("ai_models_dir", settings.ai_models_dir)
+        )
         settings.local_vlm_enabled = bool(
             payload.get("local_vlm_enabled", settings.local_vlm_enabled)
         )
