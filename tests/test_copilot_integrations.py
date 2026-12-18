@@ -291,3 +291,141 @@ def test_fusion_d_live_experiment_ai_review_uses_frame_pixels(desktop_applicatio
         ws.close()
         host.close()
         QApplication.processEvents()
+
+
+def test_particle_binarization_to_native_particle_analysis_end_to_end(
+    desktop_application,
+    tmp_path: Path,
+) -> None:
+    """End-to-end: '颗粒物二值化后进行颗粒分析' -> binary derived mask -> native Particles analysis result."""
+    del desktop_application
+    import time
+
+    yy, xx = np.mgrid[0:240, 0:320].astype(np.float32)
+    bg = 215.0 - 30.0 * (xx / 320.0)
+    img = np.clip(bg, 80, 240).astype(np.uint8)
+    for cx, cy, r in (
+        (60, 60, 12), (140, 60, 11), (230, 65, 13),
+        (70, 165, 14), (165, 170, 12), (255, 165, 11),
+    ):
+        cv2.circle(img, (cx, cy), r, 45, -1, cv2.LINE_AA)
+    path = tmp_path / "particles_sample.png"
+    cv2.imwrite(str(path), img)
+
+    window = MainWindow()
+    try:
+        window._add_loaded_document(
+            ImageLoadRequest(path=str(path), document=None),
+            QImage(str(path)),
+        )
+        window.show()
+        window.open_local_vlm_copilot()
+        panel = window._copilot_panel
+        assert panel is not None
+
+        panel.submit_prompt("我想让图中的颗粒物二值化后进行颗粒分析")
+        assert panel.wait_for_idle(timeout_ms=20000) is True
+
+        rec = panel.last_recommendation()
+        assert rec is not None
+        assert rec.workflow_mode == "binarization"
+        assert rec.follow_up_analysis is not None
+        assert rec.follow_up_analysis.tool_id == "particles"
+
+        # Click the one-click chained Action Card button: "生成派生图并运行「粒子分析」"
+        run_btns = [
+            b for b in panel.findChildren(type(panel._send_btn))
+            if "粒子分析" in b.text()
+        ]
+        assert len(run_btns) == 1
+        before_docs = len(window.project.documents)
+        run_btns[0].click()
+
+        # Derived binary mask document mounted cleanly with BINARY_MASK semantic
+        assert len(window.project.documents) == before_docs + 1
+        derived = window.current_document()
+        assert derived is not None
+        from fdm.image_processing_models import RasterSemantic
+        assert derived.raster_semantic is RasterSemantic.BINARY_MASK
+
+        # Wait for FDM's native background Particles analysis controller to finish!
+        deadline = time.monotonic() + 15.0
+        while window.image_analysis_task_controller.is_busy() and time.monotonic() < deadline:
+            QApplication.processEvents()
+            time.sleep(0.02)
+        QApplication.processEvents()
+
+        # Verify native AnalysisArtifact was produced with exact 6 detected particles!
+        artifacts = list(window.project.analysis_artifacts)
+        assert len(artifacts) >= 1
+        latest = artifacts[-1]
+        assert latest.tool_id == "fdm.particles"
+        assert latest.scalars.get("accepted_count") == 6
+
+        # Also verify zero-step analysis-only workflow ("直接分析纤维方向性") runs WITHOUT creating a derived image!
+        window._set_current_document(window.project.documents[0].id)
+        docs_before_dir = len(window.project.documents)
+        panel.submit_prompt("对当前图像直接进行纤维方向性分析")
+        assert panel.wait_for_idle(timeout_ms=20000) is True
+        rec_dir = panel.last_recommendation()
+        assert rec_dir is not None
+        assert rec_dir.workflow_mode == "analysis_only"
+        assert rec_dir.recipe is None
+        assert rec_dir.follow_up_analysis is not None
+        assert rec_dir.follow_up_analysis.tool_id == "directionality"
+        dir_btns = [
+            b for b in panel.findChildren(type(panel._send_btn))
+            if "纤维方向性" in b.text() and "直接运行" in b.text()
+        ]
+        assert len(dir_btns) == 1
+        dir_btns[0].click()
+        assert len(window.project.documents) == docs_before_dir
+        deadline = time.monotonic() + 15.0
+        while window.image_analysis_task_controller.is_busy() and time.monotonic() < deadline:
+            QApplication.processEvents()
+            time.sleep(0.02)
+        QApplication.processEvents()
+        assert window.project.analysis_artifacts[-1].tool_id == "fdm.directionality"
+    finally:
+        window._reset_workspace()
+        window.close()
+        QApplication.processEvents()
+
+
+def test_workbench_inline_ai_bar_surfaces_particle_followup_analysis_button(
+    desktop_application,
+) -> None:
+    """Workbench inline AI bar handles '颗粒物二值化后进行颗粒分析' and emits followUpAnalysisRequested."""
+    del desktop_application
+    yy, xx = np.mgrid[0:220, 0:300].astype(np.float32)
+    img = np.clip(210.0 - 25.0 * (xx / 300.0), 80, 240).astype(np.uint8)
+    for cx, cy, r in ((60, 65, 11), (150, 75, 12), (235, 70, 10), (95, 165, 13), (210, 160, 12)):
+        cv2.circle(img, (cx, cy), r, 45, -1, cv2.LINE_AA)
+    rgb = cv2.cvtColor(img, cv2.COLOR_GRAY2RGB)
+    wb = ImageProcessingWorkbench(
+        array_to_raster_plane(rgb),
+        source_document_id="doc-part",
+        source_name="particles_wb.png",
+    )
+    try:
+        wb.show()
+        QApplication.processEvents()
+        captured: list[tuple[object, object]] = []
+        wb.followUpAnalysisRequested.connect(lambda r, a: captured.append((r, a)))
+
+        wb.trigger_ai_recipe_orchestration("我想让图中的颗粒物二值化后进行颗粒分析")
+        assert wb.wait_for_ai_recipe(timeout_ms=15000) is True
+        QApplication.processEvents()
+
+        assert len(wb.operation_steps()) >= 2
+        assert wb._ai_followup_analysis_btn.isVisible() is True
+        assert "粒子分析" in wb._ai_followup_analysis_btn.text()
+        wb._ai_followup_analysis_btn.click()
+        assert len(captured) == 1
+        recipe_obj, action_obj = captured[0]
+        assert recipe_obj is not None
+        assert getattr(action_obj, "tool_id", "") == "particles"
+    finally:
+        wb.close()
+        wb.deleteLater()
+        QApplication.processEvents()

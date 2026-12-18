@@ -222,12 +222,17 @@ def test_live_http_vlm_client_against_mock_openai_server() -> None:
                     "steps": [
                         {
                             "operation_id": "flat_field_correction",
-                            "parameters": {"radius": 40.0, "method": "gaussian", "preserve_mean": True},
+                            "parameters": {"radius": 45.0, "method": "gaussian", "preserve_mean": True},
                             "reason": "消除背景光照不均",
                         },
                         {
+                            "operation_id": "bilateral_filter",
+                            "parameters": {"diameter": 5, "sigma_color": 18.0, "sigma_space": 2.0},
+                            "reason": "保边滤波抑制背景噪点",
+                        },
+                        {
                             "operation_id": "clahe",
-                            "parameters": {"clip_limit": 2.4, "tile_grid_size": 8},
+                            "parameters": {"clip_limit": 1.5, "tile_grid_size": 8},
                             "reason": "增强低对比度纤维边界",
                         },
                     ],
@@ -270,7 +275,11 @@ def test_live_http_vlm_client_against_mock_openai_server() -> None:
 
         rec = recommend_image_recipe(_make_uneven_optical_image(), "去暗角提对比度", cfg)
         assert rec.source.startswith("vlm:")
-        assert [s.operation_id for s in rec.recipe.operations] == ["flat_field_correction", "clahe"]
+        assert [s.operation_id for s in rec.recipe.operations] == [
+            "flat_field_correction",
+            "bilateral_filter",
+            "clahe",
+        ]
 
         anom = explain_measurement_anomaly(
             _make_uneven_optical_image(128, 128),
@@ -577,3 +586,156 @@ def test_non_modal_copilot_panel_action_cards_and_settings_dialog(desktop_applic
     assert settings_dlg.current_config().enabled is True
     settings_dlg.close()
     panel.close()
+
+
+def _make_brightfield_particles_image(w: int = 360, h: int = 260, count: int = 12) -> QImage:
+    """Synthetic uneven brightfield image with crisp dark particles for binarization + particle analysis."""
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    bg = 218.0 - 42.0 * (xx / w) - 24.0 * (((yy - h * 0.5) / (h * 0.5)) ** 2)
+    rng = np.random.default_rng(42)
+    bg += rng.normal(0.0, 2.5, size=(h, w)).astype(np.float32)
+    img = np.clip(bg, 60, 242).astype(np.uint8)
+    cols = 4
+    rows = max(1, (count + cols - 1) // cols)
+    placed = 0
+    for r in range(rows):
+        for c in range(cols):
+            if placed >= count:
+                break
+            cx = int(52 + c * ((w - 104) / max(1, cols - 1)))
+            cy = int(48 + r * ((h - 96) / max(1, rows - 1)))
+            rad = 10 + (placed % 4) * 2
+            cv2.circle(img, (cx, cy), rad, 48, -1, cv2.LINE_AA)
+            placed += 1
+    return rgb_to_qimage(np.stack([img, img, img], axis=-1))
+
+
+def test_particle_binarization_and_analysis_workflow_and_do_no_harm_gate() -> None:
+    from fdm.services.copilot_recipe_engine import (
+        ANALYSIS_TOOL_CATALOG,
+        SUPPORTED_IMAGE_OPS,
+        detect_requested_analysis,
+    )
+
+    assert len(SUPPORTED_IMAGE_OPS) >= 65
+    assert len(ANALYSIS_TOOL_CATALOG) == 14
+
+    # 1. User's exact example: "我想让图中的颗粒物二值化后进行颗粒分析"
+    prompt = "我想让图中的颗粒物二值化后进行颗粒分析"
+    assert route_copilot_intent(prompt, has_selected_measurement=True) == CopilotIntentKind.RECIPE
+    part_img = _make_brightfield_particles_image(count=12)
+    rec = recommend_image_recipe(part_img, prompt, LocalVlmConfig(enabled=False))
+    assert rec.workflow_mode == "binarization"
+    assert rec.follow_up_analysis is not None
+    assert rec.follow_up_analysis.tool_id == "particles"
+    assert rec.follow_up_analysis.requires_binary_mask is True
+
+    exec_res = execute_copilot_recipe(part_img, rec.recipe)
+    assert exec_res.output_is_binary is True
+    assert exec_res.output_array is not None and exec_res.output_array.ndim == 2
+    assert exec_res.binary_metrics is not None
+    # Accurate segmentation of the 12 dark particles on uneven brightfield background
+    assert 10 <= exec_res.binary_metrics.clean_component_count <= 14
+    assert exec_res.binary_metrics.boundary_alignment_pct >= 55.0
+
+    # 2. Analysis-only request (0 preprocessing steps)
+    rec_dir = recommend_image_recipe(part_img, "分析当前图像的纤维方向性分布", LocalVlmConfig(enabled=False))
+    assert rec_dir.workflow_mode == "analysis_only"
+    assert rec_dir.recipe is None
+    assert rec_dir.follow_up_analysis is not None
+    assert rec_dir.follow_up_analysis.tool_id == "directionality"
+
+    # 3. Explicit multi-menu operations ("左转90度然后Canny边缘检测")
+    rec_exp = recommend_image_recipe(part_img, "左转90度然后Canny边缘检测", LocalVlmConfig(enabled=False))
+    assert [s.operation_id for s in rec_exp.recipe.operations] == ["rotate_90_counterclockwise", "canny_edges"]
+
+    # 4. SEM footer protection: black SEM bar must NOT falsely trigger flat_field_correction
+    sem_img = _make_sem_scale_bar_image()
+    sem_metrics = compute_image_quality_metrics(sem_img)
+    assert sem_metrics.footer_rows >= 30
+    assert sem_metrics.illumination_unevenness < 10.0
+    rec_sem = recommend_image_recipe(sem_img, "优化图像清晰度", LocalVlmConfig(enabled=False))
+    assert all(s.operation_id != "flat_field_correction" for s in rec_sem.recipe.operations)
+
+    # 5. Closed-loop "Do No Harm" gate intercepts a degrading VLM recipe (over-aggressive CLAHE + Unsharp)
+    class _BadVlmHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            del fmt, args
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            bad_reply = {
+                "diagnosis": "强力锐化",
+                "rationale": "激进增强",
+                "steps": [
+                    {"operation_id": "clahe", "parameters": {"clip_limit": 4.5, "tile_grid_size": 4}, "reason": "强CLAHE"},
+                    {"operation_id": "unsharp_mask", "parameters": {"sigma": 1.0, "amount": 1.8, "threshold": 0.0}, "reason": "强锐化"},
+                ],
+            }
+            payload = {"choices": [{"message": {"content": json.dumps(bad_reply, ensure_ascii=False)}}]}
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _BadVlmHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        # Noisy brightfield image where aggressive CLAHE+unsharp explodes noise
+        yy, xx = np.mgrid[0:220, 0:320].astype(np.float32)
+        rng = np.random.default_rng(7)
+        arr = np.full((220, 320), 190.0, dtype=np.float32) + rng.normal(0.0, 9.0, size=(220, 320)).astype(np.float32)
+        arr[np.abs(yy - 110) <= 14] -= 42.0
+        noisy_img = rgb_to_qimage(np.stack([np.clip(arr, 0, 255).astype(np.uint8)] * 3, axis=-1))
+
+        cfg = LocalVlmConfig(enabled=True, base_url=f"http://127.0.0.1:{port}", model_name="qwen3-vl-2b-instruct")
+        rec_guarded = recommend_image_recipe(noisy_img, "降噪并提升清晰度", cfg)
+        assert rec_guarded.source.startswith("vlm+verified:")
+        assert "防劣化门控" in rec_guarded.diagnosis
+        guarded_exec = execute_copilot_recipe(noisy_img, rec_guarded.recipe)
+        assert guarded_exec.after_metrics.bg_noise_mad <= guarded_exec.before_metrics.bg_noise_mad * 1.1
+        assert guarded_exec.after_metrics.edge_to_noise_snr > guarded_exec.before_metrics.edge_to_noise_snr
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # 6. Regression: qimage_to_rgb must own its memory even for Format_Grayscale8 with width % 4 == 0
+    import gc
+    from fdm.services.local_vlm_copilot import qimage_to_rgb
+
+    gray_qimg = part_img.convertToFormat(QImage.Format.Format_Grayscale8)
+    expected = qimage_to_rgb(part_img)
+    converted = qimage_to_rgb(gray_qimg)
+    assert converted.flags.owndata is True
+    # Force heap reuse to expose any dangling view into converted temporary QImage
+    gc.collect()
+    _churn = [bytearray(400_000) for _ in range(8)]
+    del _churn
+    assert np.array_equal(converted, expected)
+
+    # 7. Regression: hallucinated VLM follow_up_analysis='particles' must NOT hijack pure enhancement!
+    from fdm.services.copilot_recipe_engine import CopilotAnalysisAction, select_verified_recipe
+
+    uneven_rgb = qimage_to_rgb(_make_uneven_optical_image())
+    uneven_metrics = compute_image_quality_metrics(uneven_rgb)
+    fake_particles = CopilotAnalysisAction(
+        tool_id="particles",
+        chinese_name="粒子分析",
+        parameters={"threshold": 128.0, "foreground": "above"},
+        requires_binary_mask=True,
+        rationale="hallucinated",
+    )
+    res_no_hijack = select_verified_recipe(
+        uneven_rgb,
+        "消除明场暗角与光照不均，并让纤维边缘更清晰",
+        uneven_metrics,
+        vlm_analysis=fake_particles,
+        vlm_source="vlm:qwen3-vl-2b",
+    )
+    assert res_no_hijack["workflow_mode"] == "enhancement"
+    assert res_no_hijack["follow_up_analysis"] is None
+    assert any(s.operation_id == "flat_field_correction" for s in res_no_hijack["steps"])

@@ -8306,6 +8306,9 @@ class MainWindow(QMainWindow):
         workbench.batchApplyRequested.connect(
             self._open_image_batch_dialog
         )
+        workbench.followUpAnalysisRequested.connect(
+            self._on_workbench_follow_up_analysis
+        )
         workbench.finished.connect(
             lambda _result, target=workbench: (
                 self._clear_image_processing_workbench(target)
@@ -23768,6 +23771,7 @@ class MainWindow(QMainWindow):
         )
         panel.openRecipeInWorkbenchRequested.connect(self._on_copilot_open_recipe_in_workbench)
         panel.createDerivedImageRequested.connect(self._on_copilot_create_derived_image)
+        panel.runAnalysisWorkflowRequested.connect(self._on_copilot_run_analysis_workflow)
         panel.saveRecipePresetRequested.connect(self._on_copilot_save_recipe_preset)
         panel.openScaleLoupeRequested.connect(self._on_copilot_open_scale_loupe)
         panel.saveMetadataOnlyRequested.connect(self._on_copilot_save_metadata_only)
@@ -23982,24 +23986,34 @@ class MainWindow(QMainWindow):
     def _on_copilot_open_recipe_in_workbench(self, recipe: ImageProcessingRecipe) -> None:
         self._open_image_processing_workbench(repeat_recipe=recipe, confirm_repeat=False)
 
-    def _on_copilot_create_derived_image(self, recipe: ImageProcessingRecipe, exec_res: object) -> None:
+    def _on_copilot_create_derived_image(
+        self,
+        recipe: ImageProcessingRecipe,
+        exec_res: object,
+    ) -> ImageDocument | None:
         if not self._ensure_current_pixel_work_available("生成派生图片"):
-            return
+            return None
         source = self._create_processing_source_context()
         if source is None:
-            return
+            return None
         context, _roi_mask, _roi_summary = source
         source_document = self.project.get_document(context.document_id)
         if source_document is None:
-            return
+            return None
+        out_array = getattr(exec_res, "output_array", None)
+        out_is_binary = bool(getattr(exec_res, "output_is_binary", False))
         out_image = getattr(exec_res, "output_image", None)
-        if not isinstance(out_image, QImage) or out_image.isNull():
-            QMessageBox.warning(self, "生成派生图片", "副驾驶配方尚未生成有效预览图像。")
-            return
         from fdm.services.local_vlm_copilot import qimage_to_rgb
         from fdm.ui.image_processing_workbench import array_to_raster_plane
 
-        result_raster = array_to_raster_plane(qimage_to_rgb(out_image))
+        if out_array is not None:
+            result_raster = array_to_raster_plane(np.ascontiguousarray(out_array))
+        elif isinstance(out_image, QImage) and not out_image.isNull():
+            result_raster = array_to_raster_plane(qimage_to_rgb(out_image))
+        else:
+            QMessageBox.warning(self, "生成派生图片", "副驾驶配方尚未生成有效预览图像。")
+            return None
+        result_semantic = RasterSemantic.BINARY_MASK if out_is_binary else None
         operations = context.derivation_prefix + recipe.operations
         full_recipe = ImageProcessingRecipe.from_operations(operations)
         outcome = self._commit_derived_image(
@@ -24008,19 +24022,73 @@ class MainWindow(QMainWindow):
             result_raster=result_raster,
             recipe=full_recipe,
             calibration=source_document.calibration,
-            result_semantic=None,
+            result_semantic=result_semantic,
             source_path=context.source_path,
             roi_snapshot=None,
         )
-        if not outcome.success:
+        if not outcome.success or outcome.document is None:
             QMessageBox.warning(self, "生成派生图片", outcome.message)
-            return
+            return None
         self._last_successful_image_recipe = full_recipe
         self.repeat_last_image_processing_action.setEnabled(True)
         self.statusBar().showMessage(
             "已由副驾驶配方直接生成派生图片；原图片、测量对象和标定未被修改。",
             5000,
         )
+        return outcome.document
+
+    def _on_copilot_run_analysis_workflow(
+        self,
+        recipe: ImageProcessingRecipe | None,
+        exec_res: object,
+        analysis_action: object,
+    ) -> None:
+        if recipe is not None and recipe.operations:
+            derived = self._on_copilot_create_derived_image(recipe, exec_res)
+            if derived is None:
+                return
+        tool_id = str(getattr(analysis_action, "tool_id", "") or "").strip()
+        if not tool_id:
+            return
+        try:
+            tool = AnalysisTool(tool_id)
+        except ValueError:
+            self.statusBar().showMessage(f"未知分析工具：{tool_id}", 4500)
+            return
+        raw_params = getattr(analysis_action, "parameters", None)
+        params = dict(raw_params) if isinstance(raw_params, dict) else {}
+        if tool is AnalysisTool.SKELETON and recipe is not None and any(
+            spec.operation_id == "skeletonize" for spec in recipe.operations
+        ):
+            params["already_skeletonized"] = True
+        # Tools that depend on interactive geometry selection open their native dialog if needed.
+        needs_interactive = tool in {
+            AnalysisTool.PROFILE,
+            AnalysisTool.SHAPE,
+            AnalysisTool.SPATIAL_DISTRIBUTION,
+        }
+        self._start_image_analysis(
+            tool,
+            parameters=None if needs_interactive else params,
+            prompt_for_parameters=needs_interactive,
+        )
+
+    def _on_workbench_follow_up_analysis(
+        self,
+        recipe: ImageProcessingRecipe | None,
+        analysis_action: object,
+    ) -> None:
+        document = self.current_document()
+        if document is None:
+            return
+        image = self._current_document_qimage(document)
+        if image is None or image.isNull():
+            return
+        from fdm.services.local_vlm_copilot import execute_copilot_recipe
+
+        exec_res = execute_copilot_recipe(image, recipe)
+        self._close_image_processing_workbench(wait=True)
+        self._on_copilot_run_analysis_workflow(recipe, exec_res, analysis_action)
 
     def _on_copilot_save_recipe_preset(self, preset_name: str, recipe: ImageProcessingRecipe) -> None:
         try:

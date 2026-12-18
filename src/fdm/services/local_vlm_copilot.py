@@ -44,6 +44,24 @@ from fdm.services.image_processing import (
     image_operation_registry,
 )
 from fdm.services.compute_budget import HEAVY_COMPUTE_BUDGET
+from fdm.services.copilot_recipe_engine import (
+    ANALYSIS_TOOL_CATALOG,
+    BINARY_PRESERVING_OPS,
+    BINARY_PRODUCING_OPS,
+    BINARY_REQUIRING_OPS,
+    SUPPORTED_IMAGE_OPS,
+    BinaryMaskMetrics,
+    CopilotAnalysisAction,
+    EnhancedImageMetrics,
+    build_vlm_recipe_prompt,
+    compute_enhanced_image_metrics,
+    detect_requested_analysis,
+    evaluate_binary_mask_quality,
+    execute_recipe_on_array,
+    repair_recipe_sequence,
+    sanitize_operation_step,
+    select_verified_recipe,
+)
 from fdm.services.scale_bar_detection import (
     ScaleBarDetectionResult,
     detect_best_scale_bar_geometry,
@@ -63,64 +81,8 @@ RECOMMENDED_VLM_MODELS: tuple[str, ...] = (
     "minicpm-v-2.6-int4",
 )
 
-_SUPPORTED_RECIPE_OPS: dict[str, dict[str, Any]] = {
-    "flat_field_correction": {
-        "defaults": {
-            "flat_field_source": "estimated",
-            "secondary_document_id": "",
-            "radius": 45.0,
-            "method": "gaussian",
-            "preserve_mean": True,
-        },
-        "chinese_name": "平场光照校正",
-    },
-    "rolling_ball_background_subtract": {
-        "defaults": {
-            "radius": 45.0,
-            "ball_height": 255.0,
-            "light_background": True,
-            "preserve_offset": False,
-        },
-        "chinese_name": "滚球背景扣除",
-    },
-    "clahe": {
-        "defaults": {"clip_limit": 2.2, "tile_grid_size": 8},
-        "chinese_name": "局部对比度增强 (CLAHE)",
-    },
-    "bilateral_filter": {
-        "defaults": {"diameter": 5, "sigma_color": 25.0, "sigma_space": 2.0, "border_mode": "reflect"},
-        "chinese_name": "双边保边降噪",
-    },
-    "unsharp_mask": {
-        "defaults": {"sigma": 1.2, "amount": 0.75, "threshold": 0.0},
-        "chinese_name": "非锐化掩模锐化",
-    },
-    "median_filter": {
-        "defaults": {"radius": 1},
-        "chinese_name": "中值滤波去噪",
-    },
-    "normalize": {
-        "defaults": {"output_min": 0.0, "output_max": 255.0, "per_channel": False},
-        "chinese_name": "灰度归一化",
-    },
-    "stripe_suppression": {
-        "defaults": {
-            "direction": "horizontal",
-            "notch_width": 0.02,
-            "protect_radius": 0.02,
-            "strength": 0.85,
-        },
-        "chinese_name": "扫描条纹抑制",
-    },
-    "percentile_saturation": {
-        "defaults": {
-            "lower_percentile": 0.5,
-            "upper_percentile": 99.5,
-            "per_channel": False,
-        },
-        "chinese_name": "百分位对比度拉伸",
-    },
-}
+# Backward-compatible alias covering all 66 single-image FDM operations
+_SUPPORTED_RECIPE_OPS = SUPPORTED_IMAGE_OPS
 
 
 @dataclass(frozen=True, slots=True)
@@ -559,16 +521,7 @@ class VlmConnectionStatus:
     advisory_message: str = ""
 
 
-@dataclass(frozen=True, slots=True)
-class ImageQualityMetrics:
-    width: int
-    height: int
-    mean_luminance: float
-    background_is_bright: bool
-    illumination_unevenness: float
-    global_contrast_std: float
-    local_edge_gradient: float
-    high_freq_noise: float
+ImageQualityMetrics = EnhancedImageMetrics
 
 
 @dataclass(frozen=True, slots=True)
@@ -589,13 +542,17 @@ class MicroscopyMetadataResult:
 
 @dataclass(frozen=True, slots=True)
 class CopilotRecipeRecommendation:
-    recipe: ImageProcessingRecipe
+    recipe: ImageProcessingRecipe | None
     diagnosis: str
     rationale: str
     step_explanations: tuple[str, ...] = ()
     source: str = "offline_fallback"
     latency_ms: float = 0.0
     metrics: ImageQualityMetrics | None = None
+    follow_up_analysis: CopilotAnalysisAction | None = None
+    workflow_mode: str = "enhancement"
+    quality_score_delta: float = 0.0
+    verification_summary: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -605,6 +562,9 @@ class CopilotRecipeExecution:
     after_metrics: ImageQualityMetrics
     elapsed_ms: float
     step_timings_ms: tuple[tuple[str, float], ...] = ()
+    output_array: np.ndarray | None = None
+    output_is_binary: bool = False
+    binary_metrics: BinaryMaskMetrics | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -669,8 +629,10 @@ def qimage_to_rgb(image: QImage) -> np.ndarray:
     w, h = rgb_img.width(), rgb_img.height()
     bpl = rgb_img.bytesPerLine()
     raw = np.frombuffer(rgb_img.constBits(), dtype=np.uint8, count=bpl * h)
-    arr = raw.reshape((h, bpl))[:, : w * 3].reshape((h, w, 3))
-    return np.ascontiguousarray(arr)
+    # Must .copy() explicitly: when bpl == w * 3 (every width divisible by 4!),
+    # np.ascontiguousarray() returns a zero-copy view into rgb_img's buffer,
+    # which is immediately freed when rgb_img goes out of scope!
+    return raw.reshape((h, bpl))[:, : w * 3].reshape((h, w, 3)).copy()
 
 
 def rgb_to_qimage(rgb: np.ndarray) -> QImage:
@@ -708,43 +670,9 @@ def _encode_rgb_data_url(rgb: np.ndarray, *, max_edge: int = 896, quality: int =
 
 
 def compute_image_quality_metrics(image: QImage | np.ndarray) -> ImageQualityMetrics:
-    """Compute objective, deterministic microscopy image quality diagnostics."""
+    """Compute SEM-footer-safe, background-noise-aware microscopy quality diagnostics."""
     rgb = _to_rgb_array(image)
-    h, w = rgb.shape[:2]
-    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
-
-    # Downsample slightly for fast consistent illumination estimation
-    max_dim = max(h, w)
-    if max_dim > 640:
-        s = 640.0 / max_dim
-        small = cv2.resize(gray, (max(32, int(w * s)), max(32, int(h * s))), interpolation=cv2.INTER_AREA)
-    else:
-        small = gray
-
-    ksize = max(15, int(round(min(small.shape[:2]) * 0.14)) | 1)
-    illum = cv2.GaussianBlur(small, (ksize, ksize), sigmaX=ksize * 0.35)
-    unevenness = float(np.std(illum))
-    contrast_std = float(np.std(small))
-    mean_lum = float(np.mean(small))
-    bg_bright = float(np.median(small)) >= 125.0
-
-    gx = cv2.Sobel(small, cv2.CV_32F, 1, 0, ksize=3)
-    gy = cv2.Sobel(small, cv2.CV_32F, 0, 1, ksize=3)
-    edge_grad = float(np.mean(np.hypot(gx, gy)))
-
-    lap = cv2.Laplacian(small, cv2.CV_32F, ksize=3)
-    hf_noise = float(np.median(np.abs(lap)) * 0.6745)
-
-    return ImageQualityMetrics(
-        width=w,
-        height=h,
-        mean_luminance=round(mean_lum, 2),
-        background_is_bright=bg_bright,
-        illumination_unevenness=round(unevenness, 2),
-        global_contrast_std=round(contrast_std, 2),
-        local_edge_gradient=round(edge_grad, 2),
-        high_freq_noise=round(hf_noise, 2),
-    )
+    return compute_enhanced_image_metrics(rgb)
 
 
 def _extract_json_object(text: str) -> dict[str, Any] | None:
@@ -805,15 +733,28 @@ def route_copilot_intent(
         return CopilotIntentKind.RECIPE
 
     scale_kws = ("比例尺", "标尺", "标定", "底栏", "放大倍率", "倍率", "电压", "工作距离", "kv", "wd", "scale", "calibrat", "metadata", "元数据")
-    anomaly_kws = ("异常", "复核", "髓腔", "交叉", "粘连", "气泡", "离焦", "伪影", "误检", "偏细", "偏粗", "这条", "该根", "测量准", "anomaly", "medulla", "crossing")
-    recipe_kws = ("配方", "预处理", "暗角", "光照", "平场", "去背景", "滚球", "对比度", "clahe", "降噪", "去噪", "锐化", "条纹", "滤波", "清晰", "增强", "处理步骤", "recipe", "denoise", "enhance", "flat field", "destripe")
+    anomaly_kws = ("异常", "复核", "髓腔", "交叉", "气泡", "离焦", "伪影", "误检", "偏细", "偏粗", "这条", "该根", "测量准", "anomaly", "medulla", "crossing")
+    recipe_kws = (
+        "配方", "预处理", "暗角", "光照", "平场", "去背景", "背景扣除", "滚球", "对比度", "clahe",
+        "降噪", "去噪", "锐化", "条纹", "滤波", "清晰", "增强", "处理步骤", "亮度", "gamma", "色阶",
+        "二值", "阈值", "otsu", "sauvola", "分割", "掩膜", "颗粒", "粒子", "分水岭", "骨架",
+        "腐蚀", "膨胀", "开运算", "闭运算", "顶帽", "黑帽", "填孔", "孔洞", "小对象", "清除边界",
+        "排除触边", "反相", "灰度化", "转灰度", "翻转", "旋转", "裁剪", "缩放", "边缘", "canny", "sobel",
+        "拉普拉斯", "laplacian", "直方图", "功率谱", "方向性", "局部厚度", "tubeness", "glcm", "纹理",
+        "极值", "强度表面", "剖面", "空间分布", "形状测量", "热点", "坏点", "椒盐", "频域", "带通",
+        "recipe", "denoise", "enhance", "flat field", "destripe", "threshold", "binar", "particle",
+        "watershed", "skeleton", "histogram", "directionality", "glcm", "fft",
+    )
 
     if any(k in text for k in scale_kws):
         return CopilotIntentKind.METADATA_SCALE
+    # Prioritize explicit processing / binarization / analysis workflows over anomaly review
+    if detect_requested_analysis(text) is not None or any(k in text for k in recipe_kws):
+        return CopilotIntentKind.RECIPE
     if any(k in text for k in anomaly_kws) and (has_selected_measurement or any(k in text for k in ("髓腔", "交叉", "气泡", "离焦", "误检", "异常", "复核"))):
         return CopilotIntentKind.ANOMALY_REVIEW
-    if any(k in text for k in recipe_kws):
-        return CopilotIntentKind.RECIPE
+    if "粘连" in text and has_selected_measurement:
+        return CopilotIntentKind.ANOMALY_REVIEW
     return CopilotIntentKind.GENERAL_QA
 
 
@@ -1190,187 +1131,29 @@ def _sanitize_operation_step(
     raw_params: Mapping[str, Any] | None,
     metrics: ImageQualityMetrics,
 ) -> ImageOperationSpec | None:
-    key = str(op_id or "").strip().lower()
-    # Map common LLM aliases cleanly to real FDM ImageOperation IDs
-    aliases = {
-        "flat_field": "flat_field_correction",
-        "shading_correction": "flat_field_correction",
-        "rolling_ball": "rolling_ball_background_subtract",
-        "background_subtract": "rolling_ball_background_subtract",
-        "bilateral": "bilateral_filter",
-        "median": "median_filter",
-        "unsharp": "unsharp_mask",
-        "sharpen": "unsharp_mask",
-        "contrast_stretch": "percentile_saturation",
-        "destripe": "stripe_suppression",
-    }
-    key = aliases.get(key, key)
-    if key not in _SUPPORTED_RECIPE_OPS:
+    return sanitize_operation_step(op_id, raw_params, metrics)
+
+
+def _parse_vlm_follow_up_analysis(raw_obj: Any) -> CopilotAnalysisAction | None:
+    if not isinstance(raw_obj, Mapping):
         return None
-    params_in = dict(raw_params) if isinstance(raw_params, Mapping) else {}
-    defaults = dict(_SUPPORTED_RECIPE_OPS[key]["defaults"])
-
-    def _f(name: str, lo: float, hi: float) -> float:
-        val = _parse_optional_float(params_in.get(name))
-        if val is None:
-            val = float(defaults[name])
-        return round(max(lo, min(hi, float(val))), 3)
-
-    def _i(name: str, lo: int, hi: int, odd: bool = False) -> int:
-        val = _parse_optional_float(params_in.get(name))
-        iv = int(round(val)) if val is not None else int(defaults[name])
-        iv = max(lo, min(hi, iv))
-        if odd and iv % 2 == 0:
-            iv = min(hi, iv + 1)
-        return iv
-
-    def _b(name: str, fallback: bool | None = None) -> bool:
-        raw = params_in.get(name)
-        if isinstance(raw, bool):
-            return raw
-        if isinstance(raw, str):
-            if raw.strip().lower() in {"true", "1", "yes"}:
-                return True
-            if raw.strip().lower() in {"false", "0", "no"}:
-                return False
-        return bool(defaults[name] if fallback is None else fallback)
-
-    clean: dict[str, Any]
-    if key == "flat_field_correction":
-        method = str(params_in.get("method", "gaussian")).strip().lower()
-        if method not in {"gaussian", "median"}:
-            method = "gaussian"
-        clean = {
-            "flat_field_source": "estimated",
-            "secondary_document_id": "",
-            "radius": _f("radius", 8.0, 180.0),
-            "method": method,
-            "preserve_mean": _b("preserve_mean", True),
-        }
-    elif key == "rolling_ball_background_subtract":
-        # Preserve brightfield intensity polarity so brightfield microscopy doesn't invert to black
-        preserve_default = True if metrics.background_is_bright else False
-        clean = {
-            "radius": _f("radius", 8.0, 180.0),
-            "ball_height": _f("ball_height", 20.0, 255.0),
-            "light_background": _b("light_background", metrics.background_is_bright),
-            "preserve_offset": True if metrics.background_is_bright else _b("preserve_offset", preserve_default),
-        }
-    elif key == "clahe":
-        clean = {
-            "clip_limit": _f("clip_limit", 0.5, 6.0),
-            "tile_grid_size": _i("tile_grid_size", 4, 16),
-        }
-    elif key == "bilateral_filter":
-        clean = {
-            "diameter": _i("diameter", 3, 13, odd=True),
-            "sigma_color": _f("sigma_color", 8.0, 100.0),
-            "sigma_space": _f("sigma_space", 1.0, 12.0),
-            "border_mode": "reflect",
-        }
-    elif key == "unsharp_mask":
-        clean = {
-            "sigma": _f("sigma", 0.6, 4.0),
-            "amount": _f("amount", 0.2, 2.2),
-            "threshold": _f("threshold", 0.0, 30.0),
-        }
-    elif key == "median_filter":
-        clean = {"radius": _i("radius", 1, 5)}
-    elif key == "normalize":
-        clean = {
-            "output_min": 0.0,
-            "output_max": 255.0,
-            "per_channel": _b("per_channel", False),
-        }
-    elif key == "stripe_suppression":
-        direction = str(params_in.get("direction", "horizontal")).strip().lower()
-        if direction not in {"horizontal", "vertical"}:
-            direction = "horizontal"
-        clean = {
-            "direction": direction,
-            "notch_width": _f("notch_width", 0.005, 0.12),
-            "protect_radius": _f("protect_radius", 0.005, 0.15),
-            "strength": _f("strength", 0.2, 1.0),
-        }
-    elif key == "percentile_saturation":
-        lo = _f("lower_percentile", 0.0, 8.0)
-        hi = _f("upper_percentile", 92.0, 100.0)
-        if hi <= lo + 10.0:
-            lo, hi = 0.5, 99.5
-        clean = {
-            "lower_percentile": lo,
-            "upper_percentile": hi,
-            "per_channel": _b("per_channel", False),
-        }
-    else:
+    tool_id = str(raw_obj.get("tool_id") or "").strip().lower()
+    if not tool_id or tool_id not in ANALYSIS_TOOL_CATALOG:
         return None
-    return ImageOperationSpec(operation_id=key, parameters=clean)
-
-
-def _offline_fallback_recipe(
-    user_goal: str,
-    metrics: ImageQualityMetrics,
-) -> tuple[list[ImageOperationSpec], list[str], str, str]:
-    goal = str(user_goal or "").strip().lower()
-    steps: list[ImageOperationSpec] = []
-    reasons: list[str] = []
-
-    wants_illum = any(k in goal for k in ("光照", "暗角", "不均", "shading", "vignett", "flat", "背景"))
-    wants_stripe = any(k in goal for k in ("条纹", "扫描线", "stripe", "scan"))
-    wants_denoise = any(k in goal for k in ("降噪", "去噪", "噪点", "颗粒", "noise", "smooth"))
-    wants_contrast = any(k in goal for k in ("对比", "清晰", "边缘", "增强", "contrast", "edge", "sharp", "分割", "测径"))
-
-    if wants_stripe:
-        steps.append(
-            ImageOperationSpec(
-                "stripe_suppression",
-                {"direction": "horizontal", "notch_width": 0.02, "protect_radius": 0.02, "strength": 0.85},
-            )
-        )
-        reasons.append("抑制周期性水平扫描条纹伪影")
-
-    if wants_illum or metrics.illumination_unevenness >= 12.0:
-        steps.append(
-            ImageOperationSpec(
-                "flat_field_correction",
-                {
-                    "flat_field_source": "estimated",
-                    "secondary_document_id": "",
-                    "radius": 45.0,
-                    "method": "gaussian",
-                    "preserve_mean": True,
-                },
-            )
-        )
-        reasons.append(f"平场估计校正低频光照不均（当前不均度 {metrics.illumination_unevenness:.1f}）")
-
-    if wants_denoise or metrics.high_freq_noise >= 6.5:
-        steps.append(
-            ImageOperationSpec(
-                "bilateral_filter",
-                {"diameter": 5, "sigma_color": 24.0, "sigma_space": 2.0, "border_mode": "reflect"},
-            )
-        )
-        reasons.append(f"保边双边滤波抑制颗粒噪声（当前高频噪声 {metrics.high_freq_noise:.1f}）")
-
-    if wants_contrast or metrics.global_contrast_std < 42.0 or not steps:
-        steps.append(
-            ImageOperationSpec("clahe", {"clip_limit": 2.2, "tile_grid_size": 8})
-        )
-        reasons.append(f"局部自适应直方图均衡增强纤维边界对比度（当前对比度 {metrics.global_contrast_std:.1f}）")
-
-    if any(k in goal for k in ("锐化", "边缘", "测径", "清晰", "sharp", "edge")) and len(steps) < 4:
-        steps.append(
-            ImageOperationSpec("unsharp_mask", {"sigma": 1.1, "amount": 0.65, "threshold": 2.0})
-        )
-        reasons.append("轻度非锐化掩模突出纤维外壁轮廓")
-
-    diagnosis = (
-        f"图像分辨率 {metrics.width}×{metrics.height}，低频光照不均度 {metrics.illumination_unevenness:.1f}，"
-        f"全局对比度 {metrics.global_contrast_std:.1f}，平均边缘梯度 {metrics.local_edge_gradient:.1f}。"
+    info = ANALYSIS_TOOL_CATALOG[tool_id]
+    params = dict(info["defaults"])
+    raw_params = raw_obj.get("parameters")
+    if isinstance(raw_params, Mapping):
+        for k, v in raw_params.items():
+            if k in params and v is not None:
+                params[k] = v
+    return CopilotAnalysisAction(
+        tool_id=tool_id,
+        chinese_name=str(info["chinese_name"]),
+        parameters=params,
+        requires_binary_mask=bool(info["requires_binary_mask"]),
+        rationale=str(raw_obj.get("rationale") or f"自动衔接「{info['chinese_name']}」").strip(),
     )
-    rationale = "基于显微成像物理指标与任务目标自动编排的可复现预处理流水线。"
-    return steps[:4], reasons[:4], diagnosis, rationale
 
 
 def recommend_image_recipe(
@@ -1381,154 +1164,150 @@ def recommend_image_recipe(
     cancel_check: Callable[[], bool] | None = None,
     progress_callback: Callable[[int, str], None] | None = None,
 ) -> CopilotRecipeRecommendation:
-    """Translate natural-language microscopy enhancement goal into an executable FDM recipe."""
+    """Orchestrate a closed-loop verified FDM image/process/analysis workflow."""
     _check_cancel(cancel_check)
-    _emit_progress(progress_callback, 15, "正在诊断当前显微图像光照与对比度指标…")
+    _emit_progress(progress_callback, 15, "正在诊断有效视野画质（光照、噪声、边缘信噪比与前景极性）…")
     rgb = _to_rgb_array(image)
     metrics = compute_image_quality_metrics(rgb)
     goal_clean = str(user_goal or "").strip() or "均匀光照并增强纤维边缘对比度，便于后续直径与截面分割"
     cfg = (config or LocalVlmConfig()).normalized()
+    detected_analysis = detect_requested_analysis(goal_clean)
 
-    if not cfg.enabled:
-        _emit_progress(progress_callback, 80, "正在使用离线物理规则编排预处理配方…")
-        steps, reasons, diag, rat = _offline_fallback_recipe(goal_clean, metrics)
-        return CopilotRecipeRecommendation(
-            recipe=ImageProcessingRecipe.from_operations(steps),
-            diagnosis=diag,
-            rationale=rat,
-            step_explanations=tuple(reasons),
-            source="offline_fallback",
-            latency_ms=0.0,
-            metrics=metrics,
+    vlm_steps: list[ImageOperationSpec] | None = None
+    vlm_reasons: list[str] | None = None
+    vlm_diagnosis = ""
+    vlm_rationale = ""
+    vlm_analysis: CopilotAnalysisAction | None = None
+    vlm_source = "offline_fallback"
+    elapsed_ms = 0.0
+    vlm_fallback_status = ""
+
+    if cfg.enabled:
+        _check_cancel(cancel_check)
+        _emit_progress(progress_callback, 32, "正在请求本地 VLM 结合 66 项算子与 14 项分析工具编排初稿…")
+        img_url = _encode_rgb_data_url(rgb, max_edge=640)
+        system_prompt, user_text = build_vlm_recipe_prompt(goal_clean, metrics, detected_analysis)
+        parsed, elapsed_ms, status = _chat_completion_json(
+            cfg,
+            system_prompt=system_prompt,
+            user_text=user_text,
+            image_data_urls=[img_url],
+            max_tokens=860,
+            temperature=0.0,
+            cancel_check=cancel_check,
         )
+        if parsed is not None:
+            raw_steps = parsed.get("steps")
+            if isinstance(raw_steps, list):
+                valid_steps: list[ImageOperationSpec] = []
+                step_reasons: list[str] = []
+                for raw_step in raw_steps[:6]:
+                    if not isinstance(raw_step, Mapping):
+                        continue
+                    spec = sanitize_operation_step(
+                        str(raw_step.get("operation_id", "")),
+                        raw_step.get("parameters") if isinstance(raw_step.get("parameters"), Mapping) else None,
+                        metrics,
+                    )
+                    if spec is not None:
+                        valid_steps.append(spec)
+                        cname = SUPPORTED_IMAGE_OPS[spec.operation_id]["chinese_name"]
+                        step_reasons.append(str(raw_step.get("reason") or cname).strip())
+                if valid_steps or parsed.get("follow_up_analysis"):
+                    vlm_steps = valid_steps
+                    vlm_reasons = step_reasons
+                    vlm_diagnosis = str(parsed.get("diagnosis") or "").strip()
+                    vlm_rationale = str(parsed.get("rationale") or "").strip()
+                    vlm_analysis = _parse_vlm_follow_up_analysis(parsed.get("follow_up_analysis"))
+                    vlm_source = f"vlm:{short_model_name(cfg.model_name)}"
+        else:
+            vlm_fallback_status = status
 
-    _check_cancel(cancel_check)
-    _emit_progress(progress_callback, 40, "正在请求本地 VLM 编排可复现 FDM 算子配方…")
-    img_url = _encode_rgb_data_url(rgb, max_edge=640)
-    ops_doc = (
-        "Allowed operation_id and exact parameter schemas:\n"
-        '1. "flat_field_correction": {"flat_field_source":"estimated","radius":20..120,"method":"gaussian","preserve_mean":true}\n'
-        '2. "rolling_ball_background_subtract": {"radius":20..100,"ball_height":255,"light_background":true/false,"preserve_offset":false}\n'
-        '3. "clahe": {"clip_limit":1.5..4.0,"tile_grid_size":8}\n'
-        '4. "bilateral_filter": {"diameter":5,"sigma_color":15..45,"sigma_space":2.0}\n'
-        '5. "unsharp_mask": {"sigma":0.8..2.0,"amount":0.4..1.5,"threshold":0..10}\n'
-        '6. "median_filter": {"radius":1..3}\n'
-        '7. "normalize": {"per_channel":false}\n'
-        '8. "stripe_suppression": {"direction":"horizontal"|"vertical","notch_width":0.02,"protect_radius":0.02,"strength":0.8}\n'
-        '9. "percentile_saturation": {"lower_percentile":0.5,"upper_percentile":99.5,"per_channel":false}'
-    )
-    system_prompt = (
-        "You are a microscopy image-processing pipeline architect for Fiber Diameter Measurement software. "
-        "Return ONLY valid JSON with a concise 2-4 step pipeline using ONLY the allowed operations."
-    )
-    user_text = (
-        f"User goal: {goal_clean}\n"
-        f"Measured image metrics: size={metrics.width}x{metrics.height}, bright_bg={metrics.background_is_bright}, "
-        f"illumination_unevenness={metrics.illumination_unevenness}, contrast_std={metrics.global_contrast_std}, "
-        f"edge_gradient={metrics.local_edge_gradient}, hf_noise={metrics.high_freq_noise}.\n"
-        f"{ops_doc}\n"
-        "Guidance: For brightfield optical microscopy (bright_bg=True) illumination/contrast correction, "
-        "prefer flat_field_correction followed by clahe (and optionally bilateral_filter or unsharp_mask); "
-        "avoid darkfield inversion.\n"
-        "Respond in Chinese for diagnosis/rationale/reason. JSON format:\n"
-        '{"diagnosis":"...","rationale":"...",'
-        '"steps":[{"operation_id":"...","parameters":{...},"reason":"..."}]}'
-    )
-    parsed, elapsed_ms, status = _chat_completion_json(
-        cfg,
-        system_prompt=system_prompt,
-        user_text=user_text,
-        image_data_urls=[img_url],
-        max_tokens=768,
-        temperature=0.0,
+    selected = select_verified_recipe(
+        rgb,
+        goal_clean,
+        metrics,
+        vlm_steps=vlm_steps,
+        vlm_reasons=vlm_reasons,
+        vlm_diagnosis=vlm_diagnosis,
+        vlm_rationale=vlm_rationale,
+        vlm_analysis=vlm_analysis,
+        vlm_source=vlm_source,
         cancel_check=cancel_check,
+        progress_callback=progress_callback,
+        cancel_error_cls=CopilotCancelledError,
     )
-    if parsed is not None and isinstance(parsed.get("steps"), list):
-        valid_steps: list[ImageOperationSpec] = []
-        step_reasons: list[str] = []
-        for raw_step in parsed["steps"][:4]:
-            if not isinstance(raw_step, Mapping):
-                continue
-            spec = _sanitize_operation_step(
-                str(raw_step.get("operation_id", "")),
-                raw_step.get("parameters") if isinstance(raw_step.get("parameters"), Mapping) else None,
-                metrics,
-            )
-            if spec is not None:
-                valid_steps.append(spec)
-                cname = _SUPPORTED_RECIPE_OPS[spec.operation_id]["chinese_name"]
-                step_reasons.append(str(raw_step.get("reason") or cname).strip())
-        if valid_steps:
-            return CopilotRecipeRecommendation(
-                recipe=ImageProcessingRecipe.from_operations(valid_steps),
-                diagnosis=str(parsed.get("diagnosis") or "已完成图像质量与成像问题诊断。").strip(),
-                rationale=str(parsed.get("rationale") or "已生成符合 FDM 算子规范的可复现预处理配方。").strip(),
-                step_explanations=tuple(step_reasons),
-                source=f"vlm:{short_model_name(cfg.model_name)}",
-                latency_ms=round(elapsed_ms, 1),
-                metrics=metrics,
-            )
+    rationale = str(selected["rationale"])
+    if vlm_fallback_status:
+        rationale = f"{rationale}（本地 VLM 回退原因：{vlm_fallback_status}）"
 
-    steps, reasons, diag, rat = _offline_fallback_recipe(goal_clean, metrics)
+    steps_list = selected["steps"]
     return CopilotRecipeRecommendation(
-        recipe=ImageProcessingRecipe.from_operations(steps),
-        diagnosis=diag,
-        rationale=f"{rat}（本地 VLM 回退原因：{status}）",
-        step_explanations=tuple(reasons),
-        source="offline_fallback",
+        recipe=ImageProcessingRecipe.from_operations(steps_list) if steps_list else None,
+        diagnosis=str(selected["diagnosis"]),
+        rationale=rationale,
+        step_explanations=tuple(selected["reasons"]),
+        source=str(selected["source"]),
         latency_ms=round(elapsed_ms, 1),
         metrics=metrics,
+        follow_up_analysis=selected["follow_up_analysis"],
+        workflow_mode=str(selected["workflow_mode"]),
+        quality_score_delta=float(selected["quality_score_delta"]),
+        verification_summary=str(selected["verification_summary"]),
     )
 
 
 def execute_copilot_recipe(
     image: QImage,
-    recipe: ImageProcessingRecipe,
+    recipe: ImageProcessingRecipe | None,
     *,
     cancel_check: Callable[[], bool] | None = None,
     progress_callback: Callable[[int, str], None] | None = None,
 ) -> CopilotRecipeExecution:
-    """Execute an FDM ImageProcessingRecipe step-by-step and quantify before/after quality."""
+    """Execute an FDM ImageProcessingRecipe preserving true GRAY8/BINARY_MASK outputs."""
     _check_cancel(cancel_check)
-    current = qimage_to_rgb(image)
-    before = compute_image_quality_metrics(current)
-    registry = image_operation_registry()
-    timings: list[tuple[str, float]] = []
+    source_rgb = qimage_to_rgb(image)
+    before = compute_image_quality_metrics(source_rgb)
     t_total = time.perf_counter()
-    total_ops = max(1, len(recipe.operations))
 
-    for idx, spec in enumerate(recipe.operations, start=1):
-        _check_cancel(cancel_check)
-        label = registry[spec.operation_id].chinese_name if spec.operation_id in registry else spec.operation_id
-        _emit_progress(progress_callback, 60 + int(round(36.0 * idx / total_ops)), f"正在试运行第 {idx}/{total_ops} 步：{label}…")
-        op_enum = ImageOperation(spec.operation_id)
-        t0 = time.perf_counter()
-        req = ImageOperationRequest.create(
-            operation=op_enum,
-            image=current,
-            **spec.parameters,
+    if recipe is None or not recipe.operations:
+        return CopilotRecipeExecution(
+            output_image=rgb_to_qimage(source_rgb),
+            before_metrics=before,
+            after_metrics=before,
+            elapsed_ms=0.0,
+            step_timings_ms=(),
+            output_array=source_rgb,
+            output_is_binary=False,
+            binary_metrics=None,
         )
-        result = execute_image_operation(req)
-        arr = np.asarray(result.image)
-        if arr.ndim == 2:
-            arr = np.stack([arr, arr, arr], axis=-1)
-        elif arr.shape[-1] == 4:
-            arr = arr[..., :3]
-        if arr.dtype != np.uint8:
-            if np.issubdtype(arr.dtype, np.floating) and float(np.nanmax(arr)) <= 1.05:
-                arr = np.clip(arr * 255.0, 0.0, 255.0).astype(np.uint8)
-            else:
-                arr = np.clip(arr, 0, 255).astype(np.uint8)
-        current = np.ascontiguousarray(arr)
-        timings.append((label, round((time.perf_counter() - t0) * 1000.0, 1)))
 
-    after = compute_image_quality_metrics(current)
+    out_arr, is_binary, timings = execute_recipe_on_array(
+        source_rgb,
+        recipe.operations,
+        cancel_check=cancel_check,
+        progress_callback=progress_callback,
+        cancel_error_cls=CopilotCancelledError,
+    )
+    after = compute_image_quality_metrics(out_arr)
+    binary_metrics: BinaryMaskMetrics | None = None
+    if is_binary:
+        _, binary_metrics = evaluate_binary_mask_quality(source_rgb, out_arr, footer_rows=before.footer_rows)
+
+    display_rgb = (
+        np.stack([out_arr, out_arr, out_arr], axis=-1)
+        if out_arr.ndim == 2
+        else out_arr[..., :3]
+    )
     return CopilotRecipeExecution(
-        output_image=rgb_to_qimage(current),
+        output_image=rgb_to_qimage(np.ascontiguousarray(display_rgb)),
         before_metrics=before,
         after_metrics=after,
         elapsed_ms=round((time.perf_counter() - t_total) * 1000.0, 1),
-        step_timings_ms=tuple(timings),
+        step_timings_ms=timings,
+        output_array=out_arr,
+        output_is_binary=is_binary,
+        binary_metrics=binary_metrics,
     )
 
 

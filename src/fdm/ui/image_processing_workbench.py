@@ -66,6 +66,7 @@ from fdm.services.image_processing import (
     validate_image_processing_recipe,
 )
 from fdm.services.local_vlm_copilot import (
+    CopilotAnalysisAction,
     CopilotCancelledError,
     CopilotRecipeRecommendation,
     LocalVlmConfig,
@@ -3618,6 +3619,7 @@ class ImageProcessingWorkbench(QDialog):
     recipeSaveRequested = Signal(object)
     recipeLoadRequested = Signal()
     batchApplyRequested = Signal(object)
+    followUpAnalysisRequested = Signal(object, object)  # ImageProcessingRecipe, CopilotAnalysisAction
 
     PREVIEW_DEBOUNCE_MS = 150
 
@@ -3743,6 +3745,7 @@ class ImageProcessingWorkbench(QDialog):
         self._ai_recipe_worker: _WorkbenchAiRecipeWorker | None = None
         self._ai_recipe_cancel_event = threading.Event()
         self._last_ai_recommendation: CopilotRecipeRecommendation | None = None
+        self._pending_follow_up_analysis: CopilotAnalysisAction | None = None
 
         self._controller = ImageProcessingTaskController(
             executor=executor,
@@ -3955,17 +3958,43 @@ class ImageProcessingWorkbench(QDialog):
 
     def _on_ai_recipe_ready(self, rec: CopilotRecipeRecommendation) -> None:
         self._last_ai_recommendation = rec
-        try:
-            self.apply_loaded_recipe(rec.recipe)
-        except Exception as exc:
-            self._ai_status_label.setText(f"推荐配方与当前像素类型不兼容：{exc}")
-            self._ai_status_label.setVisible(True)
-            return
-        src = "离线规则引擎" if rec.source == "offline_fallback" else short_model_name(rec.source.split(":", 1)[-1])
-        msg = f"已按 {src} 编排 {len(rec.recipe.operations)} 步，可在右侧微调参数（支持撤销）。"
+        self._pending_follow_up_analysis = rec.follow_up_analysis
+        has_steps = rec.recipe is not None and bool(rec.recipe.operations)
+        if has_steps and rec.recipe is not None:
+            try:
+                self.apply_loaded_recipe(rec.recipe)
+            except Exception as exc:
+                self._ai_status_label.setText(f"推荐配方与当前像素类型不兼容：{exc}")
+                self._ai_status_label.setVisible(True)
+                self._ai_followup_analysis_btn.setVisible(False)
+                return
+        summary_bits: list[str] = []
+        if has_steps and rec.recipe is not None:
+            summary_bits.append(f"已编排 {len(rec.recipe.operations)} 步")
+        if rec.verification_summary:
+            summary_bits.append(rec.verification_summary)
+        if rec.follow_up_analysis is not None:
+            label = (
+                f"生成派生图并运行「{rec.follow_up_analysis.chinese_name}」"
+                if has_steps
+                else f"直接运行「{rec.follow_up_analysis.chinese_name}」"
+            )
+            self._ai_followup_analysis_btn.setText(label)
+            self._ai_followup_analysis_btn.setVisible(True)
+            summary_bits.append(f"衔接：{rec.follow_up_analysis.chinese_name}")
+        else:
+            self._ai_followup_analysis_btn.setVisible(False)
+        msg = " · ".join(summary_bits) or "已完成配方编排。"
         self._ai_status_label.setText(msg)
         self._ai_status_label.setVisible(True)
         self._status_label.setText(msg)
+
+    def _on_ai_followup_analysis_clicked(self) -> None:
+        action = self._pending_follow_up_analysis
+        if action is None:
+            return
+        recipe = self.current_recipe() if self._steps else None
+        self.followUpAnalysisRequested.emit(recipe, action)
 
     def _on_ai_recipe_cancelled(self, message: str) -> None:
         self._ai_status_label.setText(message)
@@ -4539,9 +4568,9 @@ class ImageProcessingWorkbench(QDialog):
         ai_row.setContentsMargins(0, 0, 0, 0)
         ai_row.setSpacing(5)
         self._ai_goal_edit = QLineEdit(ai_bar)
-        self._ai_goal_edit.setPlaceholderText("如：去暗角并增强纤维边界")
+        self._ai_goal_edit.setPlaceholderText("如：去暗角 / 颗粒二值化并做粒子分析")
         self._ai_goal_edit.setToolTip(
-            "输入期望的图像预处理目标，回车或点击“编排”将自动填充可微调的 FDM 算子步骤。"
+            "支持自然语言编排图像/处理菜单 66 项算子，并可自动衔接粒子分析、方向性、直方图等 14 项分析工具。"
         )
         self._ai_goal_edit.returnPressed.connect(self._on_ai_recipe_button_clicked)
         ai_row.addWidget(self._ai_goal_edit, 1)
@@ -4558,6 +4587,12 @@ class ImageProcessingWorkbench(QDialog):
         self._ai_status_label.setProperty("secondary", True)
         self._ai_status_label.setVisible(False)
         ai_vbox.addWidget(self._ai_status_label)
+
+        self._ai_followup_analysis_btn = QPushButton("", ai_bar)
+        self._ai_followup_analysis_btn.setProperty("emphasis", "primary")
+        self._ai_followup_analysis_btn.setVisible(False)
+        self._ai_followup_analysis_btn.clicked.connect(self._on_ai_followup_analysis_clicked)
+        ai_vbox.addWidget(self._ai_followup_analysis_btn)
         layout.addWidget(ai_bar)
 
         add_form = QFormLayout()

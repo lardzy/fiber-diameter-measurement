@@ -39,6 +39,7 @@ from fdm.image_processing_models import ImageProcessingRecipe
 from fdm.services.image_processing import image_operation_registry
 from fdm.services.local_vlm_copilot import (
     AnomalyReviewResult,
+    CopilotAnalysisAction,
     CopilotCancelledError,
     CopilotIntentKind,
     CopilotRecipeExecution,
@@ -201,7 +202,7 @@ class _CopilotPromptEdit(QPlainTextEdit):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setFixedHeight(58)
-        self.setPlaceholderText("输入目标或问题（Enter 发送，Shift+Enter 换行）…")
+        self.setPlaceholderText("输入增强、颗粒二值化/粒子分析、方向性/直方图等目标，或提问…")
         self.setTabChangesFocus(True)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
@@ -351,9 +352,12 @@ def _compact_model_badge(name: str) -> str:
 
 def _format_source_tag(source: str, latency_ms: float) -> str:
     if source in {"offline_fallback", "offline_physics"}:
-        return "离线物理引擎"
+        return "闭环物理引擎"
     if source == "vlm+offline_bar":
         return f"VLM+子像素 · {latency_ms / 1000.0:.1f}s" if latency_ms >= 1000.0 else "VLM+子像素"
+    if source.startswith("vlm+verified:"):
+        name = _compact_model_badge(source.split(":", 1)[-1])
+        return f"{name}·闭环校准"
     raw_name = source.split(":", 1)[-1] if ":" in source else source
     name = _compact_model_badge(raw_name)
     if latency_ms >= 1000.0:
@@ -368,6 +372,7 @@ class LocalVlmCopilotPanel(QWidget):
 
     openRecipeInWorkbenchRequested = Signal(object)  # ImageProcessingRecipe
     createDerivedImageRequested = Signal(object, object)  # ImageProcessingRecipe, CopilotRecipeExecution
+    runAnalysisWorkflowRequested = Signal(object, object, object)  # ImageProcessingRecipe, CopilotRecipeExecution, CopilotAnalysisAction
     saveRecipePresetRequested = Signal(str, object)  # preset_name, ImageProcessingRecipe
     openScaleLoupeRequested = Signal(object, object)  # MicroscopyMetadataResult, ScaleBarDetectionResult
     saveMetadataOnlyRequested = Signal(object)  # MicroscopyMetadataResult
@@ -888,8 +893,8 @@ class LocalVlmCopilotPanel(QWidget):
             specs = [
                 ("复核当前测量", "anomaly", has_anomaly_flag or True),
                 (
-                    "识别底栏与比例尺" if not ctx.is_calibrated else "评估成像与建议",
-                    "metadata" if not ctx.is_calibrated else "qa",
+                    "识别底栏与比例尺" if not ctx.is_calibrated else "颗粒二值化 + 分析",
+                    "metadata" if not ctx.is_calibrated else "recipe_particles",
                     False,
                 ),
                 ("均光 + 增强边界", "recipe_brightfield", False),
@@ -899,15 +904,15 @@ class LocalVlmCopilotPanel(QWidget):
             specs = [
                 ("识别底栏与比例尺", "metadata", True),
                 ("均光 + 增强边界", "recipe_brightfield", False),
+                ("颗粒二值化 + 分析", "recipe_particles", False),
                 ("去条纹 + 保边降噪", "recipe_sem", False),
-                ("评估成像与建议", "qa", False),
             ]
         else:
             specs = [
                 ("均光 + 增强边界", "recipe_brightfield", True),
+                ("颗粒二值化 + 分析", "recipe_particles", False),
                 ("去条纹 + 保边降噪", "recipe_sem", False),
-                ("识别电镜底栏参数", "metadata", False),
-                ("评估成像与建议", "qa", False),
+                ("纤维方向性分析", "analysis_directionality", False),
             ]
 
         for idx, (title, action_key, featured) in enumerate(specs):
@@ -928,6 +933,10 @@ class LocalVlmCopilotPanel(QWidget):
             self.trigger_recipe("消除明场光照不均与暗角，同时增强纤维边缘对比度便于测径")
         elif key == "recipe_sem":
             self.trigger_recipe("抑制电镜水平扫描条纹并进行保边双边降噪")
+        elif key == "recipe_particles":
+            self.trigger_recipe("将图中的颗粒物二值化去噪点后进行粒子分析")
+        elif key == "analysis_directionality":
+            self.trigger_recipe("分析当前图像的纤维方向性分布")
         elif key == "qa":
             self.submit_prompt("请评估当前显微图像的成像质量，并给出测量与预处理建议。")
 
@@ -1199,44 +1208,95 @@ class LocalVlmCopilotPanel(QWidget):
         goal: str,
     ) -> None:
         colors = semantic_colors(self.palette())
+        analysis = rec.follow_up_analysis
+        has_steps = rec.recipe is not None and bool(rec.recipe.operations)
+        if not has_steps and analysis is not None:
+            card_title = f"直通分析 · {analysis.chinese_name}"
+        elif rec.workflow_mode == "binarization":
+            card_title = f"二值分割与{analysis.chinese_name}" if analysis is not None else "二值分割配方"
+        elif analysis is not None:
+            card_title = f"处理与{analysis.chinese_name}"
+        else:
+            card_title = "预处理配方建议"
+
         card, vbox, _ = self._make_card_shell(
-            "预处理配方建议",
+            card_title,
             _format_source_tag(rec.source, rec.latency_ms),
         )
 
-        # Compact before/after thumbnail strip
-        vbox.addWidget(_MiniCompareStrip(source_image, exec_res.output_image, card))
+        # Compact before/after thumbnail strip when pixels are transformed
+        if has_steps:
+            vbox.addWidget(_MiniCompareStrip(source_image, exec_res.output_image, card))
 
-        bm, am = exec_res.before_metrics, exec_res.after_metrics
-        uneven_delta = ((am.illumination_unevenness - bm.illumination_unevenness) / max(0.1, bm.illumination_unevenness)) * 100.0
-        grad_delta = ((am.local_edge_gradient - bm.local_edge_gradient) / max(0.1, bm.local_edge_gradient)) * 100.0
-        kpi = QLabel(
-            f"光照不均 <b>{bm.illumination_unevenness:.1f} → {am.illumination_unevenness:.1f}</b> ({uneven_delta:+.0f}%) · "
-            f"边缘梯度 <b>{bm.local_edge_gradient:.1f} → {am.local_edge_gradient:.1f}</b> ({grad_delta:+.0f}%)",
-            card,
-        )
+        # Task-specific quantitative KPI line
+        if exec_res.binary_metrics is not None:
+            bm_bin = exec_res.binary_metrics
+            kpi_text = (
+                f"前景占比 <b>{bm_bin.fg_area_pct:.1f}%</b> · 有效对象 <b>≈{bm_bin.clean_component_count}</b> · "
+                f"边界贴合 <b>{bm_bin.boundary_alignment_pct:.0f}%</b>"
+            )
+        elif rec.verification_summary:
+            kpi_text = rec.verification_summary
+        else:
+            bm, am = exec_res.before_metrics, exec_res.after_metrics
+            uneven_delta = ((am.illumination_unevenness - bm.illumination_unevenness) / max(0.1, bm.illumination_unevenness)) * 100.0
+            grad_delta = ((am.local_edge_gradient - bm.local_edge_gradient) / max(0.1, bm.local_edge_gradient)) * 100.0
+            kpi_text = (
+                f"光照不均 <b>{bm.illumination_unevenness:.1f} → {am.illumination_unevenness:.1f}</b> ({uneven_delta:+.0f}%) · "
+                f"边缘梯度 <b>{bm.local_edge_gradient:.1f} → {am.local_edge_gradient:.1f}</b> ({grad_delta:+.0f}%)"
+            )
+        kpi = QLabel(kpi_text, card)
         kpi.setWordWrap(True)
         kpi.setStyleSheet(f"color: {colors.info};")
         vbox.addWidget(kpi)
 
-        registry = image_operation_registry()
-        step_lines: list[str] = []
-        for idx, spec in enumerate(rec.recipe.operations, start=1):
-            cname = registry[spec.operation_id].chinese_name if spec.operation_id in registry else spec.operation_id
-            shown = {
-                k: v for k, v in spec.parameters.items()
-                if not (
-                    (k == "flat_field_source" and v == "estimated")
-                    or (k == "secondary_document_id" and not v)
-                    or (k == "border_mode" and v == "reflect")
+        if has_steps:
+            registry = image_operation_registry()
+            step_lines: list[str] = []
+            for idx, spec in enumerate(rec.recipe.operations, start=1):
+                cname = registry[spec.operation_id].chinese_name if spec.operation_id in registry else spec.operation_id
+                is_non_sauvola_adaptive = (
+                    spec.operation_id == "adaptive_threshold"
+                    and str(spec.parameters.get("method", "")).lower() in {"gaussian", "mean"}
                 )
-            }
-            p_str = ", ".join(f"{k}={v}" for k, v in shown.items())
-            step_lines.append(f"{idx}. {cname}" + (f"（{p_str}）" if p_str else ""))
-        steps_lbl = QLabel("\n".join(step_lines), card)
-        steps_lbl.setWordWrap(True)
-        steps_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        vbox.addWidget(steps_lbl)
+                shown = {
+                    k: v for k, v in spec.parameters.items()
+                    if not (
+                        (k == "flat_field_source" and v == "estimated")
+                        or (k == "secondary_document_id" and not v)
+                        or (k == "border_mode" and v == "reflect")
+                        or (k == "channel" and v == "luminance")
+                        or (k == "foreground_is_high" and v is True)
+                        or (k == "connectivity" and v == 8)
+                        or (k == "preserve_mean" and v is True)
+                        or (k == "per_channel" and v is False)
+                        or (k == "iterations" and v == 1)
+                        or (k == "kernel" and v == "ellipse")
+                        or (is_non_sauvola_adaptive and k in {"k", "r", "p", "q"})
+                    )
+                }
+                p_str = ", ".join(f"{k}={v}" for k, v in shown.items())
+                step_lines.append(f"{idx}. {cname}" + (f"（{p_str}）" if p_str else ""))
+            steps_lbl = QLabel("\n".join(step_lines), card)
+            steps_lbl.setWordWrap(True)
+            steps_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            vbox.addWidget(steps_lbl)
+        elif rec.diagnosis:
+            diag_lbl = QLabel(rec.diagnosis, card)
+            diag_lbl.setWordWrap(True)
+            vbox.addWidget(diag_lbl)
+
+        if analysis is not None:
+            analysis_badge = QLabel(
+                f"<b>衔接分析：</b>分析 → {analysis.chinese_name}（{analysis.rationale}）",
+                card,
+            )
+            analysis_badge.setWordWrap(True)
+            analysis_badge.setStyleSheet(
+                f"color: {colors.success}; background: {colors.success_background}; "
+                f"border: 1px solid {colors.success}; border-radius: 5px; padding: 4px 7px;"
+            )
+            vbox.addWidget(analysis_badge)
 
         status_note = QLabel("", card)
         status_note.setWordWrap(True)
@@ -1244,37 +1304,91 @@ class LocalVlmCopilotPanel(QWidget):
         status_note.setVisible(False)
         refresh_widget_theme(status_note)
 
-        # Primary + Secondary Action Buttons (cleanly split into 2 rows for 340px width)
-        row1 = QHBoxLayout()
-        row1.setSpacing(6)
-        wb_btn = QPushButton("载入工作台微调", card)
-        wb_btn.setObjectName("copilotCardBtn")
-        wb_btn.setProperty("emphasis", "primary")
-        refresh_widget_theme(wb_btn)
-        wb_btn.clicked.connect(lambda _c=False, r=rec.recipe: self._emit_open_workbench(r, status_note))
-        row1.addWidget(wb_btn, 1)
+        if analysis is not None:
+            run_label = (
+                f"生成派生图并运行「{analysis.chinese_name}」"
+                if has_steps
+                else f"直接运行「{analysis.chinese_name}」"
+            )
+            run_btn = QPushButton(run_label, card)
+            run_btn.setObjectName("copilotCardBtn")
+            run_btn.setProperty("emphasis", "primary")
+            refresh_widget_theme(run_btn)
+            run_btn.clicked.connect(
+                lambda _c=False, r=rec.recipe, ex=exec_res, a=analysis: self._emit_run_analysis_workflow(
+                    r, ex, a, status_note
+                )
+            )
+            vbox.addWidget(run_btn)
 
-        derived_btn = QPushButton("直接生成派生图", card)
-        derived_btn.setObjectName("copilotCardBtn")
-        derived_btn.clicked.connect(
-            lambda _c=False, r=rec.recipe, ex=exec_res: self._emit_create_derived(r, ex, status_note)
-        )
-        row1.addWidget(derived_btn, 1)
-        vbox.addLayout(row1)
+            if has_steps:
+                row2 = QHBoxLayout()
+                row2.setSpacing(6)
+                wb_btn = QPushButton("载入工作台微调", card)
+                wb_btn.setObjectName("copilotCardBtn")
+                wb_btn.clicked.connect(lambda _c=False, r=rec.recipe: self._emit_open_workbench(r, status_note))
+                row2.addWidget(wb_btn, 1)
 
-        row2 = QHBoxLayout()
-        row2.setSpacing(6)
-        preset_btn = QPushButton("存为预设", card)
-        preset_btn.setObjectName("copilotCardBtn")
-        preset_btn.clicked.connect(
-            lambda _c=False, g=goal, r=rec.recipe: self._emit_save_preset(g, r, status_note)
-        )
-        row2.addWidget(preset_btn)
-        row2.addStretch(1)
-        vbox.addLayout(row2)
+                derived_btn = QPushButton("仅生成派生图", card)
+                derived_btn.setObjectName("copilotCardBtn")
+                derived_btn.clicked.connect(
+                    lambda _c=False, r=rec.recipe, ex=exec_res: self._emit_create_derived(r, ex, status_note)
+                )
+                row2.addWidget(derived_btn, 1)
+                vbox.addLayout(row2)
+
+                row3 = QHBoxLayout()
+                row3.setSpacing(6)
+                preset_btn = QPushButton("存为预设", card)
+                preset_btn.setObjectName("copilotCardBtn")
+                preset_btn.clicked.connect(
+                    lambda _c=False, g=goal, r=rec.recipe: self._emit_save_preset(g, r, status_note)
+                )
+                row3.addWidget(preset_btn)
+                row3.addStretch(1)
+                vbox.addLayout(row3)
+        else:
+            row1 = QHBoxLayout()
+            row1.setSpacing(6)
+            wb_btn = QPushButton("载入工作台微调", card)
+            wb_btn.setObjectName("copilotCardBtn")
+            wb_btn.setProperty("emphasis", "primary")
+            refresh_widget_theme(wb_btn)
+            wb_btn.clicked.connect(lambda _c=False, r=rec.recipe: self._emit_open_workbench(r, status_note))
+            row1.addWidget(wb_btn, 1)
+
+            derived_btn = QPushButton("直接生成派生图", card)
+            derived_btn.setObjectName("copilotCardBtn")
+            derived_btn.clicked.connect(
+                lambda _c=False, r=rec.recipe, ex=exec_res: self._emit_create_derived(r, ex, status_note)
+            )
+            row1.addWidget(derived_btn, 1)
+            vbox.addLayout(row1)
+
+            row2 = QHBoxLayout()
+            row2.setSpacing(6)
+            preset_btn = QPushButton("存为预设", card)
+            preset_btn.setObjectName("copilotCardBtn")
+            preset_btn.clicked.connect(
+                lambda _c=False, g=goal, r=rec.recipe: self._emit_save_preset(g, r, status_note)
+            )
+            row2.addWidget(preset_btn)
+            row2.addStretch(1)
+            vbox.addLayout(row2)
+
         vbox.addWidget(status_note)
-
         self._insert_feed_widget(card)
+
+    def _emit_run_analysis_workflow(
+        self,
+        recipe: ImageProcessingRecipe,
+        exec_res: CopilotRecipeExecution,
+        analysis: CopilotAnalysisAction,
+        status_note: QLabel,
+    ) -> None:
+        self.runAnalysisWorkflowRequested.emit(recipe, exec_res, analysis)
+        status_note.setText(f"已提交执行并启动「{analysis.chinese_name}」（结果将在分析结果中心呈现）。")
+        status_note.setVisible(True)
 
     def _emit_open_workbench(self, recipe: ImageProcessingRecipe, status_note: QLabel) -> None:
         self.openRecipeInWorkbenchRequested.emit(recipe)
