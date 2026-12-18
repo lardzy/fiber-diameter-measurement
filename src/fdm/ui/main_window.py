@@ -23814,7 +23814,7 @@ class MainWindow(QMainWindow):
         dialog.applyCalibrationRequested.connect(_on_apply_calibration)
         dialog.exec()
 
-        updated_cfg = dialog.current_config()
+        updated_cfg = dialog.persisted_config()
         self._app_settings.local_vlm_enabled = updated_cfg.enabled
         self._app_settings.local_vlm_base_url = updated_cfg.base_url
         self._app_settings.local_vlm_model_name = updated_cfg.model_name

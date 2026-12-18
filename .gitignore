@@ -44,3 +44,7 @@ __pycache__/
 !/runtime/ai-models/offline-engines/.gitkeep
 /runtime/ai-models/local-vlm/*
 !/runtime/ai-models/local-vlm/.gitkeep
+# Optional bundled local VLM inference engine binaries (llama-server + shared libs)
+/runtime/vlm-engine/*
+!/runtime/vlm-engine/README.md
+!/runtime/vlm-engine/.gitkeep

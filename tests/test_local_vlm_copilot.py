@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
+import sys
 import threading
 
 import cv2
@@ -11,7 +13,9 @@ from PySide6.QtGui import QImage
 import pytest
 
 from fdm.services.local_vlm_copilot import (
+    DiscoveredLocalVlmModel,
     LocalVlmConfig,
+    ManagedLocalVlmServer,
     _normalize_magnification,
     _sanitize_operation_step,
     check_model_weight_advisory,
@@ -19,6 +23,7 @@ from fdm.services.local_vlm_copilot import (
     discover_local_vlm_models,
     execute_copilot_recipe,
     explain_measurement_anomaly,
+    find_llama_server_executable,
     is_local_loopback_url,
     parse_microscopy_metadata,
     probe_vlm_connection,
@@ -307,3 +312,94 @@ def test_local_vlm_copilot_dialog_ui_and_signals(desktop_application) -> None:
     dlg._model_combo.setCurrentText("qwen2.5-vl-8b-instruct")
     assert "⚠" in dlg._conn_status_label.text()
     dlg.close()
+
+
+def test_managed_vlm_server_gpu_to_cpu_fallback_and_dialog_lifecycle(
+    desktop_application,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    del desktop_application
+    models_root = tmp_path / "ai-models"
+    vlm_dir = models_root / "local-vlm" / "qwen3_2b_mock"
+    vlm_dir.mkdir(parents=True)
+    model_file = vlm_dir / "Qwen3VL-2B-Mock.gguf"
+    mmproj_file = vlm_dir / "mmproj-Qwen3VL-2B-Mock.gguf"
+    model_file.write_bytes(b"mock-gguf")
+    mmproj_file.write_bytes(b"mock-mmproj")
+
+    # Create a mock llama-server executable that fails under -ngl 99 (simulating missing GPU)
+    # and succeeds cleanly when retried with -ngl 0 (pure CPU fallback).
+    engine_dir = models_root / "vlm-engine"
+    engine_dir.mkdir(parents=True)
+    py_script = engine_dir / "mock_llama.py"
+    py_script.write_text(
+        """import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+args = sys.argv[1:]
+port = int(args[args.index("--port") + 1])
+ngl = int(args[args.index("-ngl") + 1])
+if ngl > 0:
+    sys.stderr.write("mock gpu init failed\\n")
+    sys.exit(1)
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        if self.path == "/health":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"status":"ok"}')
+        elif self.path == "/v1/models":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"data": [{"id": "Qwen3VL-2B-Mock"}]}).encode())
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+HTTPServer(("127.0.0.1", port), H).serve_forever()
+""",
+        encoding="utf-8",
+    )
+    fake_bin = engine_dir / "llama-server"
+    fake_bin.write_text(
+        f'#!/bin/sh\nexec {json.dumps(str(Path(sys.executable).absolute()))} {json.dumps(str(py_script))} "$@"\n',
+        encoding="utf-8",
+    )
+    fake_bin.chmod(0o755)
+    monkeypatch.setenv("FDM_LLAMA_SERVER_BIN", str(fake_bin))
+
+    loc = find_llama_server_executable(models_root)
+    assert loc is not None and loc.executable == fake_bin
+
+    server = ManagedLocalVlmServer()
+    try:
+        dlg = LocalVlmCopilotDialog(
+            None,
+            image=_make_uneven_optical_image(),
+            config=LocalVlmConfig(enabled=False, base_url="http://127.0.0.1:8080"),
+            ai_models_dir=str(models_root),
+            managed_server=server,
+        )
+        assert dlg._managed_toggle_btn.isEnabled() is True
+        assert dlg._managed_toggle_btn.text() == "启动托管服务"
+
+        dlg.start_managed_service()
+        assert dlg.wait_for_managed_start(timeout_ms=15000) is True
+        assert server.is_running is True
+        # Verified automatic GPU (-ngl 99) -> pure CPU (-ngl 0) fallback!
+        assert server.backend_mode == "cpu"
+        assert dlg._managed_toggle_btn.text() == "停止托管服务"
+        assert dlg._enable_check.isChecked() is True
+        assert dlg.current_config().base_url == server.base_url
+
+        # Accepting dialog with "关闭时释放内存" checked stops server & doesn't leak ephemeral port
+        dlg.accept()
+        assert server.is_running is False
+        persisted = dlg.persisted_config()
+        assert persisted.enabled is False
+        assert persisted.base_url == "http://127.0.0.1:8080"
+    finally:
+        server.stop()

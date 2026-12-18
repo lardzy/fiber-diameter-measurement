@@ -22,6 +22,7 @@ files included by those components.
 | PyTorch | BSD-3-Clause; <https://github.com/pytorch/pytorch/blob/main/LICENSE> |
 | TorchVision | BSD-3-Clause; <https://github.com/pytorch/vision/blob/main/LICENSE> |
 | ONNX Runtime | MIT; <https://github.com/microsoft/onnxruntime/blob/main/LICENSE> |
+| llama.cpp (`llama-server`, optional local VLM runtime) | MIT; <https://github.com/ggml-org/llama.cpp/blob/master/LICENSE> |
 | YOLACT | See `runtime/area-infer/vendor/yolact/LICENSE` in the distribution. |
 | EdgeSAM model assets | See the upstream project notice: <https://github.com/chongzhou96/EdgeSAM> |
 | Microview camera runtime and drivers | `LicenseRef-Microview-Vendor`; use and redistribution remain subject to the camera supplier's terms. |

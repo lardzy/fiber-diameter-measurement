@@ -6,6 +6,7 @@ ignored_untracked_prefixes = [
   "dist/",
   "runtime/content-templates/",
   "runtime/ai-models/",
+  "runtime/vlm-engine/",
 ]
 
 [profiles.core]
@@ -125,8 +126,8 @@ target = "THIRD_PARTY_NOTICES.md"
 profile = "core"
 feature = "release-compliance"
 required = true
-size = 2782
-sha256 = "4b0b7674040b242927ac2d9d7bab72e9ed6e68255452b666017739646b88a36d"
+size = 2908
+sha256 = "1843887cc3f0b26013a98ebb132fe99a48473382b3979b299de4674cec003299"
 license = "GPL-3.0-only"
 
 [[assets]]

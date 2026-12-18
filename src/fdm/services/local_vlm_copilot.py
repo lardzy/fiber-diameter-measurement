@@ -14,12 +14,19 @@ Designed for lab workstations with strict hardware limits:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import atexit
 import base64
 import json
+import os
 from pathlib import Path
 import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
 import time
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import urlparse
 
 import cv2
@@ -39,7 +46,11 @@ from fdm.services.scale_bar_detection import (
     detect_best_scale_bar_geometry,
     detect_scale_bar,
 )
-from fdm.settings import ai_local_vlm_directory
+from fdm.settings import (
+    ai_local_vlm_directory,
+    bundle_resource_root,
+    resolve_ai_models_root,
+)
 
 
 RECOMMENDED_VLM_MODELS: tuple[str, ...] = (
@@ -158,6 +169,361 @@ def discover_local_vlm_models(
                 )
             )
     return discovered
+
+
+@dataclass(frozen=True, slots=True)
+class LlamaServerLocation:
+    executable: Path
+    source_label: str
+
+
+def _is_executable_file(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    if os.name == "nt":
+        return path.suffix.lower() in {".exe", ".bat", ".cmd", ""}
+    return os.access(path, os.X_OK)
+
+
+def find_llama_server_executable(
+    ai_models_dir: str | Path | None = None,
+) -> LlamaServerLocation | None:
+    """Locate a bundled or system llama-server executable for managed local VLM hosting."""
+    exe_names = ("llama-server.exe", "llama-server") if os.name == "nt" else ("llama-server", "llama-server.exe")
+
+    # 1. Explicit environment override
+    env_bin = os.environ.get("FDM_LLAMA_SERVER_BIN", "").strip()
+    if env_bin:
+        p = Path(env_bin).expanduser()
+        if _is_executable_file(p):
+            return LlamaServerLocation(executable=p, source_label="环境变量指定引擎")
+
+    # 2. Built-in project runtime/vlm-engine/
+    builtin_root = bundle_resource_root() / "runtime" / "vlm-engine"
+    subdirs = (
+        ("", "win64", "bin") if os.name == "nt" else ("", "macos", "linux", "bin")
+    )
+    for sub in subdirs:
+        base = builtin_root / sub if sub else builtin_root
+        for name in exe_names:
+            cand = base / name
+            if _is_executable_file(cand):
+                return LlamaServerLocation(
+                    executable=cand,
+                    source_label="项目内置引擎 (runtime/vlm-engine)",
+                )
+
+    # 3. User-configured AI models directory (<ai_models_dir>/vlm-engine/)
+    models_engine_root = resolve_ai_models_root(ai_models_dir) / "vlm-engine"
+    for sub in subdirs:
+        base = models_engine_root / sub if sub else models_engine_root
+        for name in exe_names:
+            cand = base / name
+            if _is_executable_file(cand):
+                return LlamaServerLocation(
+                    executable=cand,
+                    source_label="模型目录引擎 (vlm-engine)",
+                )
+
+    # 4. System PATH & standard macOS Homebrew locations
+    which_hit = shutil.which("llama-server")
+    if which_hit:
+        p = Path(which_hit)
+        if _is_executable_file(p):
+            return LlamaServerLocation(executable=p, source_label="系统 llama-server")
+    for fallback in (
+        Path("/opt/homebrew/bin/llama-server"),
+        Path("/usr/local/bin/llama-server"),
+    ):
+        if _is_executable_file(fallback):
+            return LlamaServerLocation(executable=fallback, source_label="系统 llama-server")
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class ManagedVlmStartResult:
+    ok: bool
+    base_url: str = ""
+    model_name: str = ""
+    backend_mode: str = ""
+    message: str = ""
+    port: int = 0
+    elapsed_ms: float = 0.0
+    engine_source: str = ""
+
+
+class ManagedLocalVlmServer:
+    """Managed loopback llama-server subprocess with auto GPU->CPU fallback and clean teardown."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._process: subprocess.Popen[bytes] | None = None
+        self._port: int = 0
+        self._model_path: Path | None = None
+        self._model_name: str = ""
+        self._backend_mode: str = ""
+        self._engine_source: str = ""
+        self._executable: Path | None = None
+
+    @property
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._process is not None and self._process.poll() is None
+
+    @property
+    def base_url(self) -> str:
+        with self._lock:
+            return f"http://127.0.0.1:{self._port}" if self._port > 0 and self.is_running else ""
+
+    @property
+    def active_model_name(self) -> str:
+        with self._lock:
+            return self._model_name if self.is_running else ""
+
+    @property
+    def backend_mode(self) -> str:
+        with self._lock:
+            return self._backend_mode if self.is_running else ""
+
+    @property
+    def engine_source(self) -> str:
+        with self._lock:
+            return self._engine_source if self.is_running else ""
+
+    @staticmethod
+    def _allocate_loopback_port() -> int:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            return int(sock.getsockname()[1])
+
+    @staticmethod
+    def _terminate_proc(proc: subprocess.Popen[bytes] | None) -> None:
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+        except OSError:
+            pass
+        try:
+            if proc.stderr is not None:
+                proc.stderr.close()
+        except OSError:
+            pass
+
+    def stop(self) -> bool:
+        with self._lock:
+            proc = self._process
+            was_running = proc is not None and proc.poll() is None
+            self._process = None
+            self._port = 0
+            self._model_path = None
+            self._model_name = ""
+            self._backend_mode = ""
+            self._engine_source = ""
+            self._executable = None
+        self._terminate_proc(proc)
+        return was_running
+
+    def _launch_and_wait(
+        self,
+        *,
+        exe: Path,
+        model: DiscoveredLocalVlmModel,
+        ngl: int,
+        context_size: int,
+        timeout_s: float,
+        cancel_check: Callable[[], bool] | None,
+        progress_callback: Callable[[int, str], None] | None,
+        pct_start: int,
+        pct_end: int,
+        stage_label: str,
+    ) -> tuple[subprocess.Popen[bytes] | None, int, str]:
+        port = self._allocate_loopback_port()
+        cmd = [
+            str(exe),
+            "-m",
+            str(model.model_path),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "-ngl",
+            str(ngl),
+            "-c",
+            str(int(context_size)),
+        ]
+        if model.mmproj_path is not None:
+            cmd.extend(["--mmproj", str(model.mmproj_path)])
+
+        creationflags = 0
+        if os.name == "nt":
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(exe.parent),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                creationflags=creationflags,
+            )
+        except OSError as exc:
+            return None, 0, f"无法启动推理引擎：{exc}"
+
+        deadline = time.monotonic() + max(5.0, float(timeout_s))
+        url = f"http://127.0.0.1:{port}/health"
+        t_start = time.monotonic()
+        with httpx.Client(timeout=1.8, trust_env=False) as client:
+            while time.monotonic() < deadline:
+                if cancel_check is not None and cancel_check():
+                    self._terminate_proc(proc)
+                    return None, 0, "CANCELLED"
+                if proc.poll() is not None:
+                    err_tail = ""
+                    try:
+                        if proc.stderr is not None:
+                            err_tail = proc.stderr.read().decode("utf-8", errors="ignore").strip()[-240:]
+                    except OSError:
+                        pass
+                    self._terminate_proc(proc)
+                    return None, 0, f"进程提前退出（代码 {proc.returncode}）：{err_tail or '无详细日志'}"
+                try:
+                    resp = client.get(url)
+                    if resp.status_code == 200:
+                        return proc, port, "ok"
+                except Exception:
+                    pass
+                if progress_callback is not None:
+                    frac = min(0.95, (time.monotonic() - t_start) / max(3.0, min(15.0, timeout_s)))
+                    pct = pct_start + int(round((pct_end - pct_start) * frac))
+                    progress_callback(pct, stage_label)
+                time.sleep(0.25)
+
+        self._terminate_proc(proc)
+        return None, 0, f"等待引擎就绪超时（>{timeout_s:.0f} s）"
+
+    def start(
+        self,
+        model: DiscoveredLocalVlmModel,
+        *,
+        ai_models_dir: str | Path | None = None,
+        prefer_gpu: bool = True,
+        context_size: int = 4096,
+        startup_timeout_s: float = 90.0,
+        cancel_check: Callable[[], bool] | None = None,
+        progress_callback: Callable[[int, str], None] | None = None,
+    ) -> ManagedVlmStartResult:
+        t0 = time.perf_counter()
+        if not model.model_path.is_file():
+            return ManagedVlmStartResult(ok=False, message=f"未找到模型权重文件：{model.model_path}")
+
+        with self._lock:
+            if (
+                self.is_running
+                and self._model_path is not None
+                and self._model_path.resolve() == model.model_path.resolve()
+            ):
+                return ManagedVlmStartResult(
+                    ok=True,
+                    base_url=self.base_url,
+                    model_name=self._model_name,
+                    backend_mode=self._backend_mode,
+                    port=self._port,
+                    elapsed_ms=0.0,
+                    engine_source=self._engine_source,
+                    message=f"托管服务已在运行（{self._model_name} · {self.base_url}）",
+                )
+
+        # Stop any previous managed instance before launching a new one
+        self.stop()
+
+        loc = find_llama_server_executable(ai_models_dir)
+        if loc is None:
+            return ManagedVlmStartResult(
+                ok=False,
+                message=(
+                    "未检测到 llama-server 可执行程序。请将 llama-server 放入项目 runtime/vlm-engine/ "
+                    "或安装到系统 PATH，也可直接填写外部 Ollama / 局域网服务地址。"
+                ),
+            )
+
+        attempts: list[tuple[str, int, int, int, str]] = []
+        if prefer_gpu:
+            attempts.append(("gpu", 99, 15, 58, f"正在通过 {loc.source_label} 加载 {model.name}（优先 GPU 加速）…"))
+            attempts.append(("cpu", 0, 60, 95, f"GPU 加速初始化失败，自动回退纯 CPU 模式加载 {model.name}…"))
+        else:
+            attempts.append(("cpu", 0, 15, 95, f"正在以纯 CPU 模式加载 {model.name}…"))
+
+        last_err = ""
+        for mode, ngl, p0, p1, stage in attempts:
+            if progress_callback is not None:
+                progress_callback(p0, stage)
+            proc, port, detail = self._launch_and_wait(
+                exe=loc.executable,
+                model=model,
+                ngl=ngl,
+                context_size=context_size,
+                timeout_s=startup_timeout_s,
+                cancel_check=cancel_check,
+                progress_callback=progress_callback,
+                pct_start=p0,
+                pct_end=p1,
+                stage_label=stage,
+            )
+            if detail == "CANCELLED":
+                return ManagedVlmStartResult(ok=False, message="已中断启动本地托管 VLM 服务。")
+            if proc is not None and port > 0:
+                elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                with self._lock:
+                    self._process = proc
+                    self._port = port
+                    self._model_path = model.model_path
+                    self._model_name = model.name
+                    self._backend_mode = mode
+                    self._engine_source = loc.source_label
+                    self._executable = loc.executable
+                if progress_callback is not None:
+                    progress_callback(100, "本地托管多模态服务已就绪")
+                mode_cn = "GPU 加速" if mode == "gpu" else "纯 CPU（自动回退）" if prefer_gpu else "纯 CPU"
+                return ManagedVlmStartResult(
+                    ok=True,
+                    base_url=f"http://127.0.0.1:{port}",
+                    model_name=model.name,
+                    backend_mode=mode,
+                    port=port,
+                    elapsed_ms=elapsed_ms,
+                    engine_source=loc.source_label,
+                    message=f"已启动托管 VLM 服务（{mode_cn} · {elapsed_ms:.0f} ms · http://127.0.0.1:{port}）",
+                )
+            last_err = detail
+
+        return ManagedVlmStartResult(
+            ok=False,
+            message=f"启动本地托管 VLM 服务失败：{last_err}",
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            engine_source=loc.source_label,
+        )
+
+
+_GLOBAL_MANAGED_VLM_SERVER = ManagedLocalVlmServer()
+
+
+def get_managed_vlm_server() -> ManagedLocalVlmServer:
+    return _GLOBAL_MANAGED_VLM_SERVER
+
+
+def stop_managed_vlm_server() -> bool:
+    return _GLOBAL_MANAGED_VLM_SERVER.stop()
+
+
+atexit.register(stop_managed_vlm_server)
 
 
 @dataclass(frozen=True, slots=True)
