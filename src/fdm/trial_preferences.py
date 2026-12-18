@@ -42,6 +42,7 @@ class TrialPreferences:
     manual_algorithm: str = "assisted"
     algorithm: str = "traditional"
     automatic: bool = False
+    ai_triage_enabled: bool = False
     visible: bool = True
     opacity: int = 60
     retention_seconds: float = 1.
@@ -51,7 +52,7 @@ class TrialPreferences:
         defaults = type(self)()
         values = {item.name: getattr(self, item.name) for item in fields(self)}
         for name in ("show_stability_status", "label_background", "font_bold", "font_italic",
-                     "evidence_enabled", "automatic", "visible"):
+                     "evidence_enabled", "automatic", "ai_triage_enabled", "visible"):
             values[name] = values[name] if type(values[name]) is bool else getattr(defaults, name)
         for name, allowed in {
             "content_label": {"material", "number", "value", "number_material"},

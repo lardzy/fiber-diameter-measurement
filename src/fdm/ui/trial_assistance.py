@@ -357,6 +357,7 @@ class TrialAssistanceMixin:
                 widget.blockSignals(False)
             self.controller.set_evidence_options({"version": 1, "mode":
                 preferences.evidence_format if preferences.evidence_enabled else "disabled"})
+            self.controller.set_ai_triage_enabled(preferences.ai_triage_enabled)
             values = preferences.to_dict()
             values["version"] = 4
             self._apply_assistance_preferences(values)

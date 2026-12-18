@@ -234,6 +234,7 @@ class LiveExperimentController(QObject):
         # A modal sample change holds unfinished measurements. Accepted records
         # can still receive completion from the asynchronous evidence writer.
         self.hold_measurement_results = False
+        self.ai_triage_enabled = False
         self._material_prototype_banks: dict[tuple[str, str], object] = {}
         self._poll_wake_lock = threading.Lock()
         self._poll_wake_pending = False
@@ -1932,7 +1933,28 @@ class LiveExperimentController(QObject):
     def material_prototypes(self):
         return self._material_prototype_bank()
 
+    def set_ai_triage_enabled(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if self.ai_triage_enabled == enabled:
+            return
+        self.ai_triage_enabled = enabled
+        if not self.candidates:
+            return
+        if not enabled:
+            changed = False
+            for cand in self.candidates:
+                if "ai_triage" in cand:
+                    cand.pop("ai_triage", None)
+                    changed = True
+            if changed:
+                self.candidatesChanged.emit(self.candidates)
+        elif self._automatic_context:
+            self._attach_candidate_triage(self._automatic_context)
+            self.candidatesChanged.emit(self.candidates)
+
     def _record_prototype_example(self, frame, start, end, record) -> bool:
+        if not self.ai_triage_enabled:
+            return False
         frame_img = _frame_pixels(frame)
         if frame_img is None or not start or not end or not getattr(record, "material_id", None):
             return False
@@ -1956,7 +1978,7 @@ class LiveExperimentController(QObject):
             return False
 
     def _refresh_candidate_material_suggestions(self, context) -> bool:
-        if not self.candidates or not context:
+        if not self.ai_triage_enabled or not self.candidates or not context:
             return False
         frame = getattr(context.get("token"), "frame", None)
         image = _frame_pixels(frame)
@@ -2002,7 +2024,7 @@ class LiveExperimentController(QObject):
         return updated
 
     def _attach_candidate_triage(self, context):
-        if not self.candidates:
+        if not self.ai_triage_enabled or not self.candidates:
             return
         token = (context or {}).get("token")
         frame = getattr(token, "frame", None)

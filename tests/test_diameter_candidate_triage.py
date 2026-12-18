@@ -346,9 +346,14 @@ def test_controller_end_to_end_framehandle_pixels_triage_and_live_prototype_refr
         ctrl._automatic_context = ctx
         ctrl.candidates = [dict(c) for c in raw_cands]
         ctrl._ensure_candidate_ids()
-        ctrl._attach_candidate_triage(ctx)
 
-        # Every candidate MUST have ai_triage populated from frame.pixels!
+        # Default is OFF: _attach_candidate_triage must NOT populate ai_triage
+        assert ctrl.ai_triage_enabled is False
+        ctrl._attach_candidate_triage(ctx)
+        assert all("ai_triage" not in c for c in ctrl.candidates)
+
+        # Turning ON attaches ai_triage live from frame.pixels!
+        ctrl.set_ai_triage_enabled(True)
         assert all(isinstance(c.get("ai_triage"), dict) for c in ctrl.candidates)
         assert ctrl.candidates[0]["ai_triage"]["category"] == CATEGORY_VALID_SINGLE
 
@@ -370,6 +375,35 @@ def test_controller_end_to_end_framehandle_pixels_triage_and_live_prototype_refr
         assert ctrl.material_prototypes.class_count() == 0
         session.active_direction = "warp"
         assert ctrl.material_prototypes.class_count() == 2
+
+        # Turning OFF clears ai_triage from current candidates cleanly
+        ctrl.set_ai_triage_enabled(False)
+        assert all("ai_triage" not in c for c in ctrl.candidates)
     finally:
         ctrl.close()
+        desktop_application.processEvents()
+
+
+def test_trial_preferences_ai_triage_default_off_and_settings_roundtrip(desktop_application) -> None:
+    from fdm.settings import AppSettings
+    from fdm.trial_preferences import TrialPreferences
+    from fdm.ui.trial_settings_page import TrialSettingsPage
+
+    default_prefs = TrialPreferences()
+    assert default_prefs.ai_triage_enabled is False
+
+    enabled_settings = AppSettings(trial_preferences=TrialPreferences(ai_triage_enabled=True))
+    restored = AppSettings.from_dict(enabled_settings.to_dict())
+    assert restored.trial_preferences.ai_triage_enabled is True
+
+    page = TrialSettingsPage(default_prefs)
+    try:
+        chk = page.controls["ai_triage_enabled"]
+        assert chk.isChecked() is False
+        chk.setChecked(True)
+        assert page.preferences().ai_triage_enabled is True
+        page.restore_defaults()
+        assert page.preferences().ai_triage_enabled is False
+    finally:
+        page.close()
         desktop_application.processEvents()

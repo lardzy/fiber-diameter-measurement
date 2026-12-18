@@ -365,6 +365,14 @@ class TrialSettingsPage(QWidget):
         self._check(analysis_form, "automatic", "视场稳定后自动分析")
         self._check(analysis_form, "visible", "显示候选标记")
         self._spin(analysis_form, "opacity", "候选不透明度", 20, 100, suffix=" %")
+        self._check(analysis_form, "ai_triage_enabled", "启用全图直径候选 AI 初筛与少样本预分类")
+        triage_hint = QLabel(
+            "默认关闭。开启后在全图分析完成时自动标记交叉桥接、气泡杂质、髓腔内壁与离焦虚影，"
+            "并结合已确认样本给出少样本材质建议（不修改原始直径，不按粗细裁剪分布）。",
+            self,
+        )
+        triage_hint.setWordWrap(True)
+        analysis_form.addRow(triage_hint)
         _, optical = self._group(analysis, "普通光学参数")
         self.imaging_mode = NoWheelComboBox(self)
         for label, value in IMAGING_MODE_CHOICES:
