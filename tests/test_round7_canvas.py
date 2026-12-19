@@ -1,6 +1,6 @@
 """Paint-owned candidate presses, independent manual drafts and retained marks."""
-from types import SimpleNamespace
-import time
+from dataclasses import replace
+from unittest.mock import patch
 
 import pytest
 from PySide6.QtCore import QPointF, Qt
@@ -10,6 +10,8 @@ from PySide6.QtWidgets import QApplication
 from test_live_measurement_candidate_canvas import add_candidates, canvas, pointer
 from test_live_measurement_mixed_canvas import manual_routes, mouse_move
 from test_live_experiment_content_workspace import workspace
+from test_trial_assistance_ui import candidates, choose_mode
+from fdm.live_experiment.selection_retention import FieldEndCause, SelectionRetention
 from fdm.ui.live_measurement_annotations import segment_intersects_rect
 
 
@@ -101,13 +103,27 @@ def test_drag_promoted_on_candidate_survives_batch_refresh(canvas):
     assert observed.finishes == [(260., 230.)] and not observed.candidates
 
 
-def test_retained_marks_paint_under_current_geometry_and_never_intercept_input(canvas):
-    observed = manual_routes(canvas)
-    mark = dict(record_id="old-picked", start=(200., 200.), end=(230., 200.), number=3, color="#d33a28")
-    canvas.controller.selection_retention = SimpleNamespace(visible_marks=lambda: [mark])
+def _retain_pick(canvas, number):
+    controller = canvas.controller
+    record = controller.session.add_measurement(15, "wool", endpoints=((200., 200.), (230., 200.)),
+                                                provenance={"measurement_number": number})
+    controller.selection_retention = SelectionRetention(controller.session, controller)
+    controller.selection_retention.remember(record)
+    controller.selection_retention.end_field(FieldEndCause.NEW_FIELD)
     canvas.repaint()
-    items, _ = canvas._overlay_items()
-    assert items[0]["kind"] == "retained" and items[0]["label"] == "#3"
+    return record
+
+
+@pytest.mark.parametrize("label,expected", [
+    ("number", "#3"), ("material", "绵羊毛"), ("number_material", "#3 · 绵羊毛"), ("value", "15.00 μm"),
+])
+def test_retained_marks_paint_under_current_geometry_and_never_intercept_input(canvas, label, expected):
+    observed = manual_routes(canvas)
+    canvas.set_trial_preferences(replace(canvas.trial_preferences, content_label=label))
+    record = _retain_pick(canvas, 3)
+    item, = canvas._overlay_items()[0]
+    assert item["kind"] == "retained" and item["label"] == expected
+    assert "#3" in item["tooltip"]
     assert not canvas._painted_candidates
     target = pointer(canvas, (215, 200))
     assert not canvas.candidate_hits(QPointF(target))
@@ -116,21 +132,99 @@ def test_retained_marks_paint_under_current_geometry_and_never_intercept_input(c
     mouse_move(canvas, pointer(canvas, (250, 230)), held=False)
     canvas.repaint()
     items, protected = canvas._overlay_items()
-    placement = canvas._arrange_labels(items, protected).get("retained:old-picked")
+    placement = canvas._arrange_labels(items, protected).get("retained:" + record.id)
     assert placement is not None
     assert not segment_intersects_rect(*protected[0], placement.rect.adjusted(-12., -12., 12., 12.))
     assert canvas._hovered_record_id is None
 
 
 def test_retained_marks_do_not_follow_ordinary_candidate_visibility(canvas):
-    mark = dict(record_id="picked", start=(200., 200.), end=(230., 200.), number=1, color="#d33a28")
-    canvas.controller.selection_retention = SimpleNamespace(visible_marks=lambda: [mark])
+    record = _retain_pick(canvas, 1)
     add_candidates(canvas)
     canvas.set_candidate_presentation(False)
     assert [item["kind"] for item in canvas._overlay_items()[0]] == ["retained"]
     canvas.controller.candidates = []
     canvas.controller.candidatesChanged.emit([])
     assert [item["kind"] for item in canvas._overlay_items()[0]] == ["retained"]
+    canvas.controller.session.delete_measurement(record.id)
+    assert not canvas._overlay_items()[0]
+
+
+def _pick_records(workspace, *positions):
+    candidates(workspace)
+    choose_mode(workspace, "mixed")
+    workspace.material.setCurrentIndex(workspace.material.findData("wool"))
+    for pos in positions:
+        QTest.mouseClick(workspace.canvas, Qt.MouseButton.LeftButton, pos=pos)
+        workspace.canvas.repaint()
+    return tuple(workspace.session.measurements.values())
+
+
+@pytest.mark.parametrize("retained,action", [
+    (True, "expire"), (True, "disable"), (True, "delete"), (True, "undo"),
+    (False, "delete"), (False, "undo"),
+])
+def test_stationary_hover_clears_when_mark_disappears(workspace, retained, action):
+    canvas = workspace.canvas
+    retention = workspace.controller.selection_retention
+    now = 0.
+    retention.clock = lambda: now
+    pos = pointer(canvas, (90, 40))
+    record, = _pick_records(workspace, pos)
+    if retained:
+        workspace.new_field_button.click()
+    canvas.repaint()
+    mouse_move(canvas, pos, held=False)
+    assert canvas._hovered_record_id == record.id and canvas.toolTip()
+
+    if action == "expire":
+        now += retention.duration
+        retention.prune()
+    elif action == "disable":
+        retention.set_duration(0)
+    elif action == "delete":
+        workspace.session.delete_measurement(record.id)
+        workspace._rebuild_records()
+    else:
+        workspace._history_action("undo")
+
+    assert (record.id in workspace.session.measurements) == (action in {"expire", "disable"})
+    assert canvas._hovered_record_id is None
+    assert not canvas.toolTip()
+
+
+def test_removing_another_retained_mark_preserves_stationary_hover(workspace):
+    canvas = workspace.canvas
+    pos = pointer(canvas, (90, 40))
+    other, hovered = _pick_records(workspace, pointer(canvas, (30, 40)), pos)
+    workspace.new_field_button.click()
+    canvas.repaint()
+    mouse_move(canvas, pos, held=False)
+    tooltip = canvas.toolTip()
+    assert canvas._hovered_record_id == hovered.id and tooltip
+    workspace.session.delete_measurement(other.id)
+    workspace._rebuild_records()
+    assert canvas._hovered_record_id == hovered.id and canvas.toolTip() == tooltip
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_source_change_dismisses_only_the_hovered_record_tooltip(canvas, replaced):
+    _retain_pick(canvas, 1)
+    mouse_move(canvas, pointer(canvas, (215, 200)), held=False)
+    assert canvas.toolTip()
+    if replaced:
+        canvas.setToolTip("候选诊断")
+    with patch("fdm.ui.live_measurement_canvas.QToolTip") as popup:
+        popup.isVisible.return_value = True
+        popup.text.return_value = canvas.toolTip()
+        canvas.set_frame(None)
+        assert canvas._hovered_record_id is None
+        if replaced:
+            assert canvas.toolTip() == "候选诊断"
+            popup.hideText.assert_not_called()
+        else:
+            assert not canvas.toolTip()
+            popup.hideText.assert_called_once_with()
 
 
 def test_retention_preference_roundtrip_defaults_and_legacy_mode(workspace):

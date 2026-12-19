@@ -17,6 +17,7 @@ from fdm.live_experiment.candidate_alignment import (CandidateAlignmentMonitor, 
                                                      compare_candidate_frames)
 from fdm.live_experiment.controller import CalibrationSnapshot, LiveExperimentController
 from fdm.live_experiment.frames import FrameBudget, FrameHandle, PresentedFrameToken
+from fdm.live_experiment.models import DiameterRangePolicy
 
 
 class LocalAlignmentWorker:
@@ -245,14 +246,44 @@ def test_queued_geometric_duplicate_is_rechecked_after_first_record_commits(cont
     assert controller.candidates[1]["state"] == "available"
 
 
-def test_out_of_range_click_is_not_accepted_or_marked_pending(controller):
-    material = controller.session.material("wool")
-    controller.session.set_materials([replace(material, upper_limit=15)])
+def test_diameter_out_of_range_click_is_not_accepted_or_marked_pending(controller):
+    controller.session.configure(workspace_options={"mode": "diameter"},
+                                 diameter_range_policy=DiameterRangePolicy(upper_limit_um=15))
     ids = batch(controller)
     with pytest.raises(ValueError, match="越限"):
         controller.submit_candidate(ids[0], "wool")
     assert not controller.session.measurements and controller.candidate_pending_count == 0
     assert controller.candidates[0]["state"] == "available"
+
+
+@pytest.mark.parametrize("action,expected_material", [
+    ("keep", "wool"), ("reclassify", "cashmere"), ("discard", None),
+])
+def test_content_out_of_range_click_waits_for_decision(controller, action, expected_material):
+    session = controller.session
+    session.set_materials([replace(session.material("wool"), upper_limit=15),
+                           replace(session.material("cashmere"), upper_limit=30)])
+    candidate_id = batch(controller)[0]
+    controller.submit_candidate(candidate_id, "wool")
+    decision = controller.pending_range_decision
+    assert decision.direction == "above" and decision.result["diameter_um"] == 20
+    assert decision.result["candidate_id"] == candidate_id
+    assert not session.measurements
+    assert controller.candidates[0]["state"] == "confirming"
+
+    assert controller.resolve_range_decision(action, intent_id=decision.intent.id,
+                                             material_id="cashmere" if action == "reclassify" else None)
+    assert not controller.has_range_decisions and controller.candidate_pending_count == 0
+    if action == "discard":
+        assert not session.measurements and controller.candidates[0]["state"] == "available"
+    else:
+        record, = session.measurements.values()
+        assert record.material_id == expected_material and record.diameter_um == 20
+        assert record.provenance["candidate_id"] == candidate_id
+        assert controller.candidates[0]["state"] == "accepted"
+        assert controller.candidates[0]["record_id"] == record.id
+    controller.new_field()
+    assert [mark["record_id"] for mark in controller.selection_retention.visible_marks()] == list(session.measurements)
 
 
 def test_automatic_defaults_off_and_runs_only_once_after_stable_cycle(controller, monkeypatch):

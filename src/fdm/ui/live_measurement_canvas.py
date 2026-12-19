@@ -8,7 +8,7 @@ from collections import OrderedDict
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
-from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QWidget
+from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QToolTip, QWidget
 
 from fdm.live_experiment.frames import PresentedFrameToken
 from fdm.live_experiment.presentation import candidate_is_folded, category_color
@@ -62,6 +62,7 @@ class LiveMeasurementCanvas(QWidget):
         self.selected_candidate_id = None
         self.hovered_candidate_id = None
         self._hovered_record_id = None
+        self._hovered_record_tooltip = ""
         self._annotation_cache_key = None
         self._annotation_layout_cache = OrderedDict()
         self._label_placements = {}
@@ -78,7 +79,31 @@ class LiveMeasurementCanvas(QWidget):
         controller.candidatesChanged.connect(self._candidates_changed)
         controller.candidateStateChanged.connect(self._candidate_state_changed)
         if hasattr(controller, "retainedSelectionsChanged"):
-            controller.retainedSelectionsChanged.connect(self.update)
+            controller.retainedSelectionsChanged.connect(self._retained_selections_changed)
+
+    def _clear_record_hover(self):
+        tooltip = self._hovered_record_tooltip
+        self._hovered_record_id = None
+        self._hovered_record_tooltip = ""
+        # Candidates share the canvas tooltip and Qt shares one popup across widgets.
+        if tooltip and self.toolTip() == tooltip:
+            self.setToolTip("")
+        if tooltip and QToolTip.isVisible() and QToolTip.text() == tooltip:
+            QToolTip.hideText()
+
+    def _prune_deleted_record_hover(self):
+        record_id = self._hovered_record_id
+        if record_id is not None and record_id not in self.controller.session.measurements:
+            self._clear_record_hover()
+
+    def _retained_selections_changed(self):
+        # Only inspect retained geometry when it changes, even with a stationary pointer.
+        record_id = self._hovered_record_id
+        if record_id is not None and record_id not in self.controller.current_records:
+            marks = self.controller.selection_retention.visible_marks()
+            if not any(mark["record_id"] == record_id for mark in marks):
+                self._clear_record_hover()
+        self.update()
 
     def set_trial_preferences(self, preferences):
         """Apply presentation without changing frame identity or trial data."""
@@ -95,6 +120,8 @@ class LiveMeasurementCanvas(QWidget):
         revision = self.controller.session.revision
         business_changed = revision != self._last_business_revision
         self._last_business_revision = revision
+        if business_changed:
+            self._prune_deleted_record_hover()
         # The next already-scheduled preview (or its original deadline) will
         # repaint these records. Avoid drawing the old image a second time
         # while its successor is being verified; input/state changes stay live.
@@ -185,6 +212,8 @@ class LiveMeasurementCanvas(QWidget):
         self.update()
 
     def _candidate_state_changed(self):
+        # Undo and deletion also resynchronize candidate links without a new frame.
+        self._prune_deleted_record_hover()
         if not self._candidates_visible() or (self.hovered_candidate_id is not None and any(
                 c.get("candidate_id") == self.hovered_candidate_id and candidate_is_folded(self.controller, c)
                 for c in self.controller.candidates)):
@@ -238,6 +267,7 @@ class LiveMeasurementCanvas(QWidget):
         new_source = (frame.source_id, frame.generation) if frame is not None else None
         if old_source != new_source or old_size != (frame.size if frame is not None else None):
             self.cancel_pointer_gesture()
+            self._clear_record_hover()
         self.frame = frame
         if frame is None:
             self.image = None
@@ -282,7 +312,7 @@ class LiveMeasurementCanvas(QWidget):
         if not self.controller.motion_draft_is_current():
             self.cursor_point = None
         self.selected_candidate_id = None
-        self._hovered_record_id = None
+        self._clear_record_hover()
         self._set_hovered_candidate(None)
         self._record_ordinals.clear()
         self._next_record_ordinal = 1
@@ -948,16 +978,18 @@ class LiveMeasurementCanvas(QWidget):
                 record_hits.append((distance, item["key"].split(":", 1)[1], item["tooltip"]))
         hovered = min(record_hits) if record_hits else None
         hovered_record = hovered[1] if hovered is not None else None
-        self.setToolTip(hovered[2] if hovered is not None else "")
         if hovered_record != self._hovered_record_id:
+            self._clear_record_hover()
             self._hovered_record_id = hovered_record
             self.update()
+        self._hovered_record_tooltip = hovered[2] if hovered is not None else ""
+        self.setToolTip(self._hovered_record_tooltip)
         if self.controller.draft:
             self.update()
 
     def leaveEvent(self, event):
         self._set_hovered_candidate(None)
-        self._hovered_record_id = None
+        self._clear_record_hover()
         self.setToolTip("")
         self.update()
         super().leaveEvent(event)
