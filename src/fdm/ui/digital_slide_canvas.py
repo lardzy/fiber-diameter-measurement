@@ -1186,6 +1186,11 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._focus_transition_index = None
 
     def _advance_view_generation(self, *, panning: bool = False) -> None:
+        # Hover samples belong to the previous field and focus. Preserve staged
+        # vertices in slide coordinates, but never reuse the old pixel preview.
+        if self._centerline_hover_preview_target is not None:
+            self._clear_centerline_hover_preview()
+            self._area_hover_point = None
         self._after_paint_request = None
         self._painted_overlay_view = None
         self._view_generation += 1
@@ -2325,6 +2330,13 @@ class DigitalSlideCanvas(DocumentCanvas):
 
     def mounted_image_origin(self) -> Point:
         return self.viewport_origin()
+
+    def _centerline_source(self, *points: Point) -> tuple[QImage, Point] | None:
+        # During movement _image can still be the previous field's paint-only
+        # handoff, even when vector input is available on a low-resolution tile.
+        if not self.pixel_work_enabled() or self._native_frame_key != self._native_request_key():
+            return None
+        return super()._centerline_source(*points)
 
     def navigation_mode(self) -> str:
         return self._navigation_mode

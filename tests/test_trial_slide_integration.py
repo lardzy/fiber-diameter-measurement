@@ -423,6 +423,30 @@ def test_candidate_is_bound_to_exact_focus_and_click_uses_slide_transform(trial,
     assert not page.controller.draft
 
 
+def test_folded_artifact_is_not_painted_or_pickable_in_slide(trial, tmp_path):
+    from test_trial_assistance_ui import candidates, choose_mode
+
+    h, page = trial
+    c = use_slide(h, page, make_slide(tmp_path/"folded.fdmslide"))
+    page.slides.set_ruler(CalibrationSnapshot(.5, .5))
+    choose_mode(page, "candidate")
+    page.show_candidates_action.setChecked(True)
+    wait(h, c.frame_current)
+    ids = candidates(page)
+    page.controller.candidates[1]["ai_triage"] = {"default_fold": True}
+    page.controller.candidatesChanged.emit(page.controller.candidates)
+    c.repaint()
+    assert [i["candidate_id"] for i in c.input._painted_candidates] == [ids[0], ids[2]]
+    origin = c.viewport_origin()
+    click(c, (origin.x+90, origin.y+40))
+    assert not page.session.measurements
+    page.hide_folded_artifacts_checkbox.setChecked(False)
+    c.repaint()
+    click(c, (origin.x+90, origin.y+40))
+    wait(h, lambda: bool(page.session.measurements))
+    assert next(iter(page.session.measurements.values())).provenance["candidate_id"] == ids[1]
+
+
 def test_embedded_reopen_from_trial_ui_and_final_plane_evidence(tmp_path):
     path = make_slide(tmp_path/"sample.fdmslide")
     project = tmp_path / "saved.fdmproj"

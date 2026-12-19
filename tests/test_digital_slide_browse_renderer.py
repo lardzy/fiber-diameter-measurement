@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter
 from PySide6.QtWidgets import QApplication
 
 from fdm.geometry import Point
@@ -835,6 +835,101 @@ def test_digital_slide_display_frame_respects_dpr_without_coordinate_drift(
         assert abs(roundtrip.y - 129.0) <= 1.0e-6
     finally:
         canvas.shutdown()
+        canvas.clear_document()
+        canvas.close()
+        store.close()
+
+
+def test_centerline_samples_only_current_native_field_in_slide_coordinates(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    manifest = DigitalSlideManifest(
+        version=1, width=300, height=240, viewport_width=100, viewport_height=80, focus_levels=[0, 1],
+    )
+    store = DigitalSlideStore.create(tmp_path / "trace.fdmslide", manifest)
+    for z, y in enumerate((30, 50)):
+        image = _tile_image(100, 80, "#181818")
+        painter = QPainter(image)
+        painter.fillRect(0, y - 6, 100, 13, QColor("#dddddd"))
+        painter.end()
+        for row in range(3):
+            for col in range(3):
+                store.write_tile(
+                    DigitalSlideTile(z_index=z, x=col * 100, y=row * 80, width=100, height=80),
+                    image, update_manifest=False,
+                )
+    store.write_manifest(manifest)
+    canvas = DigitalSlideCanvas()
+    canvas.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    canvas.resize(440, 360)
+    canvas.set_settings(AppSettings(digital_slide_render_cache_gib=0))
+    commits = []
+    canvas.lineCommitted.connect(lambda _id, _mode, payload: commits.append(payload))
+
+    def event(x, y, *, alt=False, kind=QMouseEvent.Type.MouseButtonPress):
+        position = canvas.image_to_widget(Point(x, y))
+        button = Qt.MouseButton.NoButton if kind == QMouseEvent.Type.MouseMove else Qt.MouseButton.LeftButton
+        return QMouseEvent(
+            kind, position, canvas.mapToGlobal(position.toPoint()), button, button,
+            Qt.KeyboardModifier.AltModifier if alt else Qt.KeyboardModifier.NoModifier,
+        )
+
+    try:
+        canvas.set_slide_document(
+            ImageDocument(id="trace", path=str(store.path), image_size=(300, 240), document_kind="digital_slide"),
+            store,
+        )
+        canvas.show()
+        canvas.fit_native_viewport()
+        canvas.set_focus_index(0)
+        canvas.center_on_image_point(Point(250, 200))
+        _wait_for(app, canvas.pixel_work_enabled)
+        assert canvas.mounted_image_origin() == Point(200, 160)
+        canvas.set_tool_mode("continuous_manual")
+        canvas.set_centerline_trace_enabled(True)
+        canvas.mousePressEvent(event(220, 192))
+        seed = canvas._drawing_polygon_points[0]
+        assert seed.x == pytest.approx(220, abs=2) and seed.y == pytest.approx(190, abs=1)
+        canvas.mouseMoveEvent(event(273, 190, kind=QMouseEvent.Type.MouseMove))
+        assert len(canvas._centerline_hover_preview_points) > 1
+        assert all(200 <= p.x < 300 and abs(p.y - 190) < 2 for p in canvas._centerline_hover_preview_points)
+        canvas.mousePressEvent(event(245, 190))
+        assert len(canvas._drawing_polygon_points) > 1
+        assert all(200 <= p.x < 300 and abs(p.y - 190) < 2 for p in canvas._drawing_polygon_points)
+        canvas.mouseDoubleClickEvent(event(278, 190, kind=QMouseEvent.Type.MouseButtonDblClick))
+        assert commits[-1]["polyline_px"][-1].x == pytest.approx(278, abs=2)
+        assert commits[-1]["debug_payload"]["valid_section_count"] > 0
+
+        canvas.mousePressEvent(event(250, 190))
+        assert canvas.extend_centerline_from_current_seed()
+        assert all(200 <= p.x < 300 and abs(p.y - 190) < 2 for p in canvas._drawing_polygon_points)
+        assert canvas.undo_last_continuous_segment()
+        canvas.mousePressEvent(event(250, 190))
+        canvas.mouseMoveEvent(event(275, 190, kind=QMouseEvent.Type.MouseMove))
+        assert canvas._centerline_hover_preview_points
+        canvas.set_focus_index(1)
+        assert not canvas._centerline_hover_preview_points
+        if not canvas.pixel_work_enabled():
+            assert not canvas.extend_centerline_from_current_seed()
+        assert len(canvas._drawing_polygon_points) == 1
+        assert canvas.undo_last_continuous_segment()
+        _wait_for(app, canvas.pixel_work_enabled)
+        canvas.mousePressEvent(event(250, 210, alt=True))
+        assert len(canvas._drawing_polygon_points) >= 2
+        assert all(200 <= p.x < 300 and abs(p.y - 210) < 2 for p in canvas._drawing_polygon_points)
+        assert canvas.undo_last_continuous_segment()
+
+        canvas.mousePressEvent(event(225, 210))
+        initial = canvas._drawing_polygon_points[0]
+        canvas.move_viewport_by(-100, 0)
+        _wait_for(app, canvas.pixel_work_enabled)
+        assert not canvas.extend_centerline_from_current_seed()
+        canvas.mouseMoveEvent(event(160, 210, kind=QMouseEvent.Type.MouseMove))
+        assert not canvas._centerline_hover_preview_points
+        canvas.mousePressEvent(event(160, 210))
+        assert canvas.commit_pending_path()
+        assert commits[-1]["polyline_px"] == [initial, Point(160, 210)]
+        assert "debug_payload" not in commits[-1]
+    finally:
         canvas.clear_document()
         canvas.close()
         store.close()

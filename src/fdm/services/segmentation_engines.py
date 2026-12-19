@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 import hashlib
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
+from queue import Empty, Queue
 import re
 import shutil
 import subprocess
 import tempfile
+from threading import Event, Thread
+import time
 import zipfile
 
 from fdm.settings import OfflineSegmentationEnginePack
@@ -52,6 +57,7 @@ class EngineSegmentedInstance:
     area_px: float
     score: float = 1.0
     label: str = ""
+    source: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -370,6 +376,36 @@ def _safe_folder_name(value: str) -> str:
     return token.strip("._-")[:160] or "engine-pack"
 
 
+def _engine_jsonl_loop(
+    proc: subprocess.Popen[bytes],
+    commands: Queue[bytes | None],
+    responses: Queue[dict[str, object] | None],
+) -> None:
+    """Own both pipe handles. Even a partial line must never block the caller."""
+    assert proc.stdin is not None and proc.stdout is not None
+    try:
+        with proc.stdin as stdin, proc.stdout as stdout:
+            while (line := commands.get()) is not None:
+                stdin.write(line)
+                stdin.flush()
+                for raw in stdout:
+                    if not raw.endswith(b"\n"):
+                        return
+                    try:
+                        parsed = json.loads(raw)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+                    if isinstance(parsed, dict):
+                        responses.put(parsed)
+                        break
+                else:
+                    return
+    except (OSError, ValueError):
+        pass
+    finally:
+        responses.put(None)
+
+
 class OfflineSegmentationEngineSession:
     """Isolated JSONL subprocess inference session for verified μSAM / SAM3 offline engine packs.
 
@@ -386,9 +422,21 @@ class OfflineSegmentationEngineSession:
     ) -> None:
         self._service = service
         self._record = record.normalized_copy()
-        self._timeout = max(5.0, float(timeout_seconds))
+        self._timeout = max(0.1, float(timeout_seconds))
         self._inspection: EnginePackInspection | None = None
-        self._process: subprocess.Popen[str] | None = None
+        self._process: subprocess.Popen[bytes] | None = None
+        self._commands: Queue[bytes | None] = Queue()
+        self._responses: Queue[dict[str, object] | None] = Queue()
+        self._stderr_tail: deque[bytes] = deque(maxlen=16)
+        self._cancelled = Event()
+
+    def request_cancel(self) -> None:
+        """Request cancellation from the UI. Only the worker touches the process."""
+        self._cancelled.set()
+
+    def _checkpoint(self) -> None:
+        if self._cancelled.is_set():
+            raise RuntimeError("已取消离线引擎推理。")
 
     @property
     def engine_id(self) -> str:
@@ -399,9 +447,12 @@ class OfflineSegmentationEngineSession:
         return self._process is not None and self._process.poll() is None
 
     def start(self) -> EnginePackInspection:
+        self._checkpoint()
         if self.is_running and self._inspection is not None:
             return self._inspection
+        self.close()
         inspection = self._service.inspect(self._record.path, managed=self._record.managed)
+        self._checkpoint()
         if inspection.record.manifest_sha256 != self._record.manifest_sha256:
             raise ValueError("离线引擎 manifest 已变化，请重新验证或重新导入。")
         if not inspection.inference_arguments:
@@ -419,18 +470,37 @@ class OfflineSegmentationEngineSession:
                 "CUDA_VISIBLE_DEVICES": "",
                 "FDM_ENGINE_DEVICE": "cpu",
                 "PYTHONUNBUFFERED": "1",
+                "PYTHONIOENCODING": "utf-8",
             }
         )
-        self._process = subprocess.Popen(
+        proc = subprocess.Popen(
             [str(inspection.python_path), *arguments],
             cwd=root,
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
         )
+        self._process = proc
+        # Never let verbose model loading fill the diagnostic pipe. Keep only
+        # bounded chunks even if an engine emits a single line without a newline.
+        tail: deque[bytes] = deque(maxlen=16)
+        self._stderr_tail = tail
+
+        def drain_stderr() -> None:
+            assert proc.stderr is not None
+            with proc.stderr:
+                while chunk := proc.stderr.read1(4096):
+                    tail.append(chunk)
+
+        Thread(target=drain_stderr, name="offline-engine-stderr", daemon=True).start()
+        self._commands, self._responses = Queue(), Queue()
+        Thread(
+            target=_engine_jsonl_loop,
+            args=(proc, self._commands, self._responses),
+            name="offline-engine-jsonl",
+            daemon=True,
+        ).start()
         self._inspection = inspection
         pong = self._send_command({"cmd": "ping"}, timeout_seconds=min(30.0, self._timeout))
         if not pong.get("ok"):
@@ -446,52 +516,27 @@ class OfflineSegmentationEngineSession:
         return bool(resp.get("ok", False))
 
     def _send_command(self, payload: dict[str, object], *, timeout_seconds: float | None = None) -> dict[str, object]:
-        if not self.is_running or self._process is None or self._process.stdin is None or self._process.stdout is None:
+        if not self.is_running:
             raise RuntimeError("离线引擎工作进程未运行。")
-        import select
-        import time
-
-        line = json.dumps(payload, ensure_ascii=False) + "\n"
-        try:
-            self._process.stdin.write(line)
-            self._process.stdin.flush()
-        except OSError as exc:
-            self.close()
-            raise RuntimeError(f"无法向离线引擎发送请求：{exc}") from exc
-
-        limit = max(2.0, float(timeout_seconds if timeout_seconds is not None else self._timeout))
+        self._commands.put((json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"))
+        limit = max(0.1, float(timeout_seconds if timeout_seconds is not None else self._timeout))
         deadline = time.monotonic() + limit
-        fd = self._process.stdout.fileno()
-        while time.monotonic() < deadline:
-            remaining = max(0.05, min(0.5, deadline - time.monotonic()))
-            if os.name != "nt":
-                ready, _, _ = select.select([fd], [], [], remaining)
-                if not ready:
-                    if self._process.poll() is not None:
-                        break
+        try:
+            while (remaining := deadline - time.monotonic()) > 0:
+                self._checkpoint()
+                try:
+                    response = self._responses.get(timeout=min(0.05, remaining))
+                except Empty:
                     continue
-            raw_line = self._process.stdout.readline()
-            if not raw_line:
-                if self._process.poll() is not None:
-                    break
-                continue
-            text = raw_line.strip()
-            if not text:
-                continue
-            try:
-                parsed = json.loads(text)
-                if isinstance(parsed, dict):
-                    return parsed
-            except json.JSONDecodeError:
-                continue
-        stderr_tail = ""
-        if self._process is not None and self._process.stderr is not None and self._process.poll() is not None:
-            try:
-                stderr_tail = self._process.stderr.read()[-1500:]
-            except OSError:
-                stderr_tail = ""
-        self.close()
-        raise RuntimeError(f"离线引擎响应超时或进程异常退出。{stderr_tail}".strip())
+                self._checkpoint()
+                if response is not None:
+                    return response
+                tail = b"".join(self._stderr_tail).decode("utf-8", errors="replace")[-1500:]
+                raise RuntimeError(f"离线引擎进程异常退出或未返回完整响应。{tail}".strip())
+            raise RuntimeError(f"离线引擎响应超时（{limit:g} 秒）。")
+        except RuntimeError:
+            self.close(force=True)
+            raise
 
     def infer(
         self,
@@ -508,7 +553,7 @@ class OfflineSegmentationEngineSession:
         from fdm.services.compute_budget import HEAVY_COMPUTE_BUDGET
 
         t0 = perf_counter()
-        with HEAVY_COMPUTE_BUDGET.slot(f"offline_engine:{self._record.engine_id}"):
+        with HEAVY_COMPUTE_BUDGET.slot(f"offline_engine:{self._record.engine_id}", self._checkpoint):
             self.start()
             req: dict[str, object] = {
                 "cmd": str(command),
@@ -536,14 +581,22 @@ class OfflineSegmentationEngineSession:
             if not isinstance(pts_raw, list) or len(pts_raw) < 3:
                 continue
             poly = tuple((float(p[0]), float(p[1])) for p in pts_raw if isinstance(p, (list, tuple)) and len(p) >= 2)
-            if len(poly) < 3:
+            area = float(item.get("area_px", 0.0) or 0.0)
+            score = float(item.get("score", 1.0) or 0.0)
+            if (
+                len(poly) < 3
+                or not all(math.isfinite(v) for pt in poly for v in pt)
+                or not math.isfinite(area)
+                or not math.isfinite(score)
+            ):
                 continue
             parsed_instances.append(
                 EngineSegmentedInstance(
                     polygon_px=poly,
-                    area_px=float(item.get("area_px", 0.0) or 0.0),
-                    score=float(item.get("score", 1.0) or 0.0),
+                    area_px=area,
+                    score=score,
                     label=str(item.get("label", "") or ""),
+                    source=str(item.get("source") or f"{self.engine_id}:{command}"),
                 )
             )
         return EngineInferenceResult(
@@ -556,25 +609,22 @@ class OfflineSegmentationEngineSession:
             metadata=resp.get("metadata") if isinstance(resp.get("metadata"), dict) else {},
         )
 
-    def close(self) -> None:
+    def close(self, *, force: bool = False) -> None:
         proc = self._process
         self._process = None
         if proc is None:
             return
-        try:
-            if proc.poll() is None and proc.stdin is not None:
-                proc.stdin.write(json.dumps({"cmd": "shutdown"}) + "\n")
-                proc.stdin.flush()
-                proc.wait(timeout=2.0)
-        except Exception:
-            pass
-        if proc.poll() is None:
-            proc.terminate()
+        if not force and proc.poll() is None:
+            self._commands.put(b'{"cmd":"shutdown"}\n')
+        self._commands.put(None)
+        if not force:
             try:
-                proc.wait(timeout=2.0)
+                proc.wait(timeout=0.2)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=2.0)
+                pass
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=2.0)
 
     def __enter__(self) -> "OfflineSegmentationEngineSession":
         self.start()

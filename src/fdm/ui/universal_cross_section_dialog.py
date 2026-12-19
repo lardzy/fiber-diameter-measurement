@@ -40,6 +40,7 @@ from fdm.services.cross_section_universal import (
     UniversalCrossSectionInstance,
     UniversalCrossSectionResult,
     UniversalCrossSectionService,
+    new_cross_sections,
 )
 from fdm.ui.theme import refresh_widget_theme
 
@@ -224,6 +225,7 @@ class _UniversalSegmentationWorker(QThread):
         cache_key: str,
         use_doc_mode: bool,
         doc_labeled: Sequence[tuple[str, Sequence[Point]]],
+        existing_areas: Sequence[list[list[Point]]],
         existing_doc_library: CrossSectionMaterialLibrary | None,
         saved_library: CrossSectionMaterialLibrary | None,
         use_saved_mode: bool,
@@ -238,6 +240,7 @@ class _UniversalSegmentationWorker(QThread):
         self._cache_key = cache_key
         self._use_doc_mode = bool(use_doc_mode)
         self._doc_labeled = list(doc_labeled)
+        self._existing_areas = existing_areas
         self._existing_doc_library = existing_doc_library
         self._saved_library = saved_library
         self._use_saved_mode = bool(use_saved_mode)
@@ -276,6 +279,11 @@ class _UniversalSegmentationWorker(QThread):
                 cancel_check=self._is_cancelled,
                 progress_callback=self._emit_progress,
             )
+            detected = len(result.instances)
+            result.instances = new_cross_sections(
+                result.instances, self._existing_areas, cancel_check=self._is_cancelled,
+            )
+            result.diagnostics["skipped_existing"] = detected - len(result.instances)
             if self._is_cancelled():
                 self.cancelled.emit()
                 return
@@ -299,6 +307,7 @@ class UniversalCrossSectionDialog(QDialog):
         image: QImage,
         cache_key: str = "",
         document_labeled_polygons: Sequence[tuple[str, Sequence[Point]]] = (),
+        existing_areas: Sequence[list[list[Point]]] = (),
         library_path: str | Path | None = None,
         service: UniversalCrossSectionService | None = None,
         auto_start: bool = True,
@@ -309,6 +318,7 @@ class UniversalCrossSectionDialog(QDialog):
         self._image = image
         self._cache_key = cache_key
         self._doc_labeled = list(document_labeled_polygons)
+        self._existing_areas = existing_areas
         self._library_path = Path(library_path) if library_path is not None else CrossSectionMaterialLibrary.default_path()
         self._service = service or UniversalCrossSectionService()
         self._saved_library = self._load_saved_library()
@@ -320,6 +330,7 @@ class UniversalCrossSectionDialog(QDialog):
         self._cancel_event = threading.Event()
         self._last_cancelled = False
         self._auto_start_pending = bool(auto_start)
+        self._pending_close: int | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 12, 14, 12)
@@ -470,7 +481,7 @@ class UniversalCrossSectionDialog(QDialog):
         root.addWidget(buttons)
 
         if auto_start:
-            QTimer.singleShot(0, self.run_segmentation)
+            QTimer.singleShot(0, self, self.run_segmentation)
 
     def _load_saved_library(self) -> CrossSectionMaterialLibrary:
         try:
@@ -555,7 +566,7 @@ class UniversalCrossSectionDialog(QDialog):
 
     def run_segmentation(self) -> None:
         self._auto_start_pending = False
-        if self.is_running():
+        if self._worker is not None or self._pending_close is not None:
             return
         self._last_cancelled = False
         self._cancel_event = threading.Event()
@@ -569,6 +580,7 @@ class UniversalCrossSectionDialog(QDialog):
             cache_key=self._cache_key,
             use_doc_mode=self._doc_mode_radio.isChecked(),
             doc_labeled=self._doc_labeled,
+            existing_areas=self._existing_areas,
             existing_doc_library=self._doc_library,
             saved_library=self._saved_library,
             use_saved_mode=self._lib_mode_radio.isChecked(),
@@ -639,21 +651,19 @@ class UniversalCrossSectionDialog(QDialog):
         self._worker = None
         if worker is not None:
             worker.deleteLater()
-
-    def _stop_worker(self, wait_ms: int = 5000) -> None:
-        worker = self._worker
-        if worker is not None and worker.isRunning():
-            self._cancel_event.set()
-            worker.wait(wait_ms)
-        self._worker = None
+        if self._pending_close is not None:
+            super().done(self._pending_close)
 
     def done(self, result: int) -> None:
-        self._stop_worker()
+        self._auto_start_pending = False
+        self._pending_close = result
+        if self._worker is not None:
+            # Keep the dialog and the QThread alive until the native call
+            # returns. Waiting on the UI thread would block cancellation.
+            self._cancel_event.set()
+            self.setEnabled(False)
+            return
         super().done(result)
-
-    def closeEvent(self, event) -> None:
-        self._stop_worker()
-        super().closeEvent(event)
 
     def _reclassify_live(self) -> None:
         threshold = self._conf_slider.value() / 100.0
@@ -719,8 +729,11 @@ class UniversalCrossSectionDialog(QDialog):
             self._summary_table.setItem(r_idx, 2, conf_item)
 
         mod_label = "亮场粘连分割" if self._result.modality == "brightfield" else "SEM/暗场通用分割"
+        skipped = self._result.diagnostics.get("skipped_existing", 0)
+        skip_text = f"，跳过已有记录 {skipped} 根" if skipped else ""
         self._status_label.setText(
-            f"{mod_label}完成：共检出 {len(instances)} 根（当前纳入 {len(self._included)} 根）· 耗时 {self._result.elapsed_ms:.0f} ms"
+            f"{mod_label}完成：共检出 {len(instances) + skipped} 根{skip_text}"
+            f"（当前纳入 {len(self._included)} 根）· 耗时 {self._result.elapsed_ms:.0f} ms"
         )
         if self._commit_button is not None:
             self._commit_button.setText(f"写入当前图 ({len(self._included)} 根)")

@@ -125,7 +125,7 @@ class BuildWindowsOnedirTests(unittest.TestCase):
 
     def test_dependency_probe_is_derived_from_inherited_runtime_profile(self) -> None:
         def find_spec(module_name: str):
-            if module_name in {"openpyxl", "torch"}:
+            if module_name in {"openpyxl", "httpx", "torch"}:
                 return None
             return object()
 
@@ -135,11 +135,11 @@ class BuildWindowsOnedirTests(unittest.TestCase):
         ):
             self.assertEqual(
                 check_windows_build_dependencies("core", root=PROJECT_ROOT),
-                ["openpyxl"],
+                ["openpyxl", "httpx"],
             )
             self.assertEqual(
                 check_windows_build_dependencies("full", root=PROJECT_ROOT),
-                ["openpyxl", "torch"],
+                ["openpyxl", "httpx", "torch"],
             )
 
     def test_build_blocks_before_pyinstaller_when_profile_dependency_is_missing(self) -> None:

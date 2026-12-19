@@ -682,6 +682,7 @@ class WorkbenchTaskRequest:
         compare=False,
         repr=False,
     )
+    follow_up_analysis: CopilotAnalysisAction | None = None
 
     def __post_init__(self) -> None:
         if not self.operations:
@@ -782,6 +783,9 @@ class WorkbenchTaskResult:
         repr=False,
     )
     parameter_input_step_index: int | None = None
+    follow_up_analysis: CopilotAnalysisAction | None = None
+    roi_applied: bool | None = None
+    output_roi_mask: NDArray[np.bool_] | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -798,6 +802,7 @@ class _TaskCompletion:
     )
     error: str | None = None
     cancelled: bool = False
+    output_roi_mask: NDArray[np.bool_] | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -805,6 +810,7 @@ class _WorkbenchExecutionOutput:
     raster: RasterPlane
     recipe: ImageProcessingRecipe
     output_semantic: RasterSemantic
+    output_roi_mask: NDArray[np.bool_] | None = field(default=None, compare=False, repr=False)
     parameter_input_raster: RasterPlane | None = None
     parameter_input_roi_mask: NDArray[np.bool_] | None = field(
         default=None,
@@ -850,6 +856,7 @@ class _ImageTaskRunnable(QRunnable):
                     raster=execution.raster,
                     recipe=execution.recipe,
                     output_semantic=execution.output_semantic,
+                    output_roi_mask=execution.output_roi_mask,
                     parameter_input_raster=(
                         execution.parameter_input_raster
                     ),
@@ -944,9 +951,11 @@ class ImageProcessingTaskController(QObject):
         roi_mask: NDArray[np.bool_] | None = None,
         secondary_images: Mapping[str, RasterPlane] | None = None,
         secondary_semantics: Mapping[str, RasterSemantic] | None = None,
+        follow_up_analysis: CopilotAnalysisAction | None = None,
     ) -> WorkbenchTaskRequest:
         return self._start(
             WorkbenchTaskKind.FINAL,
+            follow_up_analysis=follow_up_analysis,
             source_document_id=source_document_id,
             source=source,
             operations=operations,
@@ -993,6 +1002,7 @@ class ImageProcessingTaskController(QObject):
         secondary_images: Mapping[str, RasterPlane] | None,
         capture_step_input_index: int | None,
         secondary_semantics: Mapping[str, RasterSemantic] | None,
+        follow_up_analysis: CopilotAnalysisAction | None = None,
     ) -> WorkbenchTaskRequest:
         if self._closed:
             raise RuntimeError("图像处理任务控制器已经关闭")
@@ -1008,6 +1018,7 @@ class ImageProcessingTaskController(QObject):
         lane.generation += 1
         request = WorkbenchTaskRequest(
             kind=kind,
+            follow_up_analysis=follow_up_analysis,
             request_id=uuid4().hex,
             generation=lane.generation,
             source_document_id=str(source_document_id),
@@ -1089,6 +1100,9 @@ class ImageProcessingTaskController(QObject):
             elif completion.raster is not None:
                 result = WorkbenchTaskResult(
                     kind=request.kind,
+                    follow_up_analysis=request.follow_up_analysis,
+                    roi_applied=request.roi_mask is not None,
+                    output_roi_mask=completion.output_roi_mask,
                     request_id=request.request_id,
                     generation=request.generation,
                     source_document_id=request.source_document_id,
@@ -1283,6 +1297,7 @@ def _execute_workbench_request_with_metadata(
         raster=array_to_raster_plane(image),
         recipe=ImageProcessingRecipe.from_operations(executed_operations),
         output_semantic=validation.output_state.semantic,
+        output_roi_mask=working_roi_mask if request.follow_up_analysis is not None else None,
         parameter_input_raster=parameter_input_raster,
         parameter_input_roi_mask=parameter_input_roi_mask,
     )
@@ -3897,7 +3912,14 @@ class ImageProcessingWorkbench(QDialog):
         return LocalVlmConfig(enabled=False)
 
     def _is_ai_orchestrating(self) -> bool:
-        return self._ai_recipe_worker is not None and self._ai_recipe_worker.isRunning()
+        # Include the interval before start() and queued result delivery. A
+        # second recipe must not replace the worker before its finished slot.
+        return self._ai_recipe_worker is not None
+
+    def wait_for_recipe_stop(self, timeout_ms: int) -> bool:
+        """Join without pumping events during a main-window transition."""
+        worker = self._ai_recipe_worker
+        return worker is None or worker.wait(timeout_ms)
 
     def _on_ai_recipe_button_clicked(self) -> None:
         if self._is_ai_orchestrating():
@@ -3906,7 +3928,7 @@ class ImageProcessingWorkbench(QDialog):
             self.trigger_ai_recipe_orchestration()
 
     def trigger_ai_recipe_orchestration(self, goal: str | None = None) -> None:
-        if self._is_ai_orchestrating() or self._final_in_progress:
+        if self._shutdown_started or self._is_ai_orchestrating() or self._final_in_progress:
             return
         if self._contains_replay_only_steps():
             self._ai_status_label.setText("当前为旧版重放锁定配方，无法替换步骤。")
@@ -3916,6 +3938,8 @@ class ImageProcessingWorkbench(QDialog):
             self._ai_goal_edit.setText(goal)
         prompt = self._ai_goal_edit.text().strip() or "消除光照不均并增强纤维边缘对比度便于测径"
         self._ai_recipe_cancel_event = threading.Event()
+        self._pending_follow_up_analysis = None
+        self._ai_followup_analysis_btn.hide()
         self._ai_status_label.setText("正在分析图像质量并编排 FDM 算子步骤…")
         self._ai_status_label.setVisible(True)
 
@@ -3957,6 +3981,8 @@ class ImageProcessingWorkbench(QDialog):
         self._ai_status_label.setVisible(True)
 
     def _on_ai_recipe_ready(self, rec: CopilotRecipeRecommendation) -> None:
+        if self._shutdown_started or self._ai_recipe_cancel_event.is_set():
+            return
         self._last_ai_recommendation = rec
         self._pending_follow_up_analysis = rec.follow_up_analysis
         has_steps = rec.recipe is not None and bool(rec.recipe.operations)
@@ -3991,7 +4017,7 @@ class ImageProcessingWorkbench(QDialog):
 
     def _on_ai_followup_analysis_clicked(self) -> None:
         action = self._pending_follow_up_analysis
-        if action is None:
+        if action is None or self._shutdown_started or self._is_ai_orchestrating() or self._final_in_progress:
             return
         recipe = self.current_recipe() if self._steps else None
         self.followUpAnalysisRequested.emit(recipe, action)
@@ -4036,10 +4062,10 @@ class ImageProcessingWorkbench(QDialog):
         self._comparison_original = False
         self._commit_steps(normalized, selected_index=len(normalized) - 1)
 
-    def generate_derived_image(self) -> None:
+    def generate_derived_image(self, *, follow_up_analysis: CopilotAnalysisAction | None = None) -> None:
         """Start the same validated final task as the visible footer button."""
 
-        self._generate_derived_image()
+        self._generate_derived_image(follow_up_analysis=follow_up_analysis)
 
     def set_operation_steps(
         self, operations: tuple[ImageOperationSpec, ...], *, validate_complete: bool = False,
@@ -4385,9 +4411,7 @@ class ImageProcessingWorkbench(QDialog):
 
     def _begin_shutdown(self, *, dispose_when_idle: bool) -> None:
         self._preview_timer.stop()
-        if self._ai_recipe_worker is not None and self._ai_recipe_worker.isRunning():
-            self._ai_recipe_cancel_event.set()
-            self._ai_recipe_worker.wait(4000)
+        self._ai_recipe_cancel_event.set()
         if not self._shutdown_started:
             self._shutdown_started = True
             self._controller.close()
@@ -7079,8 +7103,8 @@ class ImageProcessingWorkbench(QDialog):
         )
         self.previewChanged.emit(result)
 
-    def _generate_derived_image(self) -> None:
-        if not self._steps or self._final_in_progress:
+    def _generate_derived_image(self, *, follow_up_analysis: CopilotAnalysisAction | None = None) -> None:
+        if not self._steps or self._final_in_progress or self._shutdown_started or self._is_ai_orchestrating():
             return
         try:
             prepared_steps = self._prepare_reference_flat_field_steps(
@@ -7116,6 +7140,7 @@ class ImageProcessingWorkbench(QDialog):
         self._update_actions()
         self._controller.start_final(
             source_document_id=self._source_document_id,
+            follow_up_analysis=follow_up_analysis,
             source=self._source,
             operations=prepared_steps,
             source_semantic=self._source_semantic,
@@ -7309,9 +7334,10 @@ class ImageProcessingWorkbench(QDialog):
         self._undo_button.setEnabled(bool(self._undo_stack) and editable)
         self._redo_button.setEnabled(bool(self._redo_stack) and editable)
         parameters_valid = not bool(self._parameter_error_message)
-        self._generate_button.setEnabled(
-            bool(self._steps) and not final_busy and parameters_valid
-        )
+        ai_busy = self._is_ai_orchestrating()
+        can_generate = not self._shutdown_started and not final_busy and not ai_busy and parameters_valid
+        self._ai_followup_analysis_btn.setEnabled(can_generate)
+        self._generate_button.setEnabled(bool(self._steps) and can_generate)
         self._save_recipe_button.setEnabled(
             bool(self._steps)
             and not final_busy
@@ -7343,7 +7369,6 @@ class ImageProcessingWorkbench(QDialog):
             )
         )
         self._add_step_button.setEnabled(not final_busy and not replay_only)
-        ai_busy = self._is_ai_orchestrating()
         self._ai_goal_edit.setEnabled(not final_busy and not replay_only and not ai_busy)
         self._ai_recipe_btn.setText("中断" if ai_busy else "编排")
         self._ai_recipe_btn.setEnabled(not final_busy and (ai_busy or not replay_only))

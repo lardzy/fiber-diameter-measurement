@@ -18,6 +18,10 @@ files included by those components.
 | Pillow | HPND; <https://github.com/python-pillow/Pillow/blob/main/LICENSE> |
 | tifffile | BSD-3-Clause; <https://github.com/cgohlke/tifffile/blob/master/LICENSE> |
 | openpyxl | MIT; <https://foss.heptapod.net/openpyxl/openpyxl/-/blob/branch/3.1/LICENCE.rst> |
+| HTTPX and HTTP Core | BSD-3-Clause · <https://github.com/encode/httpx> · <https://github.com/encode/httpcore> |
+| AnyIO and h11 | MIT · <https://github.com/agronholm/anyio> · <https://github.com/python-hyper/h11> |
+| certifi | MPL-2.0 · <https://github.com/certifi/python-certifi> |
+| idna | BSD-3-Clause · <https://github.com/kjd/idna> |
 | et_xmlfile | MIT; <https://foss.heptapod.net/openpyxl/et_xmlfile/-/blob/branch/default/LICENCE.rst> |
 | PyTorch | BSD-3-Clause; <https://github.com/pytorch/pytorch/blob/main/LICENSE> |
 | TorchVision | BSD-3-Clause; <https://github.com/pytorch/vision/blob/main/LICENSE> |

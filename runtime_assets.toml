@@ -11,7 +11,7 @@ ignored_untracked_prefixes = [
 
 [profiles.core]
 groups = ["microview"]
-required_python_modules = ["numpy", "cv2", "PIL", "openpyxl", "tifffile", "skimage", "scipy", "zlib_ng", "fdm._native._kernels"]
+required_python_modules = ["numpy", "cv2", "PIL", "openpyxl", "httpx", "tifffile", "skimage", "scipy", "zlib_ng", "fdm._native._kernels"]
 windows_required_python_modules = ["fdm._native._microview"]
 required_files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 features = [
@@ -126,8 +126,8 @@ target = "THIRD_PARTY_NOTICES.md"
 profile = "core"
 feature = "release-compliance"
 required = true
-size = 2908
-sha256 = "1843887cc3f0b26013a98ebb132fe99a48473382b3979b299de4674cec003299"
+size = 3255
+sha256 = "14a0f0fb9f6dd5adca4ff0b44d4ffde5850b084810eeff83f76491ab5befecde"
 license = "GPL-3.0-only"
 
 [[assets]]

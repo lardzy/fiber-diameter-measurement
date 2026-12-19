@@ -6,7 +6,7 @@ record until its source, field, calibration and latest presented frame pass.
 from __future__ import annotations
 
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -25,10 +25,20 @@ from .feedback import feedback_for_reason
 from .selection_retention import FieldEndCause, SelectionRetention
 from .evidence_options import measurement_evidence_points
 from .performance import LivePerformanceDiagnostics
+from .presentation import candidate_is_folded
 from .range_decisions import RangeDecision, RangeRuleStore, range_side, limits_identity
 
 
 _LOGGER = logging.getLogger(__name__)
+
+
+@dataclass
+class _CandidateFeatureJob:
+    context: dict
+    candidate_ids: set[str]
+    cancelled: threading.Event
+    future: Future
+    pending_records: dict[str, str] = field(default_factory=dict)
 
 
 def _frame_pixels(frame):
@@ -235,7 +245,14 @@ class LiveExperimentController(QObject):
         # can still receive completion from the asynchronous evidence writer.
         self.hold_measurement_results = False
         self.ai_triage_enabled = False
+        self.hide_folded_artifacts = True
         self._material_prototype_banks: dict[tuple[str, str], object] = {}
+        # Runtime-only descriptors keyed by ledger identity, never full frames.
+        # Keep undone entries available to redo without using them for scoring.
+        self._material_examples = {}
+        self._material_pool = None
+        self._material_job: _CandidateFeatureJob | None = None
+        self._retired_material_jobs = deque()
         self._poll_wake_lock = threading.Lock()
         self._poll_wake_pending = False
         self._completionAvailable.connect(self._drain_poll_wake, Qt.ConnectionType.QueuedConnection)
@@ -464,6 +481,7 @@ class LiveExperimentController(QObject):
         self.pending_classification.clear()
         self._cancel_confirmation()
         self._candidate_queue.clear()
+        self._cancel_material_job()
         self.candidates = []
         if self._automatic_context:
             if self._automatic is not None:
@@ -839,6 +857,8 @@ class LiveExperimentController(QObject):
         provenance = self.session.revised_measurement_provenance(record,
             diameter_um=record.diameter_um, material_id=material_id, operation="post_classification")
         self.session.edit_measurement(record.id, material_id=material_id, provenance=provenance)
+        if self._sync_material_examples():
+            self.candidatesChanged.emit(self.candidates)
         self.changed.emit()
         return record.id
 
@@ -1014,6 +1034,8 @@ class LiveExperimentController(QObject):
 
     def _poll_once(self):
         self.refresh_range_rules()
+        if self._material_job or self._retired_material_jobs:
+            self._poll_material_job()
         if self._motion_future and self._motion_future[1].done():
             epoch, future = self._motion_future
             self._motion_future = None
@@ -1174,8 +1196,8 @@ class LiveExperimentController(QObject):
             result.get("end"),
             record,
         )
-        if self._automatic_context and self.candidates:
-            self._refresh_candidate_material_suggestions(self._automatic_context)
+        if self._refresh_candidate_material_suggestions(self._automatic_context):
+            self.candidatesChanged.emit(self.candidates)
         self.recordAccepted.emit(record)
         self.changed.emit()
         return record
@@ -1895,6 +1917,7 @@ class LiveExperimentController(QObject):
                 self.discard_candidates()
 
     def discard_candidates(self):
+        self._cancel_material_job()
         self.cancel_candidate_submissions()
         if self._confirmation and self._confirmation["kind"] == "automatic":
             self._cancel_confirmation()
@@ -1917,6 +1940,27 @@ class LiveExperimentController(QObject):
             candidate.setdefault("ordinal", index + 1)
             candidate.setdefault("state", "available")
             candidate.setdefault("record_id", None)
+
+    def candidate_analysis_frame(self, row, key):
+        """Review the image that produced this candidate, even as preview advances."""
+        if not 0 <= row < len(self.candidates):
+            return None
+        candidate = self.candidates[row]
+        if candidate.get("candidate_id", id(candidate)) != key:
+            return None
+        context = self._automatic_context
+        if context is None:
+            # A standalone, unbatched review may only use its unchanged presentation.
+            token = self.presented
+            if ("candidate_id" not in candidate and token and token.field_epoch == self.field_epoch
+                    and token.frame is self.latest_frame):
+                return token.frame
+            return None
+        batch_id = context.get("batch_id")
+        if (not batch_id or not context.get("completed") or not self._automatic_current(context)
+                or not str(key).startswith(f"{batch_id}:")):
+            return None
+        return context["token"].frame
 
     def _material_prototype_bank(self, operator_id=None, direction=None):
         from fdm.services.diameter_candidate_triage import LongitudinalMaterialPrototypeBank
@@ -1941,6 +1985,9 @@ class LiveExperimentController(QObject):
         if not self.candidates:
             return
         if not enabled:
+            self._cancel_material_job()
+            if self._automatic_context:
+                self._automatic_context.pop("material_features", None)
             changed = False
             for cand in self.candidates:
                 if "ai_triage" in cand:
@@ -1952,64 +1999,158 @@ class LiveExperimentController(QObject):
             self._attach_candidate_triage(self._automatic_context)
             self.candidatesChanged.emit(self.candidates)
 
-    def _record_prototype_example(self, frame, start, end, record) -> bool:
+    def _record_prototype_example(self, frame, start, end, record, *, context=None, candidate_id=None) -> bool:
         if not self.ai_triage_enabled:
             return False
         frame_img = _frame_pixels(frame)
         if frame_img is None or not start or not end or not getattr(record, "material_id", None):
             return False
         try:
-            op = self.session.operators.get(record.operator_id)
-            mat_name = next(
-                (m.name for m in op.materials[record.direction] if m.id == record.material_id),
-                record.material_id,
-            ) if op else record.material_id
-            bank = self._material_prototype_bank(record.operator_id, record.direction)
-            bank.add_confirmed_example(
-                frame_img,
-                start,
-                end,
-                record.material_id,
-                mat_name,
-            )
+            if record.id in self._material_examples:
+                return False
+            job = self._material_job
+            if (job and context and context.get("batch_id") == job.context.get("batch_id")
+                    and candidate_id in job.candidate_ids):
+                # Reserve acceptance order, but never wait for or rerun in-flight inference.
+                self._material_examples[record.id] = None
+                job.pending_records[record.id] = candidate_id
+                return True
+            feature = (context or {}).get("material_features", {}).get(candidate_id)
+            if feature is None:
+                bank = self._material_prototype_bank(record.operator_id, record.direction)
+                feature = bank.encode_chords(frame_img, [(start, end)])[0]
+            # A row view of the batch matrix would keep all its neighbors alive.
+            self._material_examples[record.id] = feature.copy()
+            self._add_material_example(record, self._material_examples[record.id])
             return True
         except Exception:
             _LOGGER.warning("更新少样本材质原型失败（不影响正常计量入账）。", exc_info=True)
             return False
 
-    def _refresh_candidate_material_suggestions(self, context) -> bool:
-        if not self.ai_triage_enabled or not self.candidates or not context:
+    def _add_material_example(self, record, feature):
+        if not record.material_id or feature is None:
+            return
+        try:
+            material = self.session.material(record.material_id, operator_id=record.operator_id,
+                                             direction=record.direction)
+        except (KeyError, ValueError):
+            return  # A missing operator/category must never interfere with ledger history.
+        bank = self._material_prototype_bank(record.operator_id, record.direction)
+        bank.add_feature(feature, record.material_id, material.name)
+
+    def _sync_material_examples(self) -> bool:
+        """Project the session's current labels onto cached measurements in acceptance order."""
+        if not self._material_examples:
             return False
-        frame = getattr(context.get("token"), "frame", None)
+        for bank in self._material_prototype_banks.values():
+            bank.clear()
+        for record_id, feature in self._material_examples.items():
+            record = self.session.measurements.get(record_id)
+            if record is not None:
+                self._add_material_example(record, feature)
+        return self._refresh_candidate_material_suggestions(self._automatic_context)
+
+    @staticmethod
+    def _encode_candidate_features(bank, image, candidates, cancelled):
+        features = {}
+        for offset in range(0, len(candidates), 32):
+            if cancelled.is_set():
+                return {}
+            keys, chords = zip(*candidates[offset:offset + 32])
+            features.update(zip(keys, bank.encode_chords(image, chords)))
+        return features
+
+    def _cancel_material_job(self):
+        job, self._material_job = self._material_job, None
+        if not job:
+            return
+        if job.pending_records:
+            # Only committed record IDs survive a field change. Never publish the
+            # old batch's per-candidate predictions into a new field.
+            self._retired_material_jobs.append((job.future, job.pending_records))
+        else:
+            job.cancelled.set()
+            job.future.cancel()
+
+    def _prepare_candidate_features(self, context, bank, frame):
+        # The analysis frame and chord geometry are immutable within one batch.
+        self._cancel_material_job()
+        candidates = []
+        for candidate in self.candidates:
+            if candidate["ai_triage"].get("default_fold"):
+                continue
+            start = candidate.get("start") or candidate.get("p1")
+            end = candidate.get("end") or candidate.get("p2")
+            if start and end:
+                candidates.append((candidate["candidate_id"], (start, end)))
+        cancelled = threading.Event()
         image = _frame_pixels(frame)
-        if image is None:
+        if len(candidates) <= 8:
+            context["material_features"] = self._encode_candidate_features(bank, image, candidates, cancelled)
+            self._refresh_candidate_material_suggestions(context)
+            return
+        if self._material_pool is None:
+            self._material_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fdm-live-material")
+        lease = self.budget.acquire(frame, reserve_bytes=self._acquisition_reservation(frame))
+        try:
+            future = self._material_pool.submit(self._encode_candidate_features, bank, image, candidates, cancelled)
+        except BaseException:
+            self.budget.release(lease)
+            raise
+        self._material_job = _CandidateFeatureJob(context, {key for key, _ in candidates}, cancelled, future)
+        future.add_done_callback(lambda _: self.budget.release(lease))
+        future.add_done_callback(self._request_poll)
+
+    def _collect_material_features(self, future, pending_records):
+        try:
+            features = future.result()
+        except Exception:
+            _LOGGER.warning("提取候选材质特征失败，保留初筛结果。", exc_info=True)
+            features = {}
+        for record_id, candidate_id in pending_records.items():
+            if candidate_id in features:
+                self._material_examples[record_id] = features[candidate_id].copy()
+            else:
+                self._material_examples.pop(record_id, None)
+        return features
+
+    def _poll_material_job(self):
+        rebuild = refresh = False
+        while self._retired_material_jobs and self._retired_material_jobs[0][0].done():
+            future, pending_records = self._retired_material_jobs.popleft()
+            self._collect_material_features(future, pending_records)
+            rebuild = True
+        job = self._material_job
+        if job and job.future.done():
+            self._material_job = None
+            features = self._collect_material_features(job.future, job.pending_records)
+            rebuild |= bool(job.pending_records)
+            if self.ai_triage_enabled and self._automatic_current(job.context):
+                job.context["material_features"] = features
+                refresh = True
+        if rebuild:
+            changed = self._sync_material_examples()
+        else:
+            changed = refresh and self._refresh_candidate_material_suggestions(self._automatic_context)
+        if changed:
+            self.candidatesChanged.emit(self.candidates)
+
+    def _refresh_candidate_material_suggestions(self, context) -> bool:
+        if not self.ai_triage_enabled or not self.candidates or not context or context is not self._automatic_context:
+            return False
+        cache = context.get("material_features", {})
+        active = [c for c in self.candidates if c.get("state") != "accepted" and c.get("candidate_id") in cache]
+        if not active:
             return False
         bank = self._material_prototype_bank(context.get("operator_id"), context.get("direction"))
-        if bank.class_count() < 2:
-            return False
-        active_indices: list[int] = []
-        chords: list[tuple] = []
-        for idx, cand in enumerate(self.candidates):
-            if cand.get("state") != "available":
-                continue
-            triage = cand.get("ai_triage")
-            if isinstance(triage, dict) and triage.get("default_fold"):
-                continue
-            p1 = cand.get("start") or cand.get("p1")
-            p2 = cand.get("end") or cand.get("p2")
-            if p1 and p2:
-                active_indices.append(idx)
-                chords.append((p1, p2))
-        if not active_indices:
-            return False
         try:
-            preds = bank.predict_batch(image, chords)
+            preds = bank.predict_features([cache[c["candidate_id"]] for c in active])
         except Exception:
             _LOGGER.warning("刷新同视场少样本材质预分类建议失败。", exc_info=True)
-            return False
+            preds = [(None, None, None)] * len(active)
         updated = False
-        for idx, (mid, mname, conf) in zip(active_indices, preds):
-            triage = self.candidates[idx].get("ai_triage")
+        for candidate, (mid, mname, conf) in zip(active, preds):
+            triage = candidate.get("ai_triage")
             if not isinstance(triage, dict):
                 continue
             if (
@@ -2017,9 +2158,9 @@ class LiveExperimentController(QObject):
                 or triage.get("suggested_material_name") != mname
                 or triage.get("material_confidence") != conf
             ):
-                triage["suggested_material_id"] = mid
-                triage["suggested_material_name"] = mname
-                triage["material_confidence"] = conf
+                # The review model keeps shallow row snapshots for change detection.
+                candidate["ai_triage"] = dict(triage, suggested_material_id=mid,
+                                               suggested_material_name=mname, material_confidence=conf)
                 updated = True
         return updated
 
@@ -2037,13 +2178,10 @@ class LiveExperimentController(QObject):
                 (context or {}).get("operator_id"),
                 (context or {}).get("direction"),
             )
-            triages = triage_diameter_candidates(
-                image,
-                self.candidates,
-                material_prototypes=bank,
-            )
+            triages = triage_diameter_candidates(image, self.candidates)
             for candidate, triage in zip(self.candidates, triages):
                 candidate["ai_triage"] = triage
+            self._prepare_candidate_features(context, bank, frame)
         except Exception:
             # Never block automatic metrology if optional triage encounters unexpected frame formats.
             _LOGGER.warning("执行全图候选 AI 初筛失败（已保留原始候选）。", exc_info=True)
@@ -2062,7 +2200,7 @@ class LiveExperimentController(QObject):
                 if candidate.get("state") != state:
                     candidate["state"] = state
                     changed = True
-        if changed:
+        if self._sync_material_examples() or changed:
             self.candidatesChanged.emit(self.candidates)
         self.candidateStateChanged.emit()
 
@@ -2146,6 +2284,8 @@ class LiveExperimentController(QObject):
         self._ensure_candidate_ids()
         if any(self.candidates[index]["state"] != "available" for index in indices):
             raise ValueError("该候选已入账、正在核验或已排除，不能重复提交。")
+        if any(candidate_is_folded(self, self.candidates[index]) for index in indices):
+            raise ValueError("请先展开疑似伪影并核对后再确认。")
         confirmed = set(confirmed_out_of_range)
         if any(type(index) is not int or index not in indices for index in confirmed):
             raise ValueError("越限确认必须对应本次勾选的候选。")
@@ -2240,8 +2380,10 @@ class LiveExperimentController(QObject):
                 original.get("start"),
                 original.get("end"),
                 record,
+                context=context,
+                candidate_id=original["candidate_id"],
             )
-        self._refresh_candidate_material_suggestions(context)
+        self._refresh_candidate_material_suggestions(self._automatic_context)
         for record, (_, result) in zip(records, intents):
             if result.get("_candidate_point_selection") and record.field_id == self.field_id:
                 self.selection_retention.remember(record)
@@ -2313,6 +2455,11 @@ class LiveExperimentController(QObject):
         self._performance.stop()
         self.end_field("试验工作区已关闭", record_end=record_end)
         self._closed = True
+        if self._material_pool is not None:
+            self._material_pool.shutdown(wait=True, cancel_futures=True)
+            self._retired_material_jobs.clear()
+        self._material_examples.clear()
+        self._material_prototype_banks.clear()
         self._manual_pool.shutdown(wait=True, cancel_futures=False)
         for intent, _ in self._jobs:
             self.budget.release(intent.lease)

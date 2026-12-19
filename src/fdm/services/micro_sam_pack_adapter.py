@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 
 from fdm.services.segmentation_engines import ENGINE_MANIFEST_KIND
 
@@ -199,13 +200,29 @@ def build_micro_sam_onnx_pack(
     dec_src = Path(decoder_onnx).expanduser().resolve()
     enc_dst = dest / "encoder.onnx"
     dec_dst = dest / "decoder.onnx"
-    for src, dst in ((enc_src, enc_dst), (dec_src, dec_dst)):
-        if dst.exists() or dst.is_symlink():
-            dst.unlink()
-        if symlink_weights:
-            dst.symlink_to(src)
-        else:
-            shutil.copy2(src, dst)
+    weights = ((enc_src, enc_dst), (dec_src, dec_dst))
+    # In-place packaging is valid. Check both sources before touching either
+    # destination, including crossed paths and links to the original weights.
+    for src, target in weights:
+        if not src.is_file():
+            raise FileNotFoundError(src)
+        for name in ("encoder.onnx", "decoder.onnx", "python", "diagnostic.py", "worker.py", "engine.json"):
+            output = dest / name
+            if output != target and output.exists() and output.samefile(src):
+                raise ValueError(f"引擎包输出文件会覆盖原始权重：{output}")
+    with tempfile.TemporaryDirectory(dir=dest) as tmp:
+        staged = []
+        for src, dst in weights:
+            if dst.exists() and dst.samefile(src):
+                continue
+            pending = Path(tmp) / dst.name
+            if symlink_weights:
+                pending.symlink_to(src)
+            else:
+                shutil.copy2(src, pending)
+            staged.append((pending, dst))
+        for pending, dst in staged:
+            pending.replace(dst)
 
     py_exec = str(
         Path(python_executable).expanduser().absolute()
@@ -213,7 +230,7 @@ def build_micro_sam_onnx_pack(
         else Path(sys.executable).absolute()
     )
     py_wrapper = dest / "python"
-    py_wrapper.write_text(f'#!/bin/sh\nexec {json.dumps(py_exec)} "$@"\n', encoding="utf-8")
+    py_wrapper.write_text(f'#!/bin/sh\nexec {json.dumps(py_exec, allow_nan=False)} "$@"\n', encoding="utf-8")
     py_wrapper.chmod(0o755)
 
     diag_path = dest / "diagnostic.py"
@@ -238,5 +255,7 @@ def build_micro_sam_onnx_pack(
             {"path": "worker.py", "sha256": _sha256(worker_path)},
         ],
     }
-    (dest / "engine.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    (dest / "engine.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8",
+    )
     return dest

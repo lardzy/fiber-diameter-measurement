@@ -227,13 +227,6 @@ def extract_aligned_fiber_patch(
     patch_size: int = 96,
 ) -> np.ndarray:
     """Extract an axis-aligned RGB patch centered on a diameter chord (fiber runs vertically)."""
-    if image_bgr_or_gray.ndim == 2:
-        rgb = cv2.cvtColor(image_bgr_or_gray, cv2.COLOR_GRAY2RGB)
-    elif image_bgr_or_gray.shape[2] == 4:
-        rgb = cv2.cvtColor(image_bgr_or_gray, cv2.COLOR_BGRA2RGB)
-    else:
-        rgb = cv2.cvtColor(image_bgr_or_gray, cv2.COLOR_BGR2RGB)
-
     p1 = np.array(start, dtype=np.float64)
     p2 = np.array(end, dtype=np.float64)
     vec = p2 - p1
@@ -246,13 +239,18 @@ def extract_aligned_fiber_patch(
     mat = cv2.getRotationMatrix2D((float(mid[0]), float(mid[1])), angle_deg, scale)
     mat[0, 2] += patch_size * 0.5 - mid[0]
     mat[1, 2] += patch_size * 0.5 - mid[1]
-    return cv2.warpAffine(
-        rgb,
+    # Channel reordering commutes with the affine transform. Only convert
+    # this chord's small patch, not the entire camera frame for each fiber.
+    patch = cv2.warpAffine(
+        image_bgr_or_gray,
         mat,
         (patch_size, patch_size),
         flags=cv2.INTER_LINEAR,
         borderMode=cv2.BORDER_REPLICATE,
     )
+    if patch.ndim == 2:
+        return cv2.cvtColor(patch, cv2.COLOR_GRAY2RGB)
+    return cv2.cvtColor(patch, cv2.COLOR_BGRA2RGB if patch.shape[2] == 4 else cv2.COLOR_BGR2RGB)
 
 
 def _extract_longitudinal_signal_descriptor(aligned_patch_rgb: np.ndarray) -> np.ndarray:
@@ -363,8 +361,15 @@ class LongitudinalMaterialPrototypeBank:
     ) -> None:
         if not material_id:
             return
-        patch = extract_aligned_fiber_patch(image, start, end)
-        vec = self._encode_patches([patch])[0]
+        vec = self.encode_chords(image, [(start, end)])[0]
+        self.add_feature(vec, material_id, material_name)
+
+    def encode_chords(
+        self, image: np.ndarray, chords: Sequence[tuple[Sequence[float], Sequence[float]]]
+    ) -> np.ndarray:
+        return self._encode_patches([extract_aligned_fiber_patch(image, s, e) for s, e in chords])
+
+    def add_feature(self, vec: np.ndarray, material_id: str, material_name: str = "") -> None:
         self.material_names[material_id] = material_name or material_id
         bucket = self._samples.setdefault(material_id, [])
         bucket.append(vec)
@@ -380,8 +385,14 @@ class LongitudinalMaterialPrototypeBank:
     ) -> list[tuple[str | None, str | None, float | None]]:
         if self.class_count() < 2 or not chords:
             return [(None, None, None)] * len(chords)
-        patches = [extract_aligned_fiber_patch(image, s, e) for s, e in chords]
-        feats = self._encode_patches(patches)
+        return self.predict_features(self.encode_chords(image, chords), min_confidence=min_confidence)
+
+    def predict_features(
+        self, features: Sequence[np.ndarray] | np.ndarray, *, min_confidence: float = 0.56,
+    ) -> list[tuple[str | None, str | None, float | None]]:
+        if self.class_count() < 2 or len(features) == 0:
+            return [(None, None, None)] * len(features)
+        feats = np.asarray(features)
         class_ids = [cid for cid, vecs in self._samples.items() if vecs]
         centroids = np.stack([_l2_normalize(np.mean(self._samples[cid], axis=0)) for cid in class_ids], axis=0)
         # Local Jev-style single-step calibrated cosine logit scoring
@@ -391,7 +402,7 @@ class LongitudinalMaterialPrototypeBank:
         exps = np.exp(logits)
         probs = exps / np.maximum(1e-12, np.sum(exps, axis=1, keepdims=True))
         results: list[tuple[str | None, str | None, float | None]] = []
-        for row_idx in range(len(chords)):
+        for row_idx in range(len(feats)):
             best_i = int(np.argmax(probs[row_idx]))
             conf = float(probs[row_idx, best_i])
             if conf >= min_confidence:

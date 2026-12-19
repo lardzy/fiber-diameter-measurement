@@ -8,6 +8,7 @@ from PySide6.QtGui import QColor, QPainter, QPen
 
 from fdm.geometry import Point
 from fdm.live_experiment.frames import PresentedFrameToken, frame_from_qimage
+from fdm.live_experiment.presentation import candidate_is_folded
 from fdm.ui.digital_slide_canvas import DigitalSlideCanvas
 from fdm.ui.trial_slide_marks import SlideMarks
 from fdm.ui.view_transform import CanvasZoomMode
@@ -306,7 +307,7 @@ class TrialSlideCanvas(DigitalSlideCanvas):
                 origin = self.viewport_origin()
                 for j, candidate in enumerate(ctrl.candidates):
                     state = candidate.get("state", "available")
-                    if state not in ("available", "confirming"):
+                    if state not in ("available", "confirming") or candidate_is_folded(ctrl, candidate):
                         continue
                     points = [self.image_to_widget(Point(origin.x+a, origin.y+b))
                               for a, b in (candidate["start"], candidate["end"])]

@@ -37,6 +37,7 @@ from PySide6.QtGui import QImage
 
 from fdm.geometry import Line, Point
 from fdm.image_processing_models import ImageOperationSpec, ImageProcessingRecipe
+from fdm.units import millimeters_per_unit
 from fdm.services.image_processing import (
     ImageOperation,
     ImageOperationRequest,
@@ -538,6 +539,7 @@ class MicroscopyMetadataResult:
     source: str = "offline_fallback"
     latency_ms: float = 0.0
     notes: str = ""
+    scale_warning: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -986,6 +988,14 @@ def _normalize_unit(value: Any) -> str | None:
     return None
 
 
+def _scale_pair(value: Any, unit: Any) -> tuple[float, str] | None:
+    length = _parse_optional_float(value)
+    normalized = _normalize_unit(unit)
+    if length is None or length <= 0 or normalized is None:
+        return None
+    return length, normalized
+
+
 def parse_microscopy_metadata(
     image: QImage | np.ndarray,
     config: LocalVlmConfig | None = None,
@@ -1016,8 +1026,7 @@ def parse_microscopy_metadata(
             float(bar_det.line_px.end.y),
         )
         bar_len_px = float(bar_det.pixel_length)
-        offline_val = bar_det.actual_length
-        offline_unit = _normalize_unit(bar_det.unit)
+        offline_val, offline_unit = _scale_pair(bar_det.actual_length, bar_det.unit) or (None, None)
         offline_text = str(bar_det.raw_label or "")
 
     # Heuristic modality guess from border luminance / saturation
@@ -1091,9 +1100,27 @@ def parse_microscopy_metadata(
     mode = str(parsed.get("instrument_mode") or inferred_mode).strip() or inferred_mode
     raw_footer = str(parsed.get("raw_footer_text") or offline_text).strip()
 
-    # Fuse VLM semantic OCR with offline pixel-accurate scale bar endpoints
-    final_val = vlm_val if (vlm_val is not None and vlm_val > 0) else offline_val
-    final_unit = vlm_unit or offline_unit
+    # Share only the bar geometry across detectors. The physical length and
+    # unit must come from the same reading, even for a partial VLM response.
+    scale_warning = ""
+    if vlm_val is not None and vlm_val > 0 and vlm_unit is not None:
+        final_val, final_unit = vlm_val, vlm_unit
+        if offline_val is not None and offline_unit is not None:
+            offline_factor = millimeters_per_unit(offline_unit)
+            vlm_factor = millimeters_per_unit(vlm_unit)
+            if offline_factor is None or vlm_factor is None or not np.isclose(
+                offline_val * offline_factor, vlm_val * vlm_factor, rtol=1e-6, atol=0,
+            ):
+                scale_warning = (
+                    f"离线识别为 {offline_val:g} {offline_unit}，模型识别为 {vlm_val:g} {vlm_unit}。"
+                    "当前采用模型读数，请对照原图核对长度和单位后再标定。"
+                )
+    else:
+        final_val, final_unit = offline_val, offline_unit
+        if offline_val is not None and (vlm_val is not None or vlm_unit is not None):
+            scale_warning = (
+                f"模型未能完整识别比例尺，当前采用离线读数 {offline_val:g} {offline_unit}，请核对原图。"
+            )
     if bar_line is None and final_val is not None and final_unit is not None:
         geom = detect_best_scale_bar_geometry(qimg, min_score=0.80)
         if geom is not None:
@@ -1122,7 +1149,8 @@ def parse_microscopy_metadata(
         raw_footer_text=raw_footer,
         source=src,
         latency_ms=round(elapsed_ms, 1),
-        notes=notes,
+        notes=f"{notes}\n{scale_warning}" if scale_warning else notes,
+        scale_warning=scale_warning,
     )
 
 
@@ -1445,14 +1473,11 @@ def build_scale_bar_detection_from_metadata(
     x1, y1, x2, y2 = meta.scale_line_px
     x_lo, x_hi = min(x1, x2), max(x1, x2)
     y_mid = 0.5 * (y1 + y2)
-    canonical_unit = {"μm": "um", "µm": "um", "um": "um", "nm": "nm", "mm": "mm", "cm": "cm"}.get(
-        str(meta.scale_unit or "um").strip(),
-        "um",
-    )
-    display_unit = "μm" if canonical_unit == "um" else canonical_unit
+    actual_length, display_unit = _scale_pair(meta.scale_value, meta.scale_unit) or (None, "μm")
+    canonical_unit = "um" if display_unit == "μm" else display_unit
     raw_label = (
-        f"{meta.scale_value:g} {display_unit}"
-        if meta.scale_value is not None
+        f"{actual_length:g} {display_unit}"
+        if actual_length is not None
         else (meta.raw_footer_text or "")
     )
     pad_x = max(28, int(round((x_hi - x_lo) * 0.18)))
@@ -1464,15 +1489,16 @@ def build_scale_bar_detection_from_metadata(
     return ScaleBarDetectionResult(
         line_px=Line(Point(float(x_lo), float(y_mid)), Point(float(x_hi), float(y_mid))),
         pixel_length=float(meta.scale_length_px),
-        actual_length=float(meta.scale_value) if meta.scale_value is not None else None,
+        actual_length=actual_length,
         unit=canonical_unit,
         raw_label=raw_label,
-        confidence=0.94 if meta.scale_value is not None else 0.78,
+        confidence=0.94 if actual_length is not None and not meta.scale_warning else 0.78,
         has_end_ticks=False,
         polarity="bright" if meta.instrument_mode.upper() in {"SEM", "ESEM"} else "dark",
         roi_bbox=(rx0, ry0, rx1, ry1),
         debug_payload={
             "source": meta.source,
+            "scale_warning": meta.scale_warning,
             "center_x_span": (round(float(x_lo), 3), round(float(x_hi), 3)),
             "microscopy_metadata": {
                 "instrument_mode": meta.instrument_mode,

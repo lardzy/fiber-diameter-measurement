@@ -513,7 +513,11 @@ class DetectedScaleBarDialog(QDialog):
         layout.setSpacing(8)
         summary_label = QLabel(self)
         summary_label.setWordWrap(True)
-        if detection.actual_length is not None and detection.raw_label:
+        if scale_warning := detection.debug_payload.get("scale_warning"):
+            summary_label.setText(str(scale_warning))
+            summary_label.setProperty("statusTone", "warning")
+            refresh_widget_theme(summary_label)
+        elif detection.actual_length is not None and detection.raw_label:
             summary_label.setText(
                 f"已识别比例尺“{detection.raw_label}”（置信度 {detection.confidence:.0%}），请核对起止端点像素位置："
             )

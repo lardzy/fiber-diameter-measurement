@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import threading
 import time
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QKeyEvent, QPainter, QPen, QPixmap
@@ -80,8 +80,10 @@ class CopilotWorkspaceContext:
     selected_measurement_id: str | None = None
     selected_measurement_label: str = ""
     selected_measurement_crop: QImage | None = None
+    selected_measurement_outside_view: bool = False
     selected_triage_info: dict[str, Any] = field(default_factory=dict)
     roi_summary: str = ""
+    source_signature: tuple[object, ...] = ()
 
     def has_image(self) -> bool:
         return self.image is not None and not self.image.isNull()
@@ -232,6 +234,7 @@ class _CopilotTaskWorker(QThread):
         prompt: str,
         config: LocalVlmConfig,
         cancel_event: threading.Event,
+        source_signature: tuple[object, ...] = (),
         context_summary: str = "",
         history: tuple[tuple[str, str], ...] = (),
         anomaly_crop: QImage | None = None,
@@ -242,6 +245,7 @@ class _CopilotTaskWorker(QThread):
     ) -> None:
         super().__init__(parent)
         self._intent = intent
+        self.source_signature = source_signature
         self._image = image.copy()
         self._prompt = prompt
         self._config = config.normalized()
@@ -378,6 +382,7 @@ class LocalVlmCopilotPanel(QWidget):
     saveMetadataOnlyRequested = Signal(object)  # MicroscopyMetadataResult
     locateMeasurementRequested = Signal(str)  # measurement_id
     configChanged = Signal(object)  # LocalVlmConfig
+    taskContextRequested = Signal()
 
     def __init__(
         self,
@@ -386,6 +391,7 @@ class LocalVlmCopilotPanel(QWidget):
         config: LocalVlmConfig | None = None,
         ai_models_dir: str | None = None,
         managed_server: ManagedLocalVlmServer | None = None,
+        source_signature_provider: Callable[[], tuple[object, ...]] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("localVlmCopilotPanel")
@@ -399,6 +405,8 @@ class LocalVlmCopilotPanel(QWidget):
         self._last_start_result: ManagedVlmStartResult | None = None
 
         self._context = CopilotWorkspaceContext()
+        self._source_signature_provider = source_signature_provider
+        self._source_actions: list[tuple[QPushButton, tuple[object, ...]]] = []
         self._qa_history: list[tuple[str, str]] = []
         self._card_widgets: list[QWidget] = []
         self._last_recommendation: CopilotRecipeRecommendation | None = None
@@ -838,10 +846,44 @@ class LocalVlmCopilotPanel(QWidget):
         return self._context
 
     def set_workspace_context(self, context: CopilotWorkspaceContext) -> None:
+        if not context.source_signature and context.has_image():
+            context.source_signature = (context.document_name, context.image.cacheKey())
+        if self._context.source_signature != context.source_signature:
+            self._qa_history.clear()
         self._context = context
+        self.refresh_source_actions()
         self._sync_context_strip()
         self._rebuild_quick_chips()
         self._sync_interaction_enabled()
+
+    def _active_source(self) -> tuple[object, ...]:
+        if self._source_signature_provider is not None:
+            return self._source_signature_provider()
+        return self._context.source_signature
+
+    def refresh_source_actions(self) -> None:
+        if not self._source_actions:
+            return
+        active = self._active_source()
+        for button, signature in self._source_actions:
+            current = signature == active
+            if button.isEnabled() != current:
+                button.setEnabled(current)
+                button.setToolTip("" if current else "请切回分析时的原图、视场和焦层，或重新分析。")
+
+    def _bind_source_action(self, button: QPushButton, callback: Callable[[], None]) -> None:
+        # A queued click may arrive before the next inspector/viewport refresh.
+        signature = self._context.source_signature
+        self._source_actions.append((button, signature))
+
+        def invoke() -> None:
+            if signature != self._active_source():
+                self.refresh_source_actions()
+                self._append_notice_card("当前图像、视场或焦层已变化，请重新分析。", tone="warning")
+                return
+            callback()
+
+        button.clicked.connect(invoke)
 
     def _sync_context_strip(self) -> None:
         ctx = self._context
@@ -984,7 +1026,13 @@ class LocalVlmCopilotPanel(QWidget):
         measurement_label: str = "",
         question: str = "",
     ) -> None:
-        target_image = crop if (crop is not None and not crop.isNull()) else self._context.image
+        if crop is None or crop.isNull():
+            self.taskContextRequested.emit()
+            if self._context.selected_measurement_outside_view:
+                self._append_notice_card("请先定位到选中测量所在的切片视场，再执行复核。", tone="warning")
+                return
+            crop = None
+        target_image = crop if crop is not None else self._context.image
         if target_image is None or target_image.isNull():
             self._append_notice_card("请先打开图像或选中待复核纤维后再执行异常复核。", tone="warning")
             return
@@ -994,7 +1042,7 @@ class LocalVlmCopilotPanel(QWidget):
             else (self._context.selected_measurement_crop or target_image)
         )
         eff_triage = dict(triage_info) if isinstance(triage_info, Mapping) else dict(self._context.selected_triage_info)
-        eff_mid = measurement_id if measurement_id is not None else self._context.selected_measurement_id
+        eff_mid = measurement_id if crop is not None else measurement_id or self._context.selected_measurement_id
         eff_label = measurement_label or self._context.selected_measurement_label
         prompt = str(question or "").strip() or (
             f"复核测量对象：{eff_label}" if eff_label else "复核当前局部视野是否存在异常误检"
@@ -1020,9 +1068,14 @@ class LocalVlmCopilotPanel(QWidget):
         measurement_id: str | None = None,
         measurement_label: str = "",
     ) -> None:
-        if self._task_worker is not None and self._task_worker.isRunning():
+        if self._task_worker is not None:
             self._append_notice_card("当前已有分析任务正在执行，请等待完成或先点击“中断”。", tone="warning")
             return
+        if image_override is None:
+            self.taskContextRequested.emit()
+            if intent == CopilotIntentKind.ANOMALY_REVIEW and self._context.selected_measurement_outside_view:
+                self._append_notice_card("请先定位到选中测量所在的切片视场，再执行复核。", tone="warning")
+                return
         active_image = image_override if (image_override is not None and not image_override.isNull()) else self._context.image
         if active_image is None or active_image.isNull():
             self._append_notice_card("当前没有可分析的活动图像。", tone="warning")
@@ -1035,6 +1088,7 @@ class LocalVlmCopilotPanel(QWidget):
 
         worker = _CopilotTaskWorker(
             intent=intent,
+            source_signature=self._context.source_signature,
             image=active_image,
             prompt=prompt,
             config=self.current_config(),
@@ -1043,7 +1097,7 @@ class LocalVlmCopilotPanel(QWidget):
             history=tuple(self._qa_history[-4:]),
             anomaly_crop=anomaly_crop or self._context.selected_measurement_crop,
             anomaly_triage_info=anomaly_triage_info if anomaly_triage_info is not None else self._context.selected_triage_info,
-            measurement_id=measurement_id if measurement_id is not None else self._context.selected_measurement_id,
+            measurement_id=measurement_id if image_override is not None else self._context.selected_measurement_id,
             measurement_label=measurement_label or self._context.selected_measurement_label,
             parent=self,
         )
@@ -1083,6 +1137,14 @@ class LocalVlmCopilotPanel(QWidget):
         self._busy_label.setText(message)
 
     def _on_task_completed(self, kind: str, payload: dict[str, Any]) -> None:
+        worker = self.sender()
+        if isinstance(worker, _CopilotTaskWorker):
+            if worker is not self._task_worker or self._task_cancel_event.is_set():
+                return
+            if (worker.source_signature != self._context.source_signature
+                    or worker.source_signature != self._active_source()):
+                self._append_notice_card("分析期间图像、视场或焦层已变化，已丢弃旧结果。", tone="warning")
+                return
         if kind == "recipe":
             rec: CopilotRecipeRecommendation = payload["recommendation"]
             exec_res: CopilotRecipeExecution = payload["execution"]
@@ -1121,14 +1183,16 @@ class LocalVlmCopilotPanel(QWidget):
         self._append_notice_card(message, tone="error")
 
     def _on_task_thread_done(self) -> None:
-        worker = self._task_worker
-        self._task_worker = None
+        worker = self.sender()
+        if worker is self._task_worker:
+            self._task_worker = None
         if worker is not None:
             worker.deleteLater()
         self._sync_interaction_enabled()
 
     # ── Feed & Action Card Builders ──
     def clear_feed(self) -> None:
+        self._source_actions.clear()
         for w in self._card_widgets:
             self._feed_layout.removeWidget(w)
             w.hide()
@@ -1314,10 +1378,8 @@ class LocalVlmCopilotPanel(QWidget):
             run_btn.setObjectName("copilotCardBtn")
             run_btn.setProperty("emphasis", "primary")
             refresh_widget_theme(run_btn)
-            run_btn.clicked.connect(
-                lambda _c=False, r=rec.recipe, ex=exec_res, a=analysis: self._emit_run_analysis_workflow(
-                    r, ex, a, status_note
-                )
+            self._bind_source_action(
+                run_btn, lambda: self._emit_run_analysis_workflow(rec.recipe, exec_res, analysis, status_note),
             )
             vbox.addWidget(run_btn)
 
@@ -1326,13 +1388,13 @@ class LocalVlmCopilotPanel(QWidget):
                 row2.setSpacing(6)
                 wb_btn = QPushButton("载入工作台微调", card)
                 wb_btn.setObjectName("copilotCardBtn")
-                wb_btn.clicked.connect(lambda _c=False, r=rec.recipe: self._emit_open_workbench(r, status_note))
+                self._bind_source_action(wb_btn, lambda: self._emit_open_workbench(rec.recipe, status_note))
                 row2.addWidget(wb_btn, 1)
 
                 derived_btn = QPushButton("仅生成派生图", card)
                 derived_btn.setObjectName("copilotCardBtn")
-                derived_btn.clicked.connect(
-                    lambda _c=False, r=rec.recipe, ex=exec_res: self._emit_create_derived(r, ex, status_note)
+                self._bind_source_action(
+                    derived_btn, lambda: self._emit_create_derived(rec.recipe, exec_res, status_note),
                 )
                 row2.addWidget(derived_btn, 1)
                 vbox.addLayout(row2)
@@ -1354,13 +1416,13 @@ class LocalVlmCopilotPanel(QWidget):
             wb_btn.setObjectName("copilotCardBtn")
             wb_btn.setProperty("emphasis", "primary")
             refresh_widget_theme(wb_btn)
-            wb_btn.clicked.connect(lambda _c=False, r=rec.recipe: self._emit_open_workbench(r, status_note))
+            self._bind_source_action(wb_btn, lambda: self._emit_open_workbench(rec.recipe, status_note))
             row1.addWidget(wb_btn, 1)
 
             derived_btn = QPushButton("直接生成派生图", card)
             derived_btn.setObjectName("copilotCardBtn")
-            derived_btn.clicked.connect(
-                lambda _c=False, r=rec.recipe, ex=exec_res: self._emit_create_derived(r, ex, status_note)
+            self._bind_source_action(
+                derived_btn, lambda: self._emit_create_derived(rec.recipe, exec_res, status_note),
             )
             row1.addWidget(derived_btn, 1)
             vbox.addLayout(row1)
@@ -1381,7 +1443,7 @@ class LocalVlmCopilotPanel(QWidget):
 
     def _emit_run_analysis_workflow(
         self,
-        recipe: ImageProcessingRecipe,
+        recipe: ImageProcessingRecipe | None,
         exec_res: CopilotRecipeExecution,
         analysis: CopilotAnalysisAction,
         status_note: QLabel,
@@ -1450,6 +1512,12 @@ class LocalVlmCopilotPanel(QWidget):
         summary_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         vbox.addWidget(summary_lbl)
 
+        if warning := getattr(meta, "scale_warning", ""):
+            warning_lbl = QLabel(warning, card)
+            warning_lbl.setWordWrap(True)
+            warning_lbl.setStyleSheet(f"color: {semantic_colors(self.palette()).warning};")
+            vbox.addWidget(warning_lbl)
+
         if meta.raw_footer_text:
             footer_lbl = QLabel(f"底栏原文：{meta.raw_footer_text}", card)
             footer_lbl.setWordWrap(True)
@@ -1469,8 +1537,8 @@ class LocalVlmCopilotPanel(QWidget):
         loupe_btn.setEnabled(detection is not None)
         refresh_widget_theme(loupe_btn)
         if detection is not None:
-            loupe_btn.clicked.connect(
-                lambda _c=False, m=meta, d=detection: self._emit_open_scale_loupe(m, d, status_note)
+            self._bind_source_action(
+                loupe_btn, lambda: self._emit_open_scale_loupe(meta, detection, status_note),
             )
         vbox.addWidget(loupe_btn)
 
@@ -1478,8 +1546,8 @@ class LocalVlmCopilotPanel(QWidget):
         meta_row.setSpacing(6)
         save_meta_btn = QPushButton("仅存元数据", card)
         save_meta_btn.setObjectName("copilotCardBtn")
-        save_meta_btn.clicked.connect(
-            lambda _c=False, m=meta: self._emit_save_metadata_only(m, status_note)
+        self._bind_source_action(
+            save_meta_btn, lambda: self._emit_save_metadata_only(meta, status_note),
         )
         meta_row.addWidget(save_meta_btn)
         meta_row.addStretch(1)
@@ -1567,8 +1635,8 @@ class LocalVlmCopilotPanel(QWidget):
             btn_row = QHBoxLayout()
             locate_btn = QPushButton("在画布定位该纤维", card)
             locate_btn.setObjectName("copilotCardBtn")
-            locate_btn.clicked.connect(
-                lambda _c=False, mid=measurement_id: self.locateMeasurementRequested.emit(mid)
+            self._bind_source_action(
+                locate_btn, lambda: self.locateMeasurementRequested.emit(measurement_id),
             )
             btn_row.addWidget(locate_btn)
             btn_row.addStretch(1)
@@ -1606,19 +1674,33 @@ class LocalVlmCopilotPanel(QWidget):
     def last_qa(self) -> GeneralQaResult | None:
         return self._last_qa
 
-    def cleanup_runtime(self) -> None:
+    def reset_workspace_context(self) -> None:
+        """Release project data without unloading the application-wide model."""
+        self._task_cancel_event.set()
+        self.clear_feed()
+        self._last_recommendation = None
+        self._last_execution = None
+        self._last_metadata = None
+        self._last_detection = None
+        self._last_anomaly_review = None
+        self._last_qa = None
+        self.set_workspace_context(CopilotWorkspaceContext())
+
+    def cleanup_runtime(self) -> bool:
         """Stop background workers and optionally release managed llama-server on app exit."""
-        if self._task_worker is not None and self._task_worker.isRunning():
-            self._task_cancel_event.set()
-            self._task_worker.wait(5000)
+        self._task_cancel_event.set()
+        self._start_cancel_event.set()
+        for worker in (self._task_worker, self._start_worker):
+            if worker is not None and worker.isRunning() and not worker.wait(5000):
+                return False
         self._task_worker = None
-        if self._start_worker is not None and self._start_worker.isRunning():
-            self._start_cancel_event.set()
-            self._start_worker.wait(5000)
         self._start_worker = None
         if self._auto_stop_on_close and self._managed_server.is_running:
             self._managed_server.stop()
+        return True
 
     def closeEvent(self, event) -> None:
-        self.cleanup_runtime()
+        if not self.cleanup_runtime():
+            event.ignore()
+            return
         super().closeEvent(event)

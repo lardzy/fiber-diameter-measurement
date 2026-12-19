@@ -10,12 +10,14 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent
 
 from fdm.geometry import Point, polyline_length
+from fdm.models import ImageDocument
 from fdm.services.fiber_centerline_tracking import (
     estimate_fiber_seed,
     trace_fiber_between_points,
     trace_fiber_from_seed,
 )
 from fdm.ui.image_loader import ImageLoadRequest
+from fdm.ui.canvas import DocumentCanvas
 from fdm.ui.main_window import MainWindow
 
 
@@ -84,6 +86,57 @@ def test_brightfield_translucent_dark_walled_fiber_seed_and_single_point_extensi
     assert len(extended.polyline_px) >= 5
     assert extended.arc_length_px > polyline_length(gt_points) * 0.75
     assert extended.status in {"centerline_trace", "manual_review"}
+
+
+def test_outside_field_coordinates_cannot_snap_or_create_a_trace() -> None:
+    field = np.zeros((80, 100), dtype=np.uint8)
+    assert estimate_fiber_seed(field, Point(220, 180)) is None
+    result = trace_fiber_between_points(field, Point(220, 180), Point(245, 180))
+    assert result.polyline_px == []
+    assert result.status == "centerline_not_found"
+
+
+def test_undo_trace_restores_prior_segment_and_clears_samples_for_manual_line() -> None:
+    image, points, _ = _render_curved_sem_with_crossing()
+    h, w = image.shape
+    canvas = DocumentCanvas()
+    canvas.set_document(
+        ImageDocument(id="trace", path="trace.png", image_size=(w, h)),
+        QImage(image.data, w, h, w, QImage.Format.Format_Grayscale8).copy(),
+    )
+    canvas.set_tool_mode("continuous_manual")
+    canvas.set_centerline_trace_enabled(True)
+    committed = []
+    canvas.lineCommitted.connect(lambda _, mode, payload: committed.append(payload))
+
+    def click(point: Point) -> None:
+        pos = canvas.image_to_widget(point)
+        canvas.mousePressEvent(QMouseEvent(
+            QMouseEvent.Type.MouseButtonPress, pos, canvas.mapToGlobal(pos.toPoint()),
+            Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+        ))
+
+    try:
+        click(points[5])
+        click(points[100])
+        first_trace = canvas._pending_centerline_trace_meta
+        first_points = list(canvas._drawing_polygon_points)
+        assert first_trace and first_trace["debug_payload"]["valid_section_count"] > 0
+        click(points[145])
+        assert canvas._pending_centerline_trace_meta != first_trace
+        assert canvas.undo_last_continuous_segment()
+        assert canvas._drawing_polygon_points == first_points
+        assert canvas._pending_centerline_trace_meta == first_trace
+        assert canvas.undo_last_continuous_segment()
+        assert canvas._pending_centerline_trace_meta is None
+        canvas.set_centerline_trace_enabled(False)
+        click(Point(52, 5))
+        assert canvas.commit_pending_path()
+        assert len(committed[0]["polyline_px"]) == 2
+        assert not ({"confidence", "status", "debug_payload"} & committed[0].keys())
+    finally:
+        canvas.clear_document()
+        canvas.close()
 
 
 def test_continuous_manual_smart_trace_defaults_off_has_live_preview_and_backspace_undo(tmp_path: Path) -> None:
@@ -158,6 +211,7 @@ def test_continuous_manual_smart_trace_defaults_off_has_live_preview_and_backspa
         assert len(canvas._drawing_polygon_points) >= 3
         canvas.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Backspace, Qt.KeyboardModifier.NoModifier))
         assert len(canvas._drawing_polygon_points) == 1
+        assert canvas._pending_centerline_trace_meta is None
 
         # Click end point and commit full curved trace
         canvas.mousePressEvent(

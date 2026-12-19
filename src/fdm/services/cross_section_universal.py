@@ -35,10 +35,10 @@ from skimage.feature import peak_local_max
 from skimage.segmentation import watershed
 
 from fdm.atomic_io import atomic_write_json
-from fdm.geometry import Point, clean_ring, polygon_area
+from fdm.geometry import Point, area_rings_bounds, clean_ring, polygon_area
 from fdm.services.compute_budget import heavy_compute
 from fdm.services.prompt_segmentation import PromptSegmentationService
-from fdm.services.reference_instance_propagation import _fill_enclosed_objects
+from fdm.services.reference_instance_propagation import _fill_enclosed_objects, area_geometry_iou
 from fdm.settings import (
     MagicSegmentModelVariant,
     ai_vision_models_directory,
@@ -509,6 +509,35 @@ class UniversalCrossSectionResult:
     feature_backend: str
     elapsed_ms: float
     diagnostics: dict[str, Any] = field(default_factory=dict)
+
+
+def new_cross_sections(
+    instances: list[UniversalCrossSectionInstance],
+    existing_areas: Sequence[list[list[Point]]],
+    *,
+    cancel_check: Callable[[], bool] | None = None,
+) -> list[UniversalCrossSectionInstance]:
+    """Keep the original measurement (including its label) on a close match.
+
+    Use the reference-instance commit threshold. Bounding boxes are only a
+    cheap rejection test. Adjacent touching fibers and holes need actual IoU.
+    """
+    if not existing_areas:
+        return instances
+    existing = [(area_rings_bounds(rings), rings) for rings in existing_areas if rings and len(rings[0]) >= 3]
+    kept = []
+    for inst in instances:
+        if cancel_check is not None and cancel_check():
+            raise SegmentationCancelledError()
+        x0, y0, x1, y1 = inst.bbox
+        if any(
+            area_geometry_iou(inst.polygon_px, inst.area_rings_px, rings[0], rings) >= 0.7
+            for (left, top, right, bottom), rings in existing
+            if left < x1 and top < y1 and right >= x0 and bottom >= y0
+        ):
+            continue
+        kept.append(inst)
+    return kept
 
 
 def _is_brightfield_cross_section(gray: np.ndarray) -> bool:

@@ -7,8 +7,14 @@ import numpy as np
 import pytest
 from PySide6.QtCore import QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QKeyEvent, QMouseEvent, QPainter, QPen
-from PySide6.QtWidgets import QDialog, QToolButton
+from PySide6.QtWidgets import QDialog, QLabel, QToolButton
 
+from fdm.services.local_vlm_copilot import (
+    LocalVlmConfig,
+    MicroscopyMetadataResult,
+    build_scale_bar_detection_from_metadata,
+    parse_microscopy_metadata,
+)
 from fdm.services.scale_bar_detection import detect_scale_bar
 from fdm.ui.image_loader import ImageLoadRequest
 from fdm.ui.main_window import MainWindow
@@ -89,6 +95,53 @@ def test_detect_sem_footer_scale_bar_and_label() -> None:
     assert det.actual_length == pytest.approx(20.0)
     assert det.unit == "um"
     assert det.confidence >= 0.74
+
+
+@pytest.mark.parametrize(
+    "value, unit, expected, warning",
+    [
+        (None, "nm", (20, "μm"), True),
+        (200, None, (20, "μm"), True),
+        (-1, "nm", (20, "μm"), True),
+        (None, None, (20, "μm"), False),
+        (20000, "nm", (20000, "nm"), False),
+        (20, "nm", (20, "nm"), True),
+    ],
+)
+def test_scale_pair_is_atomic_and_conflicts_visible_in_loupe(monkeypatch, value, unit, expected, warning):
+    qimg = _make_sem_image_with_footer_scale(bar_px=180, label="20 μm")
+    monkeypatch.setattr(
+        "fdm.services.local_vlm_copilot._chat_completion_json",
+        lambda *a, **kw: ({"scale_value": value, "scale_unit": unit, "magnification": 2000}, 20, "ok"),
+    )
+    meta = parse_microscopy_metadata(qimg, LocalVlmConfig(enabled=True))
+    assert (meta.scale_value, meta.scale_unit) == expected
+    assert meta.magnification == 2000
+    assert bool(meta.scale_warning) is warning
+    detection = build_scale_bar_detection_from_metadata(qimg, meta)
+    assert detection is not None and detection.actual_length == expected[0]
+    assert detection.unit == ("um" if expected[1] == "μm" else expected[1])
+    if warning:
+        assert meta.scale_warning in meta.notes
+        dialog = DetectedScaleBarDialog(None, image=qimg, detection=detection)
+        try:
+            assert any(meta.scale_warning in label.text() for label in dialog.findChildren(QLabel))
+        finally:
+            dialog.close()
+
+
+def test_incomplete_scale_cannot_supply_an_implicit_micrometer_reading(monkeypatch) -> None:
+    qimg = _make_sem_image_with_footer_scale()
+    monkeypatch.setattr("fdm.services.local_vlm_copilot.detect_scale_bar", lambda _: None)
+    monkeypatch.setattr(
+        "fdm.services.local_vlm_copilot._chat_completion_json",
+        lambda *a, **kw: ({"scale_value": 50, "scale_unit": None}, 20, "ok"),
+    )
+    meta = parse_microscopy_metadata(qimg, LocalVlmConfig(enabled=True))
+    assert (meta.scale_value, meta.scale_unit) == (None, None)
+    incomplete = MicroscopyMetadataResult(scale_value=50, scale_line_px=(10, 22, 190, 22), scale_length_px=180)
+    detection = build_scale_bar_detection_from_metadata(qimg, incomplete)
+    assert detection is not None and detection.actual_length is None
 
 
 def test_detect_brightfield_dark_scale_bar_and_nanometer_unit() -> None:

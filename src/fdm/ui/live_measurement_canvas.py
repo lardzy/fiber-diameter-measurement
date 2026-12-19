@@ -11,7 +11,7 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QWidget
 
 from fdm.live_experiment.frames import PresentedFrameToken
-from fdm.live_experiment.presentation import category_color
+from fdm.live_experiment.presentation import candidate_is_folded, category_color
 from fdm.ui.live_measurement_annotations import Annotation, layout_annotations, segment_distance
 from fdm.ui.acquisition_alignment import aligned_offset, validate_alignment
 from fdm.trial_preferences import TrialPreferences
@@ -185,7 +185,9 @@ class LiveMeasurementCanvas(QWidget):
         self.update()
 
     def _candidate_state_changed(self):
-        if not self._candidates_visible():
+        if not self._candidates_visible() or (self.hovered_candidate_id is not None and any(
+                c.get("candidate_id") == self.hovered_candidate_id and candidate_is_folded(self.controller, c)
+                for c in self.controller.candidates)):
             self._set_hovered_candidate(None)
         gesture = self._pointer_gesture
         # Manual input owns its own source/field identity, never the candidate
@@ -193,7 +195,7 @@ class LiveMeasurementCanvas(QWidget):
         # or an already-promoted drag that began over a candidate.
         if gesture and gesture["kind"] in {"candidate", "blocked"} and not gesture.get("started"):
             current = {item.get("candidate_id"): item.get("state", "available")
-                       for item in self.controller.candidates}
+                       for item in self.controller.candidates if not candidate_is_folded(self.controller, item)}
             if (gesture["batch"] != self._candidate_batch_identity()
                     or not self._candidates_visible()
                     or any(current.get(key) != state for key, state in gesture["candidates"].items())):
@@ -435,7 +437,7 @@ class LiveMeasurementCanvas(QWidget):
         if self._candidates_visible():
             for index, candidate in enumerate(self.controller.candidates):
                 state = candidate.get("state", "available")
-                if state not in {"available", "confirming"}:
+                if state not in {"available", "confirming"} or candidate_is_folded(self.controller, candidate):
                     continue
                 candidate_id = str(candidate.get("candidate_id", f"legacy-{index}"))
                 active = candidate_id in (self.selected_candidate_id, self.hovered_candidate_id)
@@ -749,7 +751,8 @@ class LiveMeasurementCanvas(QWidget):
         shapes = self._painted_candidates if self.candidate_visible else ()
         ids = [] if draft or force_manual or self.input_mode == "manual" else self._hits_in_shapes(position, shapes)
         states = {item["candidate_id"]: item.get("state", "available")
-                  for item in self.controller.candidates if item.get("candidate_id") in ids}
+                  for item in self.controller.candidates
+                  if item.get("candidate_id") in ids and not candidate_is_folded(self.controller, item)}
         if ids and (not self.controller.candidates_aligned_for(token.frame)
                     or self._painted_candidate_batch != self._candidate_batch_identity()
                     or any(states.get(key) not in {"available", "confirming"} for key in ids)):
@@ -892,7 +895,8 @@ class LiveMeasurementCanvas(QWidget):
                 hits = self._hits_in_shapes(event.position(), gesture["candidate_shapes"])
                 hits = [key for key in hits if key in gesture["candidates"]]
                 states = {item["candidate_id"]: item.get("state", "available")
-                          for item in self.controller.candidates if item.get("candidate_id") in hits}
+                          for item in self.controller.candidates
+                          if item.get("candidate_id") in hits and not candidate_is_folded(self.controller, item)}
                 available = [key for key in hits if states.get(key) == "available"]
                 if not available:
                     if any(states.get(key) == "confirming" for key in hits):

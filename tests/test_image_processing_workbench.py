@@ -119,6 +119,60 @@ class ImageProcessingWorkbenchTests(unittest.TestCase):
             time.sleep(0.005)
         self.fail("等待异步 UI 条件超时")
 
+    def test_slow_recipe_disables_old_actions_and_defers_workbench_destruction(self) -> None:
+        from fdm.ui.main_window import MainWindow
+
+        started, release = threading.Event(), threading.Event()
+        recommendation = mock.Mock(recipe=None, verification_summary="")
+
+        def delayed_recipe(*args, **kwargs):
+            started.set()
+            release.wait(10)
+            return recommendation
+
+        window = MainWindow()
+        dialog = ImageProcessingWorkbench(self.source, source_document_id="test", parent=window)
+        window._image_processing_workbench = dialog
+        dialog.finished.connect(lambda _result: window._clear_image_processing_workbench(dialog))
+        dialog.append_operation("invert")
+        dialog._pending_follow_up_analysis = mock.sentinel.old_analysis
+        dialog._ai_followup_analysis_btn.show()
+        dialog.show()
+        analysis = []
+        dialog.followUpAnalysisRequested.connect(lambda *args: analysis.append(args))
+        try:
+            with mock.patch.object(workbench_module, "recommend_image_recipe", delayed_recipe), \
+                    mock.patch.object(dialog, "deleteLater") as delete, \
+                    mock.patch.object(dialog.task_controller, "start_final") as generate:
+                dialog.trigger_ai_recipe_orchestration("新编排")
+                self.assertTrue(started.wait(2))
+                self.assertFalse(dialog._generate_button.isEnabled())
+                self.assertFalse(dialog._ai_followup_analysis_btn.isEnabled())
+                self.assertIsNone(dialog._pending_follow_up_analysis)
+                dialog._on_ai_followup_analysis_clicked()
+                dialog.generate_derived_image()
+                self.assertFalse(analysis)
+                generate.assert_not_called()
+
+                # Closing the child hides it immediately. Its still-running
+                # thread must remain alive and block destruction of the host.
+                dialog.close()
+                self.assertTrue(dialog._ai_recipe_cancel_event.is_set())
+                self.assertIsNone(window._image_processing_workbench)
+                self.assertFalse(window._close_image_processing_workbench(wait=True))
+                delete.assert_not_called()
+                release.set()
+                self.assertTrue(dialog.wait_for_ai_recipe(5000))
+                self.assertIsNone(dialog._last_ai_recommendation)
+                self._wait_until(lambda: delete.called)
+                self.assertTrue(window._close_image_processing_workbench(wait=True))
+        finally:
+            release.set()
+            dialog.wait_for_recipe_stop(5000)
+            dialog.close()
+            dialog.deleteLater()
+            window.close()
+
     def test_dialog_is_non_modal_chinese_and_has_safe_minimum_layout(self) -> None:
         dialog = ImageProcessingWorkbench(
             self.source,

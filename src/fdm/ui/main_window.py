@@ -8389,9 +8389,18 @@ class MainWindow(QMainWindow):
 
     def _close_image_processing_workbench(self, *, wait: bool) -> bool:
         workbench = self._image_processing_workbench
+        if workbench is not None:
+            workbench.cancel_tasks()
+        # A user-closed workbench is hidden and no longer current, but may
+        # still own a recipe thread waiting for a native or HTTP call to exit.
+        if wait and any(
+            not child.wait_for_recipe_stop(250)
+            for child in self.findChildren(ImageProcessingWorkbench)
+        ):
+            self.statusBar().showMessage("正在停止工作台的 AI 配方编排，请稍后重试。", 5000)
+            return False
         if workbench is None:
             return True
-        workbench.cancel_tasks()
         if wait and not workbench.task_controller.wait_for_done(5_000):
             QMessageBox.warning(
                 self,
@@ -8400,7 +8409,6 @@ class MainWindow(QMainWindow):
             )
             return False
         workbench.close()
-        workbench.deleteLater()
         self._image_processing_workbench = None
         self._image_processing_source_context = None
         return True
@@ -11515,6 +11523,7 @@ class MainWindow(QMainWindow):
         *,
         parameters: dict[str, object] | None = None,
         prompt_for_parameters: bool = True,
+        workbench_roi_mask: np.ndarray | None = None,
     ) -> None:
         if not self._ensure_current_pixel_work_available("图像分析"):
             return
@@ -11553,6 +11562,17 @@ class MainWindow(QMainWindow):
                     parameters=resolved_parameters,
                 )
                 profile_points = ()
+            elif workbench_roi_mask is not None and tool is not AnalysisTool.PROFILE:
+                # The derived document owns no copy of the source ROI. Use the
+                # mask returned by the last operation, including any crop.
+                roi_mask = np.ascontiguousarray(workbench_roi_mask, dtype=np.bool_)
+                if roi_mask.shape != (plane.height, plane.width) or not roi_mask.any():
+                    raise ValueError("工作台处理后的 ROI 为空或与派生图尺寸不符。")
+                raw_rings = self._mask_raw_rings(roi_mask) if tool is AnalysisTool.SHAPE else ()
+                exact_area_px = float(roi_mask.sum()) if tool is AnalysisTool.SHAPE else None
+                source_reference = None
+                scope_summary = "工作台处理后的 ROI"
+                profile_points = ()
             else:
                 (
                     roi_mask,
@@ -11582,6 +11602,12 @@ class MainWindow(QMainWindow):
                 raw_rings=raw_rings,
                 source_reference=source_reference,
             )
+            if (workbench_roi_mask is not None and region_snapshot is not None
+                    and tool not in {AnalysisTool.PROFILE, AnalysisTool.SPATIAL_DISTRIBUTION}):
+                region_snapshot = replace(
+                    region_snapshot, source="workbench-roi",
+                    pixel_center_rule="pixel-center-at-(column+0.5,row+0.5)",
+                )
             source_descriptor = self._analysis_source_descriptor(
                 document,
                 plane,
@@ -11891,8 +11917,6 @@ class MainWindow(QMainWindow):
         self._refresh_analysis_results_center()
         self._pending_analysis_result_id = artifact_id
         self._analysis_completed_button.show()
-        if self._copilot_panel is not None:
-            self._copilot_panel.cleanup_runtime()
         if self._analysis_results_center is not None:
             self._analysis_results_center.offer_completed_artifact(artifact_id)
 
@@ -13266,16 +13290,12 @@ class MainWindow(QMainWindow):
     def _derived_calibration(
         self,
         source_document: ImageDocument,
-        result: WorkbenchTaskResult,
+        source_plane: RasterPlane,
+        recipe: ImageProcessingRecipe,
     ) -> Calibration | None | object:
-        context = self._image_processing_source_context
-        if context is None:
-            calibration = source_document.calibration
-            return None if calibration is None else calibration.clone()
-        recipe = result.recipe
         calibration = self._calibration_for_derived_recipe(
             source_document,
-            context.plane,
+            source_plane,
             recipe,
             clear_non_uniform=False,
         )
@@ -13710,7 +13730,7 @@ class MainWindow(QMainWindow):
         if (
             context is None
             or payload.source_document_id != context.document_id
-            or not self._processing_source_is_current(context)
+            or not self._processing_source_is_current(context, require_roi_current=payload.roi_applied is not False)
         ):
             QMessageBox.warning(
                 self,
@@ -13721,7 +13741,7 @@ class MainWindow(QMainWindow):
         source_document = self.project.get_document(context.document_id)
         if source_document is None:
             return
-        calibration = self._derived_calibration(source_document, payload)
+        calibration = self._derived_calibration(source_document, context.plane, payload.recipe)
         if calibration is ...:
             return
         operations = context.derivation_prefix + payload.recipe.operations
@@ -13736,7 +13756,7 @@ class MainWindow(QMainWindow):
             ),
             result_semantic=payload.output_semantic,
             source_path=context.source_path,
-            roi_snapshot=context.roi_snapshot,
+            roi_snapshot=context.roi_snapshot if payload.roi_applied is not False else None,
         )
         if not outcome.success:
             QMessageBox.warning(
@@ -13754,9 +13774,15 @@ class MainWindow(QMainWindow):
         workbench = self._image_processing_workbench
         if workbench is not None:
             workbench.accept()
-            workbench.deleteLater()
         self._image_processing_workbench = None
         self._image_processing_source_context = None
+        if payload.follow_up_analysis is not None and self.current_document() is outcome.document:
+            if payload.roi_applied and payload.output_roi_mask is None:
+                self.statusBar().showMessage("未取得派生图的 ROI，已取消后续分析。", 5000)
+                return
+            self._run_follow_up_analysis(
+                payload.recipe, payload.follow_up_analysis, workbench_roi_mask=payload.output_roi_mask,
+            )
 
     def _preview_kind(self) -> str:
         return self._capture_manager.preview_kind()
@@ -21192,6 +21218,8 @@ class MainWindow(QMainWindow):
         document = self.current_document()
         if document is None or not document.is_digital_slide():
             return
+        if self._copilot_panel is not None and self._copilot_dock.isVisible():
+            self._copilot_panel.refresh_source_actions()
         self._update_image_resolution_label(document)
 
     def _on_digital_slide_boundary_feedback_changed(self, document_id: str) -> None:
@@ -23605,10 +23633,20 @@ class MainWindow(QMainWindow):
         if image is None or image.isNull():
             QMessageBox.warning(self, "通用智能截面分割", "当前图像尚未加载完成。")
             return
-        from fdm.services.cross_section_universal import UniversalCrossSectionService
+        from fdm.services.cross_section_universal import UniversalCrossSectionService, new_cross_sections
         from fdm.ui.universal_cross_section_dialog import UniversalCrossSectionDialog
 
-        # Harvest existing labeled area measurements on this image as zero-retrain few-shot prototypes!
+        self._flush_pending_measurements(document)
+        geometry_revision = document.measurement_geometry_revision
+
+        def current_areas() -> list[list[list[Point]]]:
+            return [
+                [list(ring) for ring in meas.area_rings_px] or [list(meas.polygon_px)]
+                for meas in document.area_measurements()
+            ]
+
+        # Only labeled areas teach the classifier. All existing areas, even
+        # unclassified ones, must be excluded from the new measurement count.
         labeled_polygons: list[tuple[str, list[Point]]] = []
         for meas in document.measurements:
             if meas.measurement_kind != "area" or len(meas.polygon_px) < 3:
@@ -23623,11 +23661,17 @@ class MainWindow(QMainWindow):
             image=image,
             cache_key=f"doc:{document.id}:{int(image.cacheKey())}",
             document_labeled_polygons=labeled_polygons,
+            existing_areas=current_areas(),
             service=UniversalCrossSectionService(ai_models_dir=self._app_settings.ai_models_dir),
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        selected = dialog.selected_instances()
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            selected = dialog.selected_instances()
+        finally:
+            dialog.deleteLater()
+        if document.measurement_geometry_revision != geometry_revision:
+            selected = new_cross_sections(selected, current_areas())
         if not selected:
             return
 
@@ -23702,46 +23746,54 @@ class MainWindow(QMainWindow):
             records=effective_records,
             service=service,
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        instances = dialog.instances()
-        if not instances:
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            instances = dialog.instances()
+        finally:
+            dialog.deleteLater()
+
+        # Finish converting the engine response before creating any group.
+        pending: list[tuple[str, Measurement]] = []
+        for inst in instances:
+            poly = [Point(float(x), float(y)) for x, y in inst.polygon_px]
+            if len(poly) < 3:
+                continue
+            label = str(inst.label or UNCATEGORIZED_LABEL).strip() or UNCATEGORIZED_LABEL
+            measurement = Measurement(
+                id=new_id("meas"),
+                image_id=document.id,
+                fiber_group_id=None,
+                mode="offline_engine_segment",
+                measurement_kind="area",
+                polygon_px=poly,
+                area_rings_px=[list(poly)],
+                exact_area_px=float(inst.area_px),
+                confidence=1.0,  # Keep AI score separate from geometric confidence.
+                status="offline_engine_segment",
+                debug_payload={
+                    "ai_suggestion": {
+                        "source": inst.source,
+                        "score": round(float(inst.score), 4),
+                        "label": label,
+                    }
+                },
+            )
+            pending.append((label, measurement))
+        if not pending:
             return
 
         def mutate() -> None:
-            for inst in instances:
-                label = str(inst.label or UNCATEGORIZED_LABEL).strip() or UNCATEGORIZED_LABEL
-                group = document.ensure_group_for_label(
+            for label, measurement in pending:
+                measurement.fiber_group_id = document.ensure_group_for_label(
                     label,
                     color=self._area_inference_group_color_for_label(label),
-                )
-                poly = [Point(float(x), float(y)) for x, y in inst.polygon_px]
-                if len(poly) < 3:
-                    continue
-                measurement = Measurement(
-                    id=new_id("meas"),
-                    image_id=document.id,
-                    fiber_group_id=group.id,
-                    mode="offline_engine_segment",
-                    measurement_kind="area",
-                    polygon_px=poly,
-                    area_rings_px=[list(poly)],
-                    exact_area_px=float(inst.area_px),
-                    confidence=1.0,  # Redline #2: preserve geometric confidence semantics
-                    status="offline_engine_segment",
-                    debug_payload={
-                        "ai_suggestion": {
-                            "source": inst.source,
-                            "score": round(float(inst.score), 4),
-                            "label": label,
-                        }
-                    },
-                )
+                ).id
                 document.add_measurement(measurement)
             document.select_measurement(None)
 
-        self._apply_document_change(document, f"写入离线引擎分割（{len(instances)} 个）", mutate)
-        self.statusBar().showMessage(f"已写入 {len(instances)} 个离线引擎分割轮廓。", 5000)
+        self._apply_document_change(document, f"写入离线引擎分割（{len(pending)} 个）", mutate)
+        self.statusBar().showMessage(f"已写入 {len(pending)} 个离线引擎分割轮廓。", 5000)
 
     def _current_local_vlm_config(self):
         from fdm.services.local_vlm_copilot import LocalVlmConfig, get_managed_vlm_server
@@ -23768,7 +23820,9 @@ class MainWindow(QMainWindow):
             self,
             config=self._current_local_vlm_config(),
             ai_models_dir=self._app_settings.ai_models_dir,
+            source_signature_provider=self._copilot_source_signature,
         )
+        panel.taskContextRequested.connect(lambda: self._sync_copilot_context(force=True, freeze_slide=True))
         panel.openRecipeInWorkbenchRequested.connect(self._on_copilot_open_recipe_in_workbench)
         panel.createDerivedImageRequested.connect(self._on_copilot_create_derived_image)
         panel.runAnalysisWorkflowRequested.connect(self._on_copilot_run_analysis_workflow)
@@ -23810,9 +23864,32 @@ class MainWindow(QMainWindow):
         else:
             self.open_local_vlm_copilot()
 
-    def _current_document_qimage(self, document: ImageDocument | None) -> QImage | None:
+    def _copilot_source_signature(self) -> tuple[object, ...]:
+        """Cheap identity check during navigation. RasterPlane is immutable."""
+        document = self.current_document()
+        if document is None:
+            return ()
+        identity = (document.id, id(document))
+        if document.is_digital_slide():
+            canvas = self._canvases.get(document.id)
+            if not isinstance(canvas, DigitalSlideCanvas):
+                return ()
+            rect = canvas.native_viewport_rect()
+            return (*identity, id(self._slide_stores.get(document.id)), canvas.focus_index(),
+                    *(round(value) for value in rect.getRect()))
+        image = self._current_document_qimage(document)
+        return (*identity, id(self._rasters.get(document.id)), image.cacheKey() if image is not None else None)
+
+    def _current_document_qimage(
+        self, document: ImageDocument | None, *, freeze_slide: bool = False,
+    ) -> QImage | None:
         if document is None:
             return None
+        if freeze_slide and document.is_digital_slide():
+            if self.current_document() is not document:
+                return None
+            source = self._create_processing_source_context()
+            return raster_plane_to_qimage(source[0].plane) if source is not None else None
         image = self._images.get(document.id)
         if image is not None and not image.isNull():
             return image
@@ -23843,14 +23920,18 @@ class MainWindow(QMainWindow):
             if measurement.polygon_px:
                 pts.extend(measurement.polygon_px)
             if pts:
-                xs = [p.x for p in pts]
-                ys = [p.y for p in pts]
+                canvas = self._canvases.get(document.id)
+                origin = canvas.viewport_origin() if isinstance(canvas, DigitalSlideCanvas) else Point(0, 0)
+                xs = [p.x - round(origin.x) for p in pts]
+                ys = [p.y - round(origin.y) for p in pts]
                 pad = max(48, int(max(max(xs) - min(xs), max(ys) - min(ys)) * 1.4))
                 x0 = max(0, int(min(xs)) - pad)
                 y0 = max(0, int(min(ys)) - pad)
                 x1 = min(image.width(), int(max(xs)) + pad)
                 y1 = min(image.height(), int(max(ys)) + pad)
-                if x1 - x0 >= 32 and y1 - y0 >= 32:
+                covered = (not document.is_digital_slide() or
+                           (min(xs) >= 0 and min(ys) >= 0 and max(xs) < image.width() and max(ys) < image.height()))
+                if covered and x1 - x0 >= 32 and y1 - y0 >= 32:
                     crop = image.copy(x0, y0, x1 - x0, y1 - y0)
 
         idx_num = 1
@@ -23865,7 +23946,7 @@ class MainWindow(QMainWindow):
             label += " · ⚠ 待核"
         return crop, triage, label
 
-    def _sync_copilot_context(self, *, force: bool = False) -> None:
+    def _sync_copilot_context(self, *, force: bool = False, freeze_slide: bool = False) -> None:
         panel = self._copilot_panel
         dock = self._copilot_dock
         if panel is None or dock is None:
@@ -23878,7 +23959,7 @@ class MainWindow(QMainWindow):
         if document is None:
             panel.set_workspace_context(CopilotWorkspaceContext())
             return
-        image = self._current_document_qimage(document)
+        image = self._current_document_qimage(document, freeze_slide=freeze_slide)
         cal = document.calibration
         if cal is not None:
             cal_summary = f"已标定 {cal.pixels_per_unit:.2f} px/{cal.unit}"
@@ -23901,6 +23982,7 @@ class MainWindow(QMainWindow):
 
         panel.set_workspace_context(
             CopilotWorkspaceContext(
+                source_signature=self._copilot_source_signature(),
                 document_name=self._document_display_name(document),
                 image=image,
                 is_calibrated=cal is not None,
@@ -23908,6 +23990,9 @@ class MainWindow(QMainWindow):
                 selected_measurement_id=selected.id if selected is not None else None,
                 selected_measurement_label=sel_label,
                 selected_measurement_crop=sel_crop,
+                selected_measurement_outside_view=(
+                    document.is_digital_slide() and selected is not None and sel_crop is None
+                ),
                 selected_triage_info=sel_triage,
             )
         )
@@ -23953,8 +24038,13 @@ class MainWindow(QMainWindow):
         measurement = document.get_measurement(measurement_id)
         if measurement is None:
             return
-        image = self._current_document_qimage(document)
+        image = self._current_document_qimage(document, freeze_slide=True)
+        if image is None:
+            return
         crop, triage, label = self._extract_measurement_crop_and_triage(document, image, measurement)
+        if document.is_digital_slide() and crop is None:
+            self.statusBar().showMessage("请先定位到该测量所在的切片视场，再执行复核。", 5000)
+            return
         panel.trigger_anomaly_review(
             crop=crop or image,
             triage_info=triage,
@@ -24014,6 +24104,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "生成派生图片", "副驾驶配方尚未生成有效预览图像。")
             return None
         result_semantic = RasterSemantic.BINARY_MASK if out_is_binary else None
+        calibration = self._derived_calibration(source_document, context.plane, recipe)
+        if calibration is ... or not self._processing_source_is_current(context, require_roi_current=False):
+            return None
         operations = context.derivation_prefix + recipe.operations
         full_recipe = ImageProcessingRecipe.from_operations(operations)
         outcome = self._commit_derived_image(
@@ -24021,7 +24114,7 @@ class MainWindow(QMainWindow):
             source_plane=context.plane,
             result_raster=result_raster,
             recipe=full_recipe,
-            calibration=source_document.calibration,
+            calibration=calibration if isinstance(calibration, Calibration) else None,
             result_semantic=result_semantic,
             source_path=context.source_path,
             roi_snapshot=None,
@@ -24045,8 +24138,17 @@ class MainWindow(QMainWindow):
     ) -> None:
         if recipe is not None and recipe.operations:
             derived = self._on_copilot_create_derived_image(recipe, exec_res)
-            if derived is None:
+            if derived is None or self.current_document() is not derived:
                 return
+        self._run_follow_up_analysis(recipe, analysis_action)
+
+    def _run_follow_up_analysis(
+        self,
+        recipe: ImageProcessingRecipe | None,
+        analysis_action: object,
+        *,
+        workbench_roi_mask: np.ndarray | None = None,
+    ) -> None:
         tool_id = str(getattr(analysis_action, "tool_id", "") or "").strip()
         if not tool_id:
             return
@@ -24071,6 +24173,7 @@ class MainWindow(QMainWindow):
             tool,
             parameters=None if needs_interactive else params,
             prompt_for_parameters=needs_interactive,
+            workbench_roi_mask=workbench_roi_mask,
         )
 
     def _on_workbench_follow_up_analysis(
@@ -24078,17 +24181,17 @@ class MainWindow(QMainWindow):
         recipe: ImageProcessingRecipe | None,
         analysis_action: object,
     ) -> None:
-        document = self.current_document()
-        if document is None:
+        workbench = self._image_processing_workbench
+        context = self._image_processing_source_context
+        if workbench is None or context is None or not self._processing_source_is_current(context):
+            self.statusBar().showMessage("图像、视场或 ROI 已变化，请重新打开图像处理工作台。", 5000)
             return
-        image = self._current_document_qimage(document)
-        if image is None or image.isNull():
-            return
-        from fdm.services.local_vlm_copilot import execute_copilot_recipe
-
-        exec_res = execute_copilot_recipe(image, recipe)
-        self._close_image_processing_workbench(wait=True)
-        self._on_copilot_run_analysis_workflow(recipe, exec_res, analysis_action)
+        if recipe is not None and recipe.operations:
+            # Keep the frozen pixels, ROI and secondary images. Only this
+            # generation's successful commit may start the requested analysis.
+            workbench.generate_derived_image(follow_up_analysis=analysis_action)
+        elif self._close_image_processing_workbench(wait=True) and self._processing_source_is_current(context):
+            self._run_follow_up_analysis(None, analysis_action)
 
     def _on_copilot_save_recipe_preset(self, preset_name: str, recipe: ImageProcessingRecipe) -> None:
         try:
@@ -24101,7 +24204,7 @@ class MainWindow(QMainWindow):
         document = self.current_document()
         if document is None or not self._calibration_target_available(document):
             return
-        image = self._current_document_qimage(document)
+        image = self._current_document_qimage(document, freeze_slide=True)
         if image is None or image.isNull():
             self.statusBar().showMessage("当前图像尚无可用于标尺核对的原始像素视口。", 4500)
             return
@@ -25316,7 +25419,7 @@ class MainWindow(QMainWindow):
         self._cleanup_session_processed_assets()
         self._cleanup_session_analysis_assets()
         if self._copilot_panel is not None:
-            self._copilot_panel.cleanup_runtime()
+            self._copilot_panel.reset_workspace_context()
         if self._analysis_results_center is not None:
             self._analysis_results_center.close()
             self._analysis_results_center.set_artifacts(())
@@ -25594,7 +25697,7 @@ class MainWindow(QMainWindow):
         self._document_order.clear()
         self._cleanup_session_analysis_assets()
         if self._copilot_panel is not None:
-            self._copilot_panel.cleanup_runtime()
+            self._copilot_panel.reset_workspace_context()
         if self._analysis_results_center is not None:
             self._analysis_results_center.close()
             self._analysis_results_center.set_artifacts(())
@@ -27152,7 +27255,7 @@ class MainWindow(QMainWindow):
                 if vlm_det is not None:
                     detection = vlm_det
                     microscopy_meta = meta
-                elif detection is not None and meta.scale_value is not None:
+                elif detection is not None and meta.scale_value is not None and meta.scale_unit:
                     canonical_unit = {
                         "μm": "um", "µm": "um", "um": "um", "nm": "nm", "mm": "mm", "cm": "cm"
                     }.get(str(meta.scale_unit or detection.unit or "um").strip(), detection.unit)
@@ -30781,6 +30884,10 @@ class MainWindow(QMainWindow):
         if not self._close_analysis_batch_dialog(wait=True):
             event.ignore()
             return
+        if self._copilot_panel is not None and not self._copilot_panel.cleanup_runtime():
+            self.statusBar().showMessage("副驾驶任务正在退出，请稍后再关闭窗口。", 5000)
+            event.ignore()
+            return
         try:
             self._close_document_slide_stores()
         except RuntimeError as exc:
@@ -30806,8 +30913,6 @@ class MainWindow(QMainWindow):
         if not self.image_analysis_task_controller.wait_for_done(5_000):
             event.ignore()
             return
-        if self._copilot_panel is not None:
-            self._copilot_panel.cleanup_runtime()
         if self._analysis_results_center is not None:
             self._analysis_results_center.close()
         self._cleanup_session_analysis_assets()

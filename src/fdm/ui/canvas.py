@@ -127,6 +127,7 @@ from fdm.project_roi import (
     RoiBooleanOperator,
     RoiPoint,
 )
+from fdm.services import fiber_centerline_tracking
 from fdm.services.prompt_segmentation import (
     finalize_magic_subtraction_mask,
     fill_magic_draft_internal_holes,
@@ -1204,13 +1205,13 @@ class DocumentCanvas(QWidget):
         self._freehand_last_sample_at = 0.0
         self._area_edit_operation_mode = AreaEditOperationMode.ADD
         self._centerline_trace_enabled = False
-        self._pending_centerline_trace_meta: dict[str, object] | None = None
         self._centerline_hover_preview_points: list[Point] = []
         self._centerline_hover_preview_locked = False
         self._centerline_hover_preview_target: Point | None = None
         self._centerline_hover_preview_result: object | None = None
         self._centerline_hover_last_at = 0.0
-        self._centerline_segment_counts: list[int] = []
+        # Each edit records the number of vertices added and the resulting trace metadata.
+        self._centerline_segments: list[tuple[int, dict[str, object] | None]] = []
 
         self._dragging_handle: tuple[str, str] | None = None
         self._drag_preview_line: Line | None = None
@@ -3234,19 +3235,87 @@ class DocumentCanvas(QWidget):
         self._centerline_hover_preview_result = None
         self._centerline_hover_last_at = 0.0
 
+    @property
+    def _pending_centerline_trace_meta(self) -> dict[str, object] | None:
+        return self._centerline_segments[-1][1] if self._centerline_segments else None
+
+    def _centerline_source(self, *points: Point) -> tuple[QImage, Point] | None:
+        """Only sample a mounted raster covering every input, in document coordinates."""
+        if self._image is None or self._image.isNull() or not all(self._point_in_image(p) for p in points):
+            return None
+        return self._image, self.mounted_image_origin()
+
+    def _snap_centerline_seed(self, point: Point) -> Point:
+        source = self._centerline_source(point)
+        if source is None:
+            return point
+        image, origin = source
+        local = Point(point.x - origin.x, point.y - origin.y)
+        seed = fiber_centerline_tracking.estimate_fiber_seed(image, local)
+        if seed is None:
+            return point
+        return Point(seed.center_px.x + origin.x, seed.center_px.y + origin.y)
+
+    def _trace_centerline(
+        self, start: Point, end: Point | None = None, *, fast_preview: bool = False,
+    ) -> fiber_centerline_tracking.FiberCenterlineTraceResult | None:
+        source = self._centerline_source(start) if end is None else self._centerline_source(start, end)
+        if source is None:
+            return None
+        image, origin = source
+        local_start = Point(start.x - origin.x, start.y - origin.y)
+        if end is None:
+            result = fiber_centerline_tracking.trace_fiber_from_seed(image, local_start)
+        else:
+            local_end = Point(end.x - origin.x, end.y - origin.y)
+            result = fiber_centerline_tracking.trace_fiber_between_points(
+                image, local_start, local_end, fast_preview=fast_preview,
+            )
+        if origin.x or origin.y:
+            result = replace(result, polyline_px=polygon_translate(result.polyline_px, origin.x, origin.y))
+        return result
+
+    def _append_continuous_point(self, point: Point) -> None:
+        meta = self._pending_centerline_trace_meta
+        trace = None
+        if self._centerline_trace_enabled:
+            if self._drawing_polygon_points:
+                trace = self._trace_centerline(self._drawing_polygon_points[-1], point)
+            else:
+                point = self._snap_centerline_seed(point)
+        if trace is not None and len(trace.polyline_px) >= 2:
+            appended = trace.polyline_px[1:]
+            previous_debug = meta.get("debug_payload") if meta else None
+            crossings = int(previous_debug.get("crossed_junction_count", 0)) if isinstance(previous_debug, dict) else 0
+            meta = {
+                "confidence": trace.confidence,
+                "status": trace.status,
+                "debug_payload": {
+                    **trace.debug_payload,
+                    "crossed_junction_count": crossings + trace.crossed_junction_count,
+                },
+            }
+        else:
+            # A cross-field segment can still be drawn manually, without sampling
+            # stale pixels or attributing a trace to the unobserved span.
+            appended = [point]
+        self._drawing_polygon_points.extend(appended)
+        self._centerline_segments.append((len(appended), meta))
+        self._clear_centerline_hover_preview()
+        self._area_hover_point = self._drawing_polygon_points[-1]
+
     def undo_last_continuous_segment(self) -> bool:
         if self._tool_mode != "continuous_manual" or not self._drawing_polygon_points:
             return False
         previous_points = list(self._drawing_polygon_points)
-        if self._centerline_segment_counts:
-            pop_count = self._centerline_segment_counts.pop()
+        if self._centerline_segments:
+            pop_count, _ = self._centerline_segments.pop()
             keep = max(0, len(self._drawing_polygon_points) - pop_count)
             self._drawing_polygon_points = self._drawing_polygon_points[:keep]
         else:
             self._drawing_polygon_points.pop()
         self._clear_centerline_hover_preview()
         if not self._drawing_polygon_points:
-            self._pending_centerline_trace_meta = None
             self._area_hover_point = None
         else:
             self._area_hover_point = self._drawing_polygon_points[-1]
@@ -3267,22 +3336,22 @@ class DocumentCanvas(QWidget):
             or not self._drawing_polygon_points
         ):
             return False
-        from fdm.services.fiber_centerline_tracking import trace_fiber_from_seed
+        return self._extend_centerline_seed(self._drawing_polygon_points[-1])
 
-        seed_point = self._drawing_polygon_points[-1]
-        trace = trace_fiber_from_seed(self._image, seed_point)
-        if len(trace.polyline_px) < 2:
+    def _extend_centerline_seed(self, seed_point: Point) -> bool:
+        trace = self._trace_centerline(seed_point)
+        if trace is None or len(trace.polyline_px) < 2:
             return False
         previous_points = list(self._drawing_polygon_points)
         self._drawing_polygon_points = list(trace.polyline_px)
-        self._centerline_segment_counts = [len(self._drawing_polygon_points)]
         self._clear_centerline_hover_preview()
         self._area_hover_point = self._drawing_polygon_points[-1]
-        self._pending_centerline_trace_meta = {
+        meta = {
             "confidence": trace.confidence,
             "status": trace.status,
             "debug_payload": dict(trace.debug_payload),
         }
+        self._centerline_segments = [(len(self._drawing_polygon_points), meta)]
         self.pathSessionChanged.emit(self._document.id)
         self._update_preview_regions(previous_points, list(self._drawing_polygon_points))
         self.update()
@@ -5605,87 +5674,15 @@ class DocumentCanvas(QWidget):
                 self._object_snapped_point(image_point),
                 pixel_center=False,
             )
-            if (event.modifiers() & Qt.KeyboardModifier.AltModifier) and self._image is not None:
-                from fdm.services.fiber_centerline_tracking import trace_fiber_from_seed
-
-                trace = trace_fiber_from_seed(self._image, point)
-                if len(trace.polyline_px) >= 2:
-                    previous_points = list(self._drawing_polygon_points)
-                    self._drawing_polygon_points = list(trace.polyline_px)
-                    self._centerline_segment_counts = [len(self._drawing_polygon_points)]
-                    self._clear_centerline_hover_preview()
-                    self._area_hover_point = self._drawing_polygon_points[-1]
-                    self._pending_centerline_trace_meta = {
-                        "confidence": trace.confidence,
-                        "status": trace.status,
-                        "debug_payload": dict(trace.debug_payload),
-                    }
-                    self.pathSessionChanged.emit(self._document.id)
-                    self._update_preview_regions(previous_points, list(self._drawing_polygon_points))
-                    self.update()
-                    return
-            if self._centerline_trace_enabled and self._image is not None:
-                from fdm.services.fiber_centerline_tracking import (
-                    estimate_fiber_seed,
-                    trace_fiber_between_points,
-                )
-
-                previous_points = list(self._drawing_polygon_points) + list(self._centerline_hover_preview_points)
-                if not self._drawing_polygon_points:
-                    seed_est = estimate_fiber_seed(self._image, point)
-                    snapped_seed = seed_est.center_px if seed_est is not None else point
-                    self._drawing_polygon_points = [snapped_seed]
-                    self._centerline_segment_counts = [1]
-                    self._clear_centerline_hover_preview()
-                    self._area_hover_point = snapped_seed
-                else:
-                    if not self._continuous_manual_tool_strategy.should_append_point(
-                        self._drawing_polygon_points,
-                        point,
-                    ):
-                        return
-                    trace = trace_fiber_between_points(
-                        self._image,
-                        self._drawing_polygon_points[-1],
-                        point,
-                        fast_preview=False,
-                    )
-                    self._clear_centerline_hover_preview()
-                    if len(trace.polyline_px) >= 2:
-                        appended = trace.polyline_px[1:]
-                        self._drawing_polygon_points.extend(appended)
-                        self._centerline_segment_counts.append(len(appended))
-                        prev_crossings = 0
-                        if self._pending_centerline_trace_meta and isinstance(
-                            self._pending_centerline_trace_meta.get("debug_payload"), dict
-                        ):
-                            prev_crossings = int(
-                                self._pending_centerline_trace_meta["debug_payload"].get("crossed_junction_count", 0)
-                            )
-                        merged_debug = dict(trace.debug_payload)
-                        merged_debug["crossed_junction_count"] = prev_crossings + int(trace.crossed_junction_count)
-                        self._pending_centerline_trace_meta = {
-                            "confidence": trace.confidence,
-                            "status": trace.status,
-                            "debug_payload": merged_debug,
-                        }
-                    else:
-                        self._drawing_polygon_points.append(point)
-                        self._centerline_segment_counts.append(1)
-                    self._area_hover_point = self._drawing_polygon_points[-1]
-                self.pathSessionChanged.emit(self._document.id)
-                self._update_preview_regions(previous_points, list(self._drawing_polygon_points))
-                self.update()
+            if (event.modifiers() & Qt.KeyboardModifier.AltModifier) and self._extend_centerline_seed(point):
                 return
             if not self._continuous_manual_tool_strategy.should_append_point(
                 self._drawing_polygon_points,
                 point,
             ):
                 return
-            previous_points = list(self._drawing_polygon_points)
-            self._drawing_polygon_points.append(point)
-            self._centerline_segment_counts.append(1)
-            self._area_hover_point = point
+            previous_points = list(self._drawing_polygon_points) + self._centerline_hover_preview_points
+            self._append_continuous_point(point)
             self.pathSessionChanged.emit(self._document.id)
             self._update_preview_regions(
                 previous_points,
@@ -5973,21 +5970,19 @@ class DocumentCanvas(QWidget):
                     or distance(self._centerline_hover_preview_target, next_hover) >= 3.0
                 )
                 if moved_far and (now - self._centerline_hover_last_at >= 0.03 or not self._centerline_hover_preview_points):
-                    from fdm.services.fiber_centerline_tracking import trace_fiber_between_points
-
-                    preview_res = trace_fiber_between_points(
-                        self._image,
-                        self._drawing_polygon_points[-1],
-                        next_hover,
-                        fast_preview=True,
+                    preview_res = self._trace_centerline(
+                        self._drawing_polygon_points[-1], next_hover, fast_preview=True,
                     )
-                    self._centerline_hover_preview_points = list(preview_res.polyline_px)
-                    self._centerline_hover_preview_locked = bool(
-                        preview_res.status == "centerline_trace" and preview_res.confidence >= 0.55
-                    )
-                    self._centerline_hover_preview_target = next_hover
-                    self._centerline_hover_preview_result = preview_res
-                    self._centerline_hover_last_at = now
+                    if preview_res is None:
+                        self._clear_centerline_hover_preview()
+                    else:
+                        self._centerline_hover_preview_points = list(preview_res.polyline_px)
+                        self._centerline_hover_preview_locked = bool(
+                            preview_res.status == "centerline_trace" and preview_res.confidence >= 0.55
+                        )
+                        self._centerline_hover_preview_target = next_hover
+                        self._centerline_hover_preview_result = preview_res
+                        self._centerline_hover_last_at = now
             elif self._centerline_hover_preview_points:
                 self._clear_centerline_hover_preview()
             fixed_points = [self._drawing_polygon_points[-1]]
@@ -6550,16 +6545,7 @@ class DocumentCanvas(QWidget):
             ):
                 if self._centerline_trace_enabled and self._image is not None:
                     if distance(point, self._drawing_polygon_points[-1]) > 3.0:
-                        from fdm.services.fiber_centerline_tracking import trace_fiber_between_points
-
-                        trace = trace_fiber_between_points(self._image, self._drawing_polygon_points[-1], point)
-                        if len(trace.polyline_px) >= 2:
-                            self._drawing_polygon_points.extend(trace.polyline_px[1:])
-                            self._pending_centerline_trace_meta = {
-                                "confidence": trace.confidence,
-                                "status": trace.status,
-                                "debug_payload": dict(trace.debug_payload),
-                            }
+                        self._append_continuous_point(point)
                 else:
                     self._drawing_polygon_points = self._continuous_manual_tool_strategy.points_with_candidate(
                         self._drawing_polygon_points,
@@ -12015,8 +12001,7 @@ class DocumentCanvas(QWidget):
         self._area_hover_point = None
         self._drawing_freehand_active = False
         self._freehand_last_sample_at = 0.0
-        self._pending_centerline_trace_meta = None
-        self._centerline_segment_counts = []
+        self._centerline_segments.clear()
         self._clear_centerline_hover_preview()
         self._clear_area_drag_state()
         if had_draft and document_id is not None:

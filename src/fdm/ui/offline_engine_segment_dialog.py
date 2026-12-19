@@ -6,7 +6,7 @@ import os
 import tempfile
 from typing import Sequence
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 
 from fdm.geometry import Point
 from fdm.services.segmentation_engines import (
+    EngineInferenceResult,
     EngineSegmentedInstance,
     OfflineSegmentationEngineService,
     OfflineSegmentationEngineSession,
@@ -135,6 +136,21 @@ class _OfflineEngineCanvas(QWidget):
         super().mousePressEvent(event)
 
 
+class _InferenceWorker(QThread):
+    def __init__(self, parent: QWidget, session: OfflineSegmentationEngineSession, request: dict) -> None:
+        super().__init__(parent)
+        self.session = session
+        self.request = request
+        self.result: EngineInferenceResult | None = None
+        self.error = ""
+
+    def run(self) -> None:
+        try:
+            self.result = self.session.infer(**self.request)
+        except Exception as exc:  # noqa: BLE001 - report subprocess errors in the dialog
+            self.error = str(exc)
+
+
 class OfflineEngineSegmentDialog(QDialog):
     """Run verified local μSAM / SAM3 offline engine packs via isolated JSONL worker."""
 
@@ -157,6 +173,8 @@ class OfflineEngineSegmentDialog(QDialog):
         self._records = [r.normalized_copy() for r in records]
         self._sessions: dict[str, OfflineSegmentationEngineSession] = {}
         self._instances: list[EngineSegmentedInstance] = []
+        self._worker: _InferenceWorker | None = None
+        self._pending_close: int | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 12, 14, 12)
@@ -256,14 +274,19 @@ class OfflineEngineSegmentDialog(QDialog):
         self._sync_mode_ui()
 
     def _sync_mode_ui(self, *_args) -> None:
+        idle = self._worker is None
+        self._engine_combo.setEnabled(idle)
+        for radio in self._mode_group.buttons():
+            radio.setEnabled(idle)
         is_point = self._point_radio.isChecked()
         is_auto = self._auto_radio.isChecked()
         is_concept = self._concept_radio.isChecked()
-        self.canvas.set_interactive(is_point)
-        self._clear_btn.setEnabled(is_point)
-        self._grid_spin.setEnabled(is_auto)
-        self._concept_edit.setEnabled(is_concept)
-        self._run_btn.setEnabled(bool(self._records))
+        self.canvas.set_interactive(idle and is_point)
+        self._clear_btn.setEnabled(idle and is_point)
+        self._grid_spin.setEnabled(idle and is_auto)
+        self._concept_edit.setEnabled(idle and is_concept)
+        self._run_btn.setEnabled(idle and bool(self._records))
+        self._run_btn.setText("运行离线推理" if idle else "正在推理…")
 
     def _update_prompt_summary(self) -> None:
         self._prompt_info.setText(
@@ -288,6 +311,8 @@ class OfflineEngineSegmentDialog(QDialog):
         return None
 
     def run_inference(self) -> None:
+        if self._worker is not None:
+            return
         record = self._selected_record()
         if record is None:
             QMessageBox.information(self, "离线分割引擎", "请先在 首选项 → 分割 中导入或关联 μSAM / SAM3 离线引擎包。")
@@ -301,28 +326,41 @@ class OfflineEngineSegmentDialog(QDialog):
         if session is None:
             session = OfflineSegmentationEngineSession(self._service, record)
             self._sessions[key] = session
-        try:
-            if self._point_radio.isChecked():
-                result = session.infer(
-                    command="segment_points",
-                    image_path=img_file,
-                    positive_points=self.canvas.positive_points,
-                    negative_points=self.canvas.negative_points,
-                )
-            elif self._auto_radio.isChecked():
-                result = session.infer(
-                    command="auto_instances",
-                    image_path=img_file,
-                    grid_points=self._grid_spin.value(),
-                )
-            else:
-                result = session.infer(
-                    command="segment_concept",
-                    image_path=img_file,
-                    text_prompt=self._concept_edit.text().strip() or "fiber",
-                )
-        except Exception as exc:  # noqa: BLE001
-            self._status_label.setText(f"离线引擎推理失败：{exc}")
+        request = {"image_path": img_file}
+        if self._point_radio.isChecked():
+            request.update(
+                command="segment_points",
+                positive_points=list(self.canvas.positive_points),
+                negative_points=list(self.canvas.negative_points),
+            )
+        elif self._auto_radio.isChecked():
+            request.update(command="auto_instances", grid_points=self._grid_spin.value())
+        else:
+            request.update(command="segment_concept", text_prompt=self._concept_edit.text().strip() or "fiber")
+        self._instances.clear()
+        self.canvas.set_instances([])
+        self._commit_btn.setEnabled(False)
+        self._commit_btn.setText("写入当前图测量记录")
+        self._status_label.setText("正在校验并运行离线引擎，可点击“关闭”中止。")
+        self._worker = _InferenceWorker(self, session, request)
+        self._worker.finished.connect(self._inference_finished)
+        self._sync_mode_ui()
+        self._worker.start()
+
+    def _inference_finished(self) -> None:
+        worker = self._worker
+        if worker is None:
+            return
+        self._worker = None
+        worker.deleteLater()
+        if self._pending_close is not None:
+            self.done(self._pending_close)
+            return
+        self._sync_mode_ui()
+        result = worker.result
+        record = self._selected_record()
+        if result is None or record is None:
+            self._status_label.setText(f"离线引擎推理失败：{worker.error}")
             return
 
         if not result.ok:
@@ -350,9 +388,12 @@ class OfflineEngineSegmentDialog(QDialog):
             self._temp_image_path = None
 
     def done(self, result: int) -> None:
+        if self._worker is not None:
+            if result == QDialog.DialogCode.Accepted:
+                return
+            self._pending_close = result
+            self._status_label.setText("正在中止离线推理…")
+            self._worker.session.request_cancel()
+            return
         self._cleanup_resources()
         super().done(result)
-
-    def closeEvent(self, event) -> None:
-        self._cleanup_resources()
-        super().closeEvent(event)

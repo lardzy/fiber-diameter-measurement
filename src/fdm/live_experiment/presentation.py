@@ -9,6 +9,14 @@ CU_CATEGORY_COLORS = (
 )
 
 
+def candidate_is_folded(controller, candidate):
+    """Use the same temporary review filter for both canvases and the table."""
+    triage = candidate.get("ai_triage")
+    return bool(isinstance(triage, dict) and triage.get("default_fold")
+                and getattr(controller, "hide_folded_artifacts", True)
+                and candidate.get("state") not in {"accepted", "confirming"})
+
+
 def category_color(session, operator_id, direction, material_id):
     operator = session.operators.get(operator_id)
     materials = operator.materials.get(direction, ()) if operator else ()

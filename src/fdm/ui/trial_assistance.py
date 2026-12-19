@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (
     QToolButton, QWidget, QWidgetAction, QCheckBox, QSizePolicy, QDoubleSpinBox,
 )
 
+from fdm.live_experiment.presentation import candidate_is_folded
+
 
 class TrialAssistanceMixin:
     def _init_assistance(self):
@@ -408,7 +410,8 @@ class TrialAssistanceMixin:
             frame and (frame.live or slide is not None)), prepared=prepared)
         context = controller._automatic_context
         running = bool(context and not context.get("completed", False))
-        available = sum(item.get("state", "available") == "available" for item in controller.candidates)
+        available = sum(item.get("state", "available") == "available" and not candidate_is_folded(controller, item)
+                        for item in controller.candidates)
         pending = controller.candidate_pending_count
         from fdm.ui.optical_diagnostics import flat_field_status_text
         optical_status = flat_field_status_text((context or {}).get("diagnostics", {}))
@@ -482,7 +485,7 @@ class TrialAssistanceMixin:
 
     def _candidate_clicked(self, candidate_id):
         index = self._candidate_index(candidate_id)
-        if index is None:
+        if index is None or candidate_is_folded(self.controller, self.controller.candidates[index]):
             return
         self.controller.candidate_interaction_started()
         material = self.material.currentData()
@@ -504,7 +507,7 @@ class TrialAssistanceMixin:
         menu = QMenu(self.canvas)
         for candidate_id in candidate_ids:
             index = self._candidate_index(candidate_id)
-            if index is None:
+            if index is None or candidate_is_folded(self.controller, self.controller.candidates[index]):
                 continue
             item = self.controller.candidates[index]
             scale = self.controller.calibration.x_um if self.controller.calibration else 1.
@@ -521,7 +524,7 @@ class TrialAssistanceMixin:
         if self._candidate_linking:
             return
         row = self._candidate_index(candidate_id)
-        if row is None:
+        if row is None or candidate_is_folded(self.controller, self.controller.candidates[row]):
             return
         self.canvas.setToolTip(candidate_diagnostic_text(self.controller.candidates[row]))
         self._candidate_linking = True

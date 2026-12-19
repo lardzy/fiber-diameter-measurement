@@ -24,7 +24,7 @@ from fdm.ui.widgets import NoWheelComboBox as QComboBox, NoWheelSpinBox as QSpin
 
 from fdm.live_experiment.controller import CalibrationSnapshot, LiveExperimentController
 from fdm.live_experiment.frames import FrameHandle, FrameBudgetExceeded, PresentedFrameToken, frame_from_qimage
-from fdm.live_experiment.presentation import category_color, category_number
+from fdm.live_experiment.presentation import candidate_is_folded, category_color, category_number
 
 
 from fdm.ui.live_measurement_canvas import LiveMeasurementCanvas
@@ -166,6 +166,9 @@ class CandidatesModel(QAbstractTableModel):
 
     def available(self, row):
         return self.candidates[row].get("state", "available") == "available"
+
+    def candidate_key(self, row):
+        return self._candidate_keys[row]
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.candidates)
@@ -2001,19 +2004,16 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
     def _is_row_folded_artifact(self, row: int) -> bool:
         if not (0 <= row < len(self.candidate_model.candidates)):
             return False
-        checkbox = getattr(self, "hide_folded_artifacts_checkbox", None)
-        if checkbox is None or not checkbox.isChecked():
-            return False
-        cand = self.candidate_model.candidates[row]
-        if cand.get("state") in {"accepted", "confirming"}:
-            return False
-        triage = cand.get("ai_triage")
-        return bool(isinstance(triage, dict) and triage.get("default_fold"))
+        return candidate_is_folded(self.controller, self.candidate_model.candidates[row])
 
     def _apply_candidate_triage_visibility(self, *_args) -> None:
         bar = getattr(self, "triage_controls_bar", None)
         if bar is None:
             return
+        hide_folded = self.hide_folded_artifacts_checkbox.isChecked()
+        if self.controller.hide_folded_artifacts != hide_folded:
+            self.controller.hide_folded_artifacts = hide_folded
+            self.controller.candidateStateChanged.emit()
         candidates = self.candidate_model.candidates
         has_triage = any(isinstance(c.get("ai_triage"), dict) for c in candidates)
         bar.setVisible(bool(candidates and has_triage))
@@ -2093,7 +2093,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             "label": str(triage.get("category") or ""),
             "score": triage.get("confidence"),
             "measured_diameter_px": round(float(cand.get("width_px", 0.0)), 2),
-            "reason": str(triage.get("reason") or ""),
+            "reason": str(triage.get("reason_text") or triage.get("reason") or ""),
         }
         outer = triage.get("outer_wall_suggestion")
         if isinstance(outer, dict) and outer.get("width_px"):
@@ -2103,10 +2103,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         from fdm.live_experiment.controller import _frame_pixels
         from fdm.services.local_vlm_copilot import rgb_to_qimage
 
-        frame = getattr(self.controller, "latest_frame", None)
-        if frame is None:
-            presented = getattr(self.controller, "presented", None)
-            frame = getattr(presented, "frame", None)
+        frame = self.controller.candidate_analysis_frame(row, self.candidate_model.candidate_key(row))
         pixels = _frame_pixels(frame)
         if pixels is None:
             self.statusBar().showMessage("当前视场暂无可用于 AI 解读的原始像素帧。", 4500)

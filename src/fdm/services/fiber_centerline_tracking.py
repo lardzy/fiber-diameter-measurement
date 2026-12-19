@@ -198,7 +198,7 @@ def estimate_fiber_seed(
         field = _prepare_fiber_field(image_or_gray)
 
     h, w = field.gray_f.shape
-    if h < 8 or w < 8:
+    if h < 8 or w < 8 or not (0 <= seed.x < w and 0 <= seed.y < h):
         return None
     cx = float(min(max(2.0, seed.x), w - 3.0))
     cy = float(min(max(2.0, seed.y), h - 3.0))
@@ -361,6 +361,14 @@ def trace_fiber_between_points(
     """
     field = _prepare_fiber_field(image)
     h, w = field.gray_f.shape
+    if not all(0 <= p.x < w and 0 <= p.y < h for p in (start_point, end_point)):
+        return FiberCenterlineTraceResult(
+            polyline_px=[],
+            arc_length_px=0.0,
+            confidence=0.0,
+            status="centerline_not_found",
+            debug_payload={"reason": "outside_image"},
+        )
     chord = distance(start_point, end_point)
     if chord < 3.0:
         pts = [start_point, end_point]

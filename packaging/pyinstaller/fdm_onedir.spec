@@ -113,7 +113,10 @@ for package_name in sorted(collection_packages):
             f"{package_name}: {exc}"
         ) from exc
 
-for distribution_name in ("tifffile", "openpyxl", "et_xmlfile", "zlib-ng"):
+for distribution_name in (
+    "tifffile", "openpyxl", "et_xmlfile", "zlib-ng",
+    "httpx", "httpcore", "h11", "anyio", "certifi", "idna",
+):
     try:
         # Keep package versions and the license files stored in dist-info
         # available to the packaged self-check and the installed application.

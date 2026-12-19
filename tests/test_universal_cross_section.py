@@ -7,13 +7,16 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from PySide6.QtCore import QEvent, QTimer
 from PySide6.QtGui import QImage
 
 from fdm.geometry import Point
+from fdm.models import Measurement, new_id
 from fdm.services.cross_section_universal import (
     CrossSectionMaterialLibrary,
     UniversalCrossSectionService,
     extract_cross_section_geometric_descriptor,
+    new_cross_sections,
 )
 from fdm.ui.universal_cross_section_dialog import UniversalCrossSectionDialog
 
@@ -245,3 +248,110 @@ def test_universal_cross_section_dialog_progress_and_cancel(desktop_application,
     finally:
         dlg.close()
         desktop_application.processEvents()
+
+
+def test_universal_commit_skips_existing_and_disposes_dialog(desktop_application, tmp_path, monkeypatch) -> None:
+    from fdm.ui.image_loader import ImageLoadRequest
+    from fdm.ui.main_window import MainWindow
+
+    rgb, gt = _make_touching_multiclass_cross_section()
+    image = _rgb_to_qimage(rgb)
+    path = tmp_path / "touching.png"
+    assert image.save(str(path))
+    monkeypatch.setattr(UniversalCrossSectionService, "_get_segmenter", lambda self: None)
+    window = MainWindow()
+    try:
+        window._add_loaded_document(ImageLoadRequest(path=str(path), document=None), image)
+        window.show()
+        desktop_application.processEvents()
+        doc = window.current_document()
+        originals = []
+        for idx in (0, 2, 6, 8):
+            label, poly = gt[idx]
+            group = doc.ensure_group_for_label(label, color="#FF8822")
+            item = Measurement(
+                id=new_id("meas"), image_id=doc.id, fiber_group_id=group.id,
+                mode="manual", measurement_kind="area", polygon_px=poly,
+            )
+            doc.add_measurement(item)
+            originals.append(item.id)
+        real_exec = UniversalCrossSectionDialog.exec
+        stats = []
+
+        def run_and_confirm(dlg):
+            timer = QTimer(dlg)
+
+            def confirm():
+                if dlg._auto_start_pending or dlg._worker is not None:
+                    return
+                timer.stop()
+                stats.append((len(dlg.selected_instances()), dlg._commit_button.isEnabled()))
+                if dlg._commit_button.isEnabled():
+                    dlg._commit_button.click()
+                else:
+                    dlg.reject()
+
+            timer.timeout.connect(confirm)
+            timer.start(10)
+            QTimer.singleShot(15000, dlg, dlg.reject)
+            return real_exec(dlg)
+
+        monkeypatch.setattr(UniversalCrossSectionDialog, "exec", run_and_confirm)
+        for _ in range(2):
+            window.run_universal_cross_section_segmentation()
+            desktop_application.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            assert not window.findChildren(UniversalCrossSectionDialog)
+            assert len(doc.area_measurements()) == 12
+            assert [m.id for m in doc.area_measurements()[:4]] == originals
+        assert stats == [(8, True), (0, False)]
+        window.undo_action.trigger()
+        assert [m.id for m in doc.area_measurements()] == originals
+    finally:
+        window._reset_workspace()
+        window.close()
+
+
+def test_existing_geometry_respects_holes_and_touching_edges() -> None:
+    from fdm.services.cross_section_universal import UniversalCrossSectionInstance
+
+    def square(a, b):
+        return [Point(a, a), Point(b, a), Point(b, b), Point(a, b)]
+
+    poly = square(10, 24)
+    inst = UniversalCrossSectionInstance(
+        mask=np.zeros((40, 40), dtype=bool), polygon_px=poly, area_rings_px=[poly], area_px=196.0,
+        bbox=(10, 10, 25, 25), centroid=(17, 17), source="test",
+    )
+    assert not new_cross_sections([inst], [[poly]])
+    assert new_cross_sections([inst], [[square(0, 10)]]) == [inst]
+    assert new_cross_sections([inst], [[square(9, 25), square(11, 23)]]) == [inst]
+
+
+def test_close_defers_dialog_destruction_until_running_segmentation_stops(desktop_application, tmp_path) -> None:
+    from threading import Event
+    from fdm.services.cross_section_universal import SegmentationCancelledError
+
+    entered, release = Event(), Event()
+
+    class WaitingService(UniversalCrossSectionService):
+        def segment_and_classify(self, image, **kwargs):
+            entered.set()
+            release.wait(timeout=4)
+            raise SegmentationCancelledError()
+
+    dlg = UniversalCrossSectionDialog(
+        None, image=_rgb_to_qimage(np.zeros((40, 40, 3), np.uint8)),
+        library_path=tmp_path / "none.json", service=WaitingService(), auto_start=False,
+    )
+    dlg.show()
+    dlg.run_segmentation()
+    try:
+        assert entered.wait(timeout=2)
+        dlg.close()
+        assert dlg._cancel_event.is_set()
+        assert dlg._worker is not None and dlg._worker.isRunning()
+    finally:
+        release.set()
+        assert dlg.wait_for_worker(timeout_ms=5000)
+    assert not dlg.isVisible()
+    dlg.deleteLater()
