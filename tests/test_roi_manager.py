@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 try:
     from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import (
         QAbstractScrollArea,
         QApplication,
@@ -214,6 +215,90 @@ class RoiManagerPanelTests(unittest.TestCase):
         self.assertEqual(requests[-1].color, "#ABCDEF")
         self.assertEqual(self.rois[0].name, "激光共聚焦超长超长超长超长超长超长 ROI 名称")
         self.assertEqual(self.rois[0].group, "孔洞复核组")
+
+    def test_inline_rename_validates_raw_name_keeps_group_and_revision(self):
+        requests = []
+        self.panel.metadataChangeRequested.connect(requests.append)
+        self.panel.select_rois(("roi-long",))
+        item = self._item("roi-long")
+        self.panel._tree.itemDoubleClicked.emit(item, 0)
+        field = self.panel._tree.itemWidget(item, 0)
+        self.assertEqual(field.text(), self.rois[0].name)
+        for invalid in ("  ", "区" * 257):
+            field.setText(invalid)
+            self.assertFalse(self.panel._save_edit.isEnabled())
+            QTest.keyClick(field, Qt.Key.Key_Return)
+            self.assertFalse(requests)
+            self.assertIs(self.panel._edit_field, field)
+        self.assertIn("256", self.panel._edit_hint.text())
+        field.setText("  " + "甲" * 256 + "  ")
+        QTest.keyClick(field, Qt.Key.Key_Return)
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0].name, "甲" * 256)
+        self.assertEqual(requests[0].group, "孔洞复核组")
+        self.assertEqual(requests[0].target.expected_revision, 7)
+        self.assertIsNone(self.panel._tree.itemWidget(item, 0))
+        self.assertIn(self.rois[0].name, item.text(0))
+
+    def test_group_edit_choices_cancel_clear_and_reject_stale_edits(self):
+        requests = []
+        self.panel.metadataChangeRequested.connect(requests.append)
+        self.panel.select_rois(("roi-locked",))
+        self.panel._prompt_group()
+        field = self.panel._group_edit
+        menu = self.panel._groups_button.menu()
+        next(a for a in menu.actions() if a.text() == "孔洞复核组").trigger()
+        self.assertEqual(field.text(), "孔洞复核组")
+        self.panel._save_edit.click()
+        self.assertEqual(requests.pop().group, "孔洞复核组")
+        self.panel.select_rois(("roi-long",))
+        self.panel._prompt_group()
+        field.setText("乙" * 257)
+        self.assertFalse(self.panel._save_edit.isEnabled())
+        QTest.keyClick(field, Qt.Key.Key_Escape)
+        self.assertFalse(requests)
+        self.panel._prompt_group()
+        self.assertEqual(field.text(), "孔洞复核组")
+        field.clear()
+        self.panel._save_edit.click()
+        self.assertIsNone(requests.pop().group)
+        self.panel._prompt_group()
+        field.setText("新组")
+        self.panel.select_rois(("roi-locked",))
+        self.panel._commit_edit()
+        self.assertFalse(requests)
+        self.panel._prompt_rename()
+        self.panel._edit_field.setText("旧版本的修改")
+        self.panel.set_rois((_roi("roi-locked", revision=8),))
+        self.panel._commit_edit()
+        self.assertFalse(requests)
+        self.assertIsNone(self.panel._edit_field)
+
+    def test_long_editors_and_validation_fit_narrow_panel_at_large_font_sizes(self):
+        long_name, long_group = "长" * 256, "组" * 256
+        self.panel.set_rois((_roi("roi-a", name=long_name, group=long_group),))
+        self.panel.select_rois(("roi-a",))
+        base = self.panel.font()
+        for factor in (1.25, 1.5):
+            font = self.panel.font()
+            if base.pointSizeF() > 0:
+                font.setPointSizeF(base.pointSizeF() * factor)
+            else:
+                font.setPixelSize(round(base.pixelSize() * factor))
+            self.panel.setFont(font)
+            self.panel.resize(220, 420)
+            for begin in (self.panel._prompt_rename, self.panel._prompt_group):
+                begin()
+                self.app.processEvents()
+                self.assertLessEqual(self.panel.minimumSizeHint().width(), 220)
+                field = self.panel._edit_field
+                self.assertEqual(len(field.text()), 256)
+                field.setText("甲" * 257)
+                self.app.processEvents()
+                self.assertLessEqual(self.panel.minimumSizeHint().width(), 220)
+                self.assertTrue(self.panel._edit_hint.isVisible())
+                self.assertFalse(self.panel._save_edit.isEnabled())
+                self.panel._cancel_edit()
 
     def test_multi_selection_boolean_delete_and_selection_are_structured(
         self,

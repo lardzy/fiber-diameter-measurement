@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 from threading import Thread
 from uuid import uuid4
@@ -46,6 +47,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fdm.ui.fiber_group_dialog import FiberGroupDialog as FiberGroupDialog
 from fdm.models import (
     ImageDocument,
     OverlayTextAnchorAlignment,
@@ -104,6 +106,7 @@ from fdm.services.raw_record_export import RAW_RECORD_FIELD_NAMES
 from fdm.screenshot_settings import ScreenshotSettings
 from fdm.ui.screenshot_settings_page import ScreenshotSettingsPage
 from fdm.ui.segmentation_engine_settings import OfflineSegmentationEngineDialog
+from fdm.ui.material_components import fit_dialog
 
 
 RAW_RECORD_DATA_SOURCE_ITEMS = [
@@ -571,8 +574,8 @@ class DigitalSlideCompressionDialog(QDialog):
         super().closeEvent(event)
 
 
-def _calibration_unit_combo(initial_unit: str = DEFAULT_LENGTH_UNIT) -> QComboBox:
-    combo = QComboBox()
+def _calibration_unit_combo(initial_unit: str = DEFAULT_LENGTH_UNIT, *, allow_wheel: bool = False) -> QComboBox:
+    combo = QComboBox() if allow_wheel else NoWheelComboBox()
     for unit in LENGTH_UNITS:
         combo.addItem(unit.symbol, unit.code)
         combo.setItemData(combo.count() - 1, unit.name, Qt.ItemDataRole.ToolTipRole)
@@ -590,48 +593,109 @@ def _calibration_unit_combo(initial_unit: str = DEFAULT_LENGTH_UNIT) -> QComboBo
 
 
 class CalibrationScopeSelector(QGroupBox):
-    def __init__(self, document_count: int, parent: QWidget) -> None:
-        super().__init__("应用范围", parent)
+    def __init__(self, document_count: int, parent: QWidget, *, current_scale: str = "未标定") -> None:
+        super().__init__("应用预览", parent)
+        self.before = QLabel(current_scale, self)
+        self.after = QLabel(self)
+        self.after.setProperty("statusTone", "info")
+        comparison = QFormLayout()
+        comparison.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        for title, label in (("当前图", self.before), ("应用后", self.after)):
+            label.setWordWrap(True)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            comparison.addRow(title, label)
         self.project = QRadioButton("整个项目（含后续图片）", self)
         self.current = QRadioButton("仅当前图", self)
         self.project.setChecked(True)
         self.effect = QLabel(self)
+        self.effect.setProperty("secondary", True)
         self.effect.setWordWrap(True)
         self._document_count = document_count
         layout = QVBoxLayout(self)
-        for control in (self.project, self.current, self.effect):
-            layout.addWidget(control)
+        layout.addLayout(comparison)
+        choices = QHBoxLayout()
+        choices.addWidget(self.project)
+        choices.addWidget(self.current)
+        choices.addStretch()
+        layout.addLayout(choices)
+        layout.addWidget(self.effect)
         self.project.toggled.connect(self._update_effect)
         self._update_effect(True)
 
     def _update_effect(self, project: bool) -> None:
         count = self._document_count if project else 1
-        self.effect.setText(f"确认后将按新标尺重算 {count} 张已打开图像的测量结果。")
+        future = "后续打开的图片默认使用此标尺。" if project else "其他图片和项目默认标尺保持不变。"
+        self.effect.setText(f"将重算 {count} 张图片的测量结果。{future}")
+
+
+def _calibration_conversion_text(pixels: float, distance: float, symbol: str) -> str:
+    if pixels <= 0:
+        return "请重新选择两个不同的端点"
+    return f"{distance / pixels:.9g} {symbol}/px  ({pixels / distance:.9g} px/{symbol})"
+
+
+class CalibrationNumberSpin(NoWheelDoubleSpinBox):
+    """Use the locale's decimal point without padding every value to the input precision."""
+
+    def textFromValue(self, value: float) -> str:
+        locale = self.locale()
+        locale.setNumberOptions(locale.numberOptions() | locale.NumberOption.OmitGroupSeparator)
+        places = max(0, -Decimal(str(value)).normalize().as_tuple().exponent)
+        return locale.toString(value, "f", min(places, self.decimals()))
 
 
 class CalibrationInputDialog(QDialog):
-    def __init__(self, parent=None, *, document_count: int = 1) -> None:
+    def __init__(
+        self, parent=None, *, document_count: int = 1, pixel_distance: float | None = None,
+        current_scale: str = "未标定",
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("图内标尺标定")
-        self._length_spin = QDoubleSpinBox()
+        self._pixel_distance = pixel_distance
+        self._pixel_length_label = QLabel("—" if pixel_distance is None else f"{pixel_distance:.9g} px")
+        self._pixel_length_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._length_spin = CalibrationNumberSpin()
         self._length_spin.setDecimals(6)
         self._length_spin.setRange(0.000001, 1_000_000.0)
         self._length_spin.setValue(100.0)
         self._unit_combo = _calibration_unit_combo()
-        self.scope = CalibrationScopeSelector(document_count, self)
+        self.scope = CalibrationScopeSelector(document_count, self, current_scale=current_scale)
 
         form = QFormLayout()
-        form.addRow("真实长度", self._length_spin)
-        form.addRow("单位", self._unit_combo)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.addRow("所画线段", self._pixel_length_label)
+        length = QHBoxLayout()
+        length.addWidget(self._length_spin, 1)
+        length.addWidget(self._unit_combo)
+        form.addRow("实际长度", length)
+        self._length_spin.valueChanged.connect(self._refresh_scale)
+        self._unit_combo.currentIndexChanged.connect(self._refresh_scale)
+        self._refresh_scale()
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        apply = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        apply.setText("应用标尺")
+        apply.setProperty("emphasis", "primary")
+        apply.setEnabled(pixel_distance is not None and pixel_distance > 0)
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(12)
         layout.addLayout(form)
         layout.addWidget(self.scope)
         layout.addWidget(buttons)
+        fit_dialog(self, 460, self.sizeHint().height())
+        self._length_spin.setFocus()
+        self._length_spin.selectAll()
+
+    def _refresh_scale(self) -> None:
+        self.scope.after.setText(_calibration_conversion_text(
+            self._pixel_distance or 0.0, self._length_spin.value(), self._unit_combo.currentText()
+        ))
 
     def values(self) -> tuple[float, str, bool]:
         return (
@@ -652,22 +716,23 @@ class CalibrationPresetDialog(QDialog):
         initial_actual_distance: float = 10.0,
         initial_unit: str = DEFAULT_LENGTH_UNIT,
         initial_pixels_per_unit_y: float | None = None,
+        initial_pixels_per_unit: float | None = None,
+        measurement: bool = False,
     ) -> None:
         super().__init__(parent)
+        self._measurement = measurement
         self.setWindowTitle(title)
         self._name_edit = QLineEdit()
         self._name_edit.setPlaceholderText("例如 40x 显微镜")
         self._name_edit.setText(initial_name)
-        self._pixel_distance_spin = QDoubleSpinBox()
-        self._pixel_distance_spin.setDecimals(12)
-        self._pixel_distance_spin.setRange(0.000001, 1_000_000.0)
-        self._pixel_distance_spin.setValue(initial_pixel_distance)
-        self._actual_distance_spin = QDoubleSpinBox()
-        self._actual_distance_spin.setDecimals(12)
-        self._actual_distance_spin.setRange(0.000001, 1_000_000.0)
-        self._actual_distance_spin.setValue(initial_actual_distance)
-        self._unit_combo = _calibration_unit_combo(initial_unit)
+        self._initial_ratio = initial_pixels_per_unit
+        self._initial_distances = initial_pixel_distance, initial_actual_distance
+        self._pixel_distance_spin = self._distance_editor(initial_pixel_distance)
+        self._actual_distance_spin = self._distance_editor(initial_actual_distance)
+        self._displayed_distances = self._pixel_distance_spin.value(), self._actual_distance_spin.value()
+        self._unit_combo = _calibration_unit_combo(initial_unit, allow_wheel=not measurement)
         self._computed_label = QLabel()
+        self._computed_label.setTextFormat(Qt.TextFormat.PlainText)
         self._computed_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
         self._pixel_distance_spin.valueChanged.connect(self._refresh_computed_value)
@@ -677,107 +742,120 @@ class CalibrationPresetDialog(QDialog):
         form = QFormLayout()
         form.addRow("预设名称", self._name_edit)
         form.addRow("像素距离", self._pixel_distance_spin)
-        form.addRow("实际距离", self._actual_distance_spin)
-        form.addRow("单位", self._unit_combo)
-        form.addRow("自动计算", self._computed_label)
+        if measurement:
+            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+            self._pixel_distance_spin.setSuffix(" px")
+            distance = QHBoxLayout()
+            distance.addWidget(self._actual_distance_spin, 1)
+            distance.addWidget(self._unit_combo)
+            form.addRow("实际距离", distance)
+        else:
+            form.addRow("实际距离", self._actual_distance_spin)
+            form.addRow("单位", self._unit_combo)
+            form.addRow("自动计算", self._computed_label)
         self._dual_axis = QCheckBox("分别设置 X/Y 标尺（以上距离用于 X）")
-        self._y_scale = QDoubleSpinBox()
-        self._y_scale.setDecimals(12)
-        self._y_scale.setRange(1e-12, 1e12)
-        self._y_scale.setValue(initial_pixels_per_unit_y or initial_pixel_distance / initial_actual_distance)
+        self._initial_y = initial_pixels_per_unit_y
+        default_y = self.values()[3] if measurement else initial_pixel_distance / initial_actual_distance
+        self._y_scale = self._distance_editor(initial_pixels_per_unit_y or default_y, y_axis=True)
+        self._displayed_y = self._y_scale.value()
         self._dual_axis.setChecked(initial_pixels_per_unit_y is not None)
         self._y_scale.setEnabled(self._dual_axis.isChecked())
         self._dual_axis.toggled.connect(self._y_scale.setEnabled)
         form.addRow(self._dual_axis)
-        form.addRow("Y 比例（px/所选单位）", self._y_scale)
+        form.addRow("Y 比例" if measurement else "Y 比例（px/所选单位）", self._y_scale)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
 
         layout = QVBoxLayout(self)
+        if measurement:
+            layout.setContentsMargins(18, 16, 18, 14)
+            layout.setSpacing(12)
+            save = buttons.button(QDialogButtonBox.StandardButton.Ok)
+            save.setText("保存预设")
+            save.setProperty("emphasis", "primary")
+            save.setEnabled(bool(initial_name.strip()))
+            self._name_edit.textChanged.connect(lambda text: save.setEnabled(bool(text.strip())))
+            buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+            form.setRowVisible(self._y_scale, self._dual_axis.isChecked())
+            self._dual_axis.toggled.connect(lambda enabled: form.setRowVisible(self._y_scale, enabled))
+            self._dual_axis.toggled.connect(self._refresh_computed_value)
+            self._y_scale.valueChanged.connect(self._refresh_computed_value)
+            self._computed_label.setWordWrap(True)
+            self._computed_label.setProperty("statusTone", "info")
+            form.addRow("换算结果", self._computed_label)
         layout.addLayout(form)
+        if measurement:
+            hint = QLabel("保存到全局标尺库。图片上的标尺和测量结果保持不变。", self)
+            hint.setWordWrap(True)
+            hint.setProperty("secondary", True)
+            layout.addWidget(hint)
         layout.addWidget(buttons)
         self._refresh_computed_value()
+        if measurement:
+            fit_dialog(self, 480, self.sizeHint().height())
+            self._name_edit.selectAll()
+
+    def _distance_editor(self, value: float, *, y_axis: bool = False) -> QDoubleSpinBox:
+        spin = CalibrationNumberSpin() if self._measurement else QDoubleSpinBox()
+        lower, upper = (1e-12, 1e12) if y_axis else (1e-6, 1e6)
+        if self._measurement:
+            # Existing device/CU ratios can exceed the original 1,000,000 px
+            # limit (e.g. 4,000,000 px/m), or use more than 12 decimal places.
+            spin.setDecimals(min(323, max(12, -Decimal(str(value)).as_tuple().exponent)))
+            spin.setRange(min(lower, value), max(1e12, value))
+            spin.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            spin.setMinimumWidth(spin.fontMetrics().horizontalAdvance("00000000.00") + 32)
+        else:
+            spin.setDecimals(12)
+            spin.setRange(lower, upper)
+        spin.setValue(value)
+        return spin
 
     def _refresh_computed_value(self) -> None:
-        pixels_per_unit = self._pixel_distance_spin.value() / self._actual_distance_spin.value()
+        pixels_per_unit = self.values()[3]
+        if self._measurement:
+            unit = self._unit_combo.currentText()
+            self._y_scale.setSuffix(f" px/{unit}")
+            ratio = _calibration_conversion_text(pixels_per_unit, 1.0, unit)
+            if self._dual_axis.isChecked() and self._initial_y is None:
+                self._initial_y = pixels_per_unit
+                self._y_scale.setRange(min(self._y_scale.minimum(), pixels_per_unit),
+                                       max(self._y_scale.maximum(), pixels_per_unit))
+                self._y_scale.setValue(pixels_per_unit)
+                self._displayed_y = self._y_scale.value()
+            y = self.y_pixels_per_unit()
+            if y is not None:
+                ratio = f"X  {ratio}\nY  {_calibration_conversion_text(y, 1.0, unit)}"
+            self._computed_label.setText(ratio)
+            return
         self._computed_label.setText(f"{pixels_per_unit:.6f} px/{self._unit_combo.currentText()}")
 
     def values(self) -> tuple[str, float, float, float, str]:
-        pixels_per_unit = self._pixel_distance_spin.value() / self._actual_distance_spin.value()
+        pixels, actual = self._pixel_distance_spin.value(), self._actual_distance_spin.value()
+        if self._measurement:
+            if pixels == self._displayed_distances[0]:
+                pixels = self._initial_distances[0]
+            if actual == self._displayed_distances[1]:
+                actual = self._initial_distances[1]
+        ratio = pixels / actual
+        if self._initial_ratio is not None and (pixels, actual) == self._initial_distances:
+            ratio = self._initial_ratio
         return (
             self._name_edit.text().strip(),
-            self._pixel_distance_spin.value(),
-            self._actual_distance_spin.value(),
-            pixels_per_unit,
+            pixels,
+            actual,
+            ratio,
             self._unit_combo.currentData(),
         )
 
     def y_pixels_per_unit(self) -> float | None:
-        return self._y_scale.value() if self._dual_axis.isChecked() else None
-
-
-class FiberGroupDialog(QDialog):
-    def __init__(
-        self,
-        parent=None,
-        *,
-        title: str = "新增类别",
-        initial_label: str = "",
-        initial_color: str = "#1F7A8C",
-        apply_to_project_default: bool = True,
-        show_apply_to_project: bool = True,
-    ) -> None:
-        super().__init__(parent)
-        self.setWindowTitle(title)
-        self._show_apply_to_project = show_apply_to_project
-        self._label_edit = QLineEdit()
-        self._label_edit.setPlaceholderText("类别名称")
-        self._label_edit.setText(initial_label)
-        self._apply_to_project = QCheckBox("应用到当前项目全局")
-        self._apply_to_project.setChecked(apply_to_project_default)
-        self._color_button = QPushButton()
-        self._color_button.clicked.connect(self._choose_color)
-        self._apply_button_color(initial_color)
-
-        form = QFormLayout()
-        form.addRow("类别名称", self._label_edit)
-        form.addRow("类别颜色", self._color_button)
-
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-
-        layout = QVBoxLayout(self)
-        layout.addLayout(form)
-        if self._show_apply_to_project:
-            layout.addWidget(self._apply_to_project)
-        layout.addWidget(buttons)
-
-    def _apply_button_color(self, color_value: str) -> None:
-        color = QColor(color_value)
-        normalized = color.name() if color.isValid() else color_value
-        text_color = "#111111" if color.isValid() and color.lightnessF() > 0.7 else "#FFFFFF"
-        self._color_button.setText(normalized)
-        self._color_button.setStyleSheet(
-            f"QPushButton {{ background: {normalized}; color: {text_color}; min-height: 28px; border-radius: 6px; }}"
-        )
-        self._color_button.setProperty("color_value", normalized)
-
-    def _choose_color(self) -> None:
-        initial = QColor(str(self._color_button.property("color_value") or "#1F7A8C"))
-        color = QColorDialog.getColor(initial, self, "选择颜色")
-        if not color.isValid():
-            return
-        self._apply_button_color(color.name())
-
-    def values(self) -> tuple[str, str, bool]:
-        return (
-            self._label_edit.text().strip(),
-            str(self._color_button.property("color_value") or "#1F7A8C"),
-            self._apply_to_project.isChecked() if self._show_apply_to_project else False,
-        )
+        if not self._dual_axis.isChecked():
+            return None
+        if self._measurement and self._initial_y is not None and self._y_scale.value() == self._displayed_y:
+            return self._initial_y
+        return self._y_scale.value()
 
 
 class ExportOptionsDialog(QDialog):

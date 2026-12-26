@@ -1404,7 +1404,7 @@ class LocalVlmCopilotPanel(QWidget):
                 preset_btn = QPushButton("存为预设", card)
                 preset_btn.setObjectName("copilotCardBtn")
                 preset_btn.clicked.connect(
-                    lambda _c=False, g=goal, r=rec.recipe: self._emit_save_preset(g, r, status_note)
+                    lambda _c=False, g=goal, r=rec.recipe: self._emit_save_preset(g, r)
                 )
                 row3.addWidget(preset_btn)
                 row3.addStretch(1)
@@ -1432,7 +1432,7 @@ class LocalVlmCopilotPanel(QWidget):
             preset_btn = QPushButton("存为预设", card)
             preset_btn.setObjectName("copilotCardBtn")
             preset_btn.clicked.connect(
-                lambda _c=False, g=goal, r=rec.recipe: self._emit_save_preset(g, r, status_note)
+                lambda _c=False, g=goal, r=rec.recipe: self._emit_save_preset(g, r)
             )
             row2.addWidget(preset_btn)
             row2.addStretch(1)
@@ -1467,12 +1467,10 @@ class LocalVlmCopilotPanel(QWidget):
         status_note.setText("已提交生成派生图像（不破坏原图像素，支持撤销）。")
         status_note.setVisible(True)
 
-    def _emit_save_preset(self, goal: str, recipe: ImageProcessingRecipe, status_note: QLabel) -> None:
+    def _emit_save_preset(self, goal: str, recipe: ImageProcessingRecipe) -> None:
         short_goal = goal.strip()[:16] or "智能配方"
         preset_name = f"副驾驶·{short_goal}"
         self.saveRecipePresetRequested.emit(preset_name, recipe)
-        status_note.setText(f"已保存配方预设“{preset_name}”。")
-        status_note.setVisible(True)
 
     def _append_metadata_card(
         self,

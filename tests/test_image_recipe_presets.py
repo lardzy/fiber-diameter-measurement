@@ -67,6 +67,26 @@ class ImageRecipePresetStoreTests(unittest.TestCase):
         self.assertFalse(self.store.remove("平滑"))
         self.assertEqual(self.store.load(), ())
 
+    def test_rename_keeps_order_and_recipe_in_one_atomic_write(self) -> None:
+        first = self.store.upsert("平滑", _recipe())
+        second = self.store.upsert("增强", _recipe("median_filter", {"radius": 1}))
+        with mock.patch.object(self.store, "save", wraps=self.store.save) as save:
+            renamed = self.store.rename("平滑", "  Cafe\u0301  ")
+            save.assert_called_once_with((renamed, second))
+        self.assertEqual(renamed.name, "Café")
+        self.assertEqual(renamed.recipe, first.recipe)
+        self.assertEqual(renamed.created_at, first.created_at)
+        self.assertEqual(self.store.load(), (renamed, second))
+        before = self.path.read_bytes()
+        for original, target in (("增强", "CAFÉ"), ("不存在", "新名称")):
+            with self.assertRaises(ImageRecipePresetError):
+                self.store.rename(original, target)
+            self.assertEqual(self.path.read_bytes(), before)
+        with mock.patch("fdm.atomic_io.os.replace", side_effect=OSError("写入失败")):
+            with self.assertRaises(ImageRecipePresetError):
+                self.store.rename("增强", "新名称")
+        self.assertEqual(self.path.read_bytes(), before)
+
     def test_unicode_nfc_and_casefold_names_cannot_collide(self) -> None:
         first = ImageRecipePreset.create(
             "Café",

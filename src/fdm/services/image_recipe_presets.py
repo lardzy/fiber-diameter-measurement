@@ -261,6 +261,22 @@ class ImageRecipePresetStore:
         self.save(tuple(retained))
         return True
 
+    def rename(self, name: str, new_name: str) -> ImageRecipePreset:
+        """Change just the saved name, validating the whole list before writing."""
+        key = _normalize_preset_name(name).casefold()
+        presets = list(self.load())
+        for index, preset in enumerate(presets):
+            if preset.name.casefold() == key:
+                renamed = replace(
+                    preset, name=new_name, updated_at=datetime.now(timezone.utc).isoformat()
+                )
+                presets[index] = renamed
+                self.save(tuple(presets))
+                return renamed
+        raise ImageRecipePresetError(
+            ImageRecipePresetErrorCode.INVALID_PRESET, f"找不到配方“{name}”。"
+        )
+
     def get(self, name: str) -> ImageRecipePreset | None:
         key = _normalize_preset_name(name).casefold()
         return next(

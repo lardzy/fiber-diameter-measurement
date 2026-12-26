@@ -1112,8 +1112,10 @@ def draw_overlay_annotations(
     selected_overlay_id: str | None = None,
     show_handles: bool = False,
     render_mode: str = "screen_scale_full_image",
+    annotations: list[OverlayAnnotation] | None = None,
 ) -> None:
-    annotations = list(getattr(document, "overlay_annotations", []))
+    if annotations is None:
+        annotations = list(getattr(document, "overlay_annotations", []))
     for annotation in annotations:
         kind = annotation.normalized_kind()
         if kind == OverlayAnnotationKind.TEXT:

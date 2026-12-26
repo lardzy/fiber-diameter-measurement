@@ -56,17 +56,17 @@ def test_sorted_ctrl_selection_applies_only_explicit_fields_in_one_undo(mounted_
     editor = window._object_inspector.batch_editor
     assert editor.isVisibleTo(window._object_inspector)
     assert editor._group.currentIndex() == -1
-    assert editor._buttons["stroke_width"].text() == "多种值"
-    assert editor._buttons["text_color"].text() == "多种值"
-    assert editor._buttons["marker_scale"].isHidden()
-    assert editor._buttons["font_family"].text().startswith("继承（")
-    assert editor._buttons["stroke_color"].text() == "继承（多种值）"
+    assert editor._fields["stroke_width"].text() == "多种值"
+    assert editor._fields["text_color"].text() == "多种值"
+    assert editor._fields["marker_scale"].isHidden()
+    assert editor._fields["font_family"].placeholderText().startswith("继承（")
+    assert editor._fields["stroke_color"].text() == "继承（多种值）"
     assert not window._inspector_records_pane.batch_group_button.isHidden()
     before = {m.id: m.to_dict() for m in doc.measurements}
     geometry_revision = doc.measurement_geometry_revision
     history_count = doc.history.command_count
     monkeypatch.setattr(QColorDialog, "getColor", lambda *args: QColor("#bb2288"))
-    editor._buttons["stroke_color"].click()
+    editor._fields["stroke_color"].click()
     index = editor._group.findData(two.id)
     editor._group.setCurrentIndex(index)
     editor._group.activated.emit(index)
@@ -95,6 +95,68 @@ def test_sorted_ctrl_selection_applies_only_explicit_fields_in_one_undo(mounted_
     assert all(doc.get_measurement(i).appearance is None for i in selected)
     assert all(doc.get_measurement(i).fiber_group_id == two.id for i in selected)
     assert doc.get_measurement("count-c").appearance.marker_scale == 2
+
+
+def test_inline_batch_numbers_font_and_palette_form_one_draft(mounted_window):
+    window, doc, _, _ = mounted_window()
+    add_records(window, doc)
+    select_visible(window, ["area-a", "line-b"])
+    window._inspector_records_pane.properties_button.click()
+    editor = window._object_inspector.batch_editor
+    before = [record.to_dict() for record in doc.measurements]
+    history = doc.history.command_count
+    width = editor._fields["stroke_width"]
+    size = editor._fields["font_size"]
+    assert not editor._apply.isEnabled()
+    width.setValue(1.5)
+    size.selectAll()
+    QTest.keyClicks(size, "29")
+    assert editor._patch == {"font_size": 29, "stroke_width": 1.5}
+    size.selectAll()
+    QTest.keyClicks(size, "72")
+    assert editor._patch == {"font_size": 72, "stroke_width": 1.5}
+    fonts = editor._fields["font_family"]
+    fonts.setCurrentIndex(0)
+    fonts.activated.emit(0)
+    color_menu = editor._fields["text_color"].menu()
+    next(a for a in color_menu.actions() if a.text() == "#FFFF00").trigger()
+    window._refresh_object_inspector()
+    assert [record.to_dict() for record in doc.measurements] == before
+    assert editor._patch == {
+        "font_size": 72, "stroke_width": 1.5, "font_family": fonts.itemText(0), "text_color": "#FFFF00",
+    }
+    editor._apply.click()
+    assert doc.history.command_count == history + 1
+    for identity in ("area-a", "line-b"):
+        style = doc.get_measurement(identity).appearance
+        assert style.font_size == 72 and style.stroke_width == 1.5
+        assert style.text_color.upper() == "#FFFF00" and style.font_family == fonts.itemText(0)
+    window.undo_current_document()
+    assert [record.to_dict() for record in doc.measurements] == before
+
+
+def test_changing_selection_discards_pending_numbers_and_mixed_fields(mounted_window):
+    window, doc, _, _ = mounted_window()
+    _, group = add_records(window, doc)
+    doc.add_measurement(Measurement(
+        "count-d", doc.id, group.id, "manual", "count", point_px=Point(22, 28),
+    ))
+    window._update_ui_for_current_document()
+    select_visible(window, ["area-a", "line-b"])
+    editor = window._object_inspector.batch_editor
+    editor._fields["stroke_width"].stepUp()
+    editor._fields["font_size"].setValue(38)
+    assert editor._apply.isEnabled()
+    select_visible(window, ["count-c", "count-d"])
+    assert not editor._apply.isEnabled()
+    assert editor._fields["stroke_width"].isHidden()
+    scale = editor._fields["marker_scale"]
+    assert scale.text() == "多种值"
+    scale.stepDown()
+    assert editor._patch == {"marker_scale": .75}
+    editor._apply.click()
+    assert doc.get_measurement("count-c").appearance.marker_scale == .75
+    assert doc.get_measurement("count-d").appearance.font_size is None
 
 
 def test_category_filter_removes_rows_without_retargeting_old_selection(mounted_window):
@@ -129,8 +191,8 @@ def test_slide_mixed_record_types_keep_pixels_and_hidden_fields(professional_sli
     controller = window._records_controller
     controller.select_measurement_ids(("line-b", "count-c"), primary="line-b")
     editor = window._object_inspector.batch_editor
-    assert editor._buttons["marker_scale"].isHidden() and editor._buttons["stroke_width"].isHidden()
-    assert editor._buttons["font_size"].text().startswith("继承（")
+    assert editor._fields["marker_scale"].isHidden() and editor._fields["stroke_width"].isHidden()
+    assert editor._fields["font_size"].text().startswith("继承（")
     doc_stamp = doc.state_stamp
     window._edit_selected_measurements(doc.id, ("line-b", "count-c"), {"stroke_width": 3})
     assert doc.state_stamp == doc_stamp

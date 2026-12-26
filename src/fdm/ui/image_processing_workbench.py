@@ -91,6 +91,7 @@ from fdm.ui.image_parameter_widgets import (
     StripeSuppressionEditor,
     StructuringElementEditor,
 )
+from fdm.ui.preset_dialog import PresetSummary, parameter_text
 from fdm.ui.widgets import NoWheelComboBox, NoWheelDoubleSpinBox, NoWheelSpinBox
 
 
@@ -3515,6 +3516,24 @@ def image_operation_display_name(operation_id: ImageOperation | str) -> str:
     return definition.label if definition is not None else resolved_id
 
 
+def recipe_summary(recipe: ImageProcessingRecipe) -> PresetSummary:
+    """Describe saved steps using the workbench labels, without running them."""
+    rows = []
+    for index, step in enumerate(recipe.operations, 1):
+        definition = _DEFINITION_BY_ID.get(step.operation_id)
+        fields = definition.parameters if definition else ()
+        values = step.parameters
+        details = [
+            f"{field.label} {parameter_text(values[field.key], field.choices)}{field.suffix}"
+            for field in fields if field.key in values
+        ]
+        rows.append((
+            f"{index:02}  {image_operation_display_name(step.operation_id)}",
+            "  ·  ".join(details) or f"算法版本 v{step.implementation_version}",
+        ))
+    return tuple(rows)
+
+
 def _resolved_parameter_default(
     parameter: ParameterField,
     *,
@@ -3727,6 +3746,7 @@ class ImageProcessingWorkbench(QDialog):
             else Path(resource_check_directory).expanduser()
         )
         self._steps: tuple[ImageOperationSpec, ...] = ()
+        self.current_preset_name: str | None = None
         self._preview_crop_by_request_id: dict[
             str,
             tuple[int, int, int, int],
@@ -4076,6 +4096,8 @@ class ImageProcessingWorkbench(QDialog):
         if validate_complete:
             self._resolve_prefix_output_state(normalized)
             self._validate_active_roi_operations(normalized)
+        # A full replacement can come from Copilot or replay, not just a named preset.
+        self.current_preset_name = None
         if normalized == self._steps:
             if normalized:
                 self._select_preview_mode("final")
@@ -4498,12 +4520,12 @@ class ImageProcessingWorkbench(QDialog):
         footer_layout.addStretch(1)
         self._save_recipe_button = QPushButton("保存配方…", footer)
         self._save_recipe_button.setToolTip(
-            "请求工作区保存当前有序步骤；工作台本身不直接写设置文件。"
+            "查看步骤摘要，更新当前配方或另存为新配方。"
         )
         self._save_recipe_button.clicked.connect(self._request_recipe_save)
         self._load_recipe_button = QPushButton("载入配方…", footer)
         self._load_recipe_button.setToolTip(
-            "请求工作区选择并校验一个已保存的处理配方。"
+            "查看已保存的步骤，载入、重命名或删除配方。"
         )
         self._load_recipe_button.clicked.connect(self.recipeLoadRequested.emit)
         self._batch_apply_button = QPushButton("批量应用…", footer)
@@ -7358,7 +7380,7 @@ class ImageProcessingWorkbench(QDialog):
         self._save_recipe_button.setToolTip(
             replay_tooltip
             if replay_only
-            else "请求工作区保存当前有序步骤；工作台本身不直接写设置文件。"
+            else "查看步骤摘要，更新当前配方或另存为新配方。"
         )
         self._batch_apply_button.setToolTip(
             replay_tooltip

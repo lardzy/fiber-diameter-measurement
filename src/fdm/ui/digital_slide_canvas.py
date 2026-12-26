@@ -1032,7 +1032,8 @@ class DigitalSlideCanvas(DocumentCanvas):
             requested + _PIXEL_WORK_EPSILON < threshold
             and self._zoom + _PIXEL_WORK_EPSILON >= threshold
             and (
-                self._has_pointer_edit_operation()
+                self._text_editor is not None
+                or self._has_pointer_edit_operation()
                 or self.has_pending_path_drawing()
                 or self.has_magic_segment_session()
                 or self.has_reference_instance_session()

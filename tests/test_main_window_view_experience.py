@@ -556,17 +556,15 @@ class MainWindowViewExperienceTests(unittest.TestCase):
         ):
             with self.subTest(size_space=size_space):
                 window._app_settings.text_size_space = size_space
-                with patch(
-                    "fdm.ui.main_window.QInputDialog.getMultiLineText",
-                    return_value=("字", True),
-                ):
-                    window._on_canvas_overlay_create_requested(
-                        document.id,
-                        {
-                            "kind": OverlayAnnotationKind.TEXT,
-                            "anchor_px": Point(800.0, 500.0),
-                        },
-                    )
+                window._on_canvas_overlay_create_requested(
+                    document.id,
+                    {
+                        "kind": OverlayAnnotationKind.TEXT,
+                        "anchor_px": Point(800.0, 500.0),
+                    },
+                )
+                window.current_canvas()._text_editor.setPlainText("字")
+                window.current_canvas().finish_text_edit()
 
                 annotation = document.overlay_annotations[-1]
                 self.assertIsNotNone(annotation.text_layout)
@@ -617,14 +615,12 @@ class MainWindowViewExperienceTests(unittest.TestCase):
         canvas.center_on_image_point(Point(800.0, 500.0))
         window._app_settings.text_font_size = 8
         window._app_settings.text_size_space = OverlayTextSizeSpace.SCREEN_PX
-        with patch(
-            "fdm.ui.main_window.QInputDialog.getMultiLineText",
-            return_value=("字", True),
-        ):
-            window._on_canvas_overlay_create_requested(
-                document.id,
-                {"kind": OverlayAnnotationKind.TEXT, "anchor_px": Point(800.0, 500.0)},
-            )
+        window._on_canvas_overlay_create_requested(
+            document.id,
+            {"kind": OverlayAnnotationKind.TEXT, "anchor_px": Point(800.0, 500.0)},
+        )
+        window.current_canvas()._text_editor.setPlainText("字")
+        window.current_canvas().finish_text_edit()
         original = document.overlay_annotations[0]
         before = resolve_overlay_text_layout(
             original, window._app_settings, canvas.image_to_widget,

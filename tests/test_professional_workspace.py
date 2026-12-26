@@ -14,7 +14,7 @@ from PySide6.QtCore import QItemSelectionModel, QPoint, QPointF, Qt
 from PySide6.QtWidgets import QApplication, QSizePolicy, QToolButton
 
 from fdm.geometry import Line, Point
-from fdm.models import Calibration, ImageDocument, Measurement, ProjectState
+from fdm.models import Calibration, CalibrationPreset, ImageDocument, Measurement, ProjectState
 from fdm.services.measurement_statistics import MeasurementMetric
 from fdm.settings import AppSettings, WorkspaceLayoutSettings
 from fdm.ui.canvas import DocumentCanvas
@@ -260,8 +260,8 @@ class ProfessionalWorkspaceTests(unittest.TestCase):
         document = window.current_document()
         document.calibration = Calibration(mode="preset", source_label=long_name, unit="um", pixels_per_unit=7.5)
         window._update_calibration_panel(document)
-        window.preset_combo.addItem(f"{long_name} (7.5 px/um)")
-        window.preset_combo.setCurrentIndex(window.preset_combo.count() - 1)
+        window._app_settings.calibration_presets = [CalibrationPreset(long_name, 7.5, "um")]
+        window._refresh_preset_combo()
         self.app.processEvents()
 
         self.assertEqual(window.size().toTuple(), (1280, 720))
@@ -272,7 +272,7 @@ class ProfessionalWorkspaceTests(unittest.TestCase):
         self.assertTrue(status.text().endswith("0.133333 μm/px"))
         self.assertNotIn(long_name, status.text())
         self.assertIn(long_name, status.toolTip())
-        self.assertEqual(window.preset_combo.toolTip(), window.preset_combo.currentText())
+        self.assertEqual(window._calibration_manager.presets.item(0, 0).toolTip(), long_name)
         self.assertEqual(window._app_settings.workspace_layout.inspector_width, preferred_width)
 
         window.resize(1093, 576)

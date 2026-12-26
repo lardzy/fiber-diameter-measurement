@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from functools import partial
 import math
 
 from PySide6.QtCore import Qt
@@ -292,11 +293,14 @@ class AdvancedAnalysisParametersDialog(QDialog):
             SPATIAL_POINT_SCOPE_KEY: "point_scope",
             SPATIAL_STUDY_AREA_MODE_KEY: "study_area_mode",
         }
+        # Resolve all keys and convert values before changing the draft. Older
+        # profiles can contain unsupported keys even with a matching version.
+        edits: list[Callable[[], None]] = []
         if self.tool is AnalysisTool.GLCM:
             value_range = normalized.pop("value_range", None)
             check = self._editors.get("use_value_range")
             if isinstance(check, QCheckBox):
-                check.setChecked(value_range is not None)
+                edits.append(partial(check.setChecked, value_range is not None))
             if value_range is not None:
                 if (
                     not isinstance(value_range, (tuple, list))
@@ -314,23 +318,32 @@ class AdvancedAnalysisParametersDialog(QDialog):
                 index = editor.findData(value)
                 if index < 0:
                     raise ValueError(f"参数 {raw_key} 的预设选项不受支持")
-                editor.setCurrentIndex(index)
+                edits.append(partial(editor.setCurrentIndex, index))
             elif isinstance(editor, NoWheelSpinBox):
-                editor.setValue(int(value))
+                number = int(value)
+                if not editor.minimum() <= number <= editor.maximum():
+                    raise ValueError(f"参数 {raw_key} 的预设值超出范围")
+                edits.append(partial(editor.setValue, number))
             elif isinstance(editor, NoWheelDoubleSpinBox):
-                editor.setValue(float(value))
+                number = float(value)
+                if not editor.minimum() <= number <= editor.maximum():
+                    raise ValueError(f"参数 {raw_key} 的预设值超出范围")
+                edits.append(partial(editor.setValue, number))
             elif isinstance(editor, QCheckBox):
-                editor.setChecked(bool(value))
+                edits.append(partial(editor.setChecked, bool(value)))
             elif isinstance(editor, QLineEdit):
-                if isinstance(value, (tuple, list)):
-                    editor.setText(", ".join(str(item) for item in value))
-                else:
-                    editor.setText(str(value))
+                text = (
+                    ", ".join(str(item) for item in value)
+                    if isinstance(value, (tuple, list)) else str(value)
+                )
+                edits.append(partial(editor.setText, text))
             else:
                 raise TypeError(f"参数 {raw_key} 的编辑器类型不受支持")
             optional = self._optional_checks.get(key)
             if optional is not None:
-                optional.setChecked(value is not None)
+                edits.append(partial(optional.setChecked, value is not None))
+        for edit in edits:
+            edit()
 
     def _build_form(
         self,

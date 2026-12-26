@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import uuid4
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
     QColorDialog,
     QHeaderView,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
@@ -292,6 +291,9 @@ class RoiManagerPanel(QWidget):
         self._all_rois: tuple[ProjectRoi, ...] = ()
         self._roi_by_id: dict[str, ProjectRoi] = {}
         self._updating = False
+        self._editing_roi: ProjectRoi | None = None
+        self._edit_field: QLineEdit | None = None
+        self._name_item: QTreeWidgetItem | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -313,12 +315,14 @@ class RoiManagerPanel(QWidget):
 
         self._search_edit = QLineEdit(self)
         self._search_edit.setObjectName("roiSearchEdit")
+        self._search_edit.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self._search_edit.setPlaceholderText("搜索 ROI 名称或分组")
         self._search_edit.setClearButtonEnabled(True)
         self._search_edit.textChanged.connect(self._apply_filter)
         root.addWidget(self._search_edit)
 
         create_host = QWidget(self)
+        create_host.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         create_row = QHBoxLayout(create_host)
         create_row.setContentsMargins(0, 0, 0, 0)
         create_row.setSpacing(6)
@@ -331,7 +335,7 @@ class RoiManagerPanel(QWidget):
         )
         self._create_button.setMinimumWidth(0)
         self._create_button.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Ignored,
             QSizePolicy.Policy.Fixed,
         )
         self._create_button.setPopupMode(
@@ -365,7 +369,7 @@ class RoiManagerPanel(QWidget):
         )
         self._from_area_button.setMinimumWidth(0)
         self._from_area_button.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Ignored,
             QSizePolicy.Policy.Fixed,
         )
         self._from_area_button.setToolTip(
@@ -401,6 +405,7 @@ class RoiManagerPanel(QWidget):
             QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored
         )
         self._tree.setMinimumWidth(0)
+        self._tree.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         header_view = self._tree.header()
         header_view.setStretchLastSection(False)
         header_view.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -422,9 +427,51 @@ class RoiManagerPanel(QWidget):
         self._empty_label.setObjectName("roiEmptyLabel")
         self._empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._empty_label.setWordWrap(True)
+        self._empty_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         root.addWidget(self._empty_label, 1)
 
-        action_host = QWidget(self)
+        self._edit_row = QWidget(self)
+        self._edit_row.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._edit_row.hide()
+        edit_layout = QVBoxLayout(self._edit_row)
+        edit_layout.setContentsMargins(0, 0, 0, 0)
+        edit_layout.setSpacing(4)
+        self._edit_hint = QLabel(self._edit_row)
+        self._edit_hint.setWordWrap(True)
+        self._edit_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        edit_layout.addWidget(self._edit_hint)
+        group_controls = QHBoxLayout()
+        self._group_edit = QLineEdit(self._edit_row)
+        self._group_edit.setObjectName("roiGroupEdit")
+        self._group_edit.setAccessibleName("ROI 分组")
+        self._group_edit.setPlaceholderText("留空解除分组")
+        self._group_edit.setClearButtonEnabled(True)
+        self._group_edit.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self._group_edit.installEventFilter(self)
+        self._group_edit.textChanged.connect(self._validate_edit)
+        group_controls.addWidget(self._group_edit, 1)
+        self._groups_button = QToolButton(self._edit_row)
+        self._groups_button.setText("已有分组")
+        self._groups_button.setToolTip("选择已有分组或解除分组")
+        self._groups_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._groups_button.setMenu(QMenu(self._groups_button))
+        group_controls.addWidget(self._groups_button)
+        edit_layout.addLayout(group_controls)
+        edit_controls = QHBoxLayout()
+        edit_controls.addStretch(1)
+        self._save_edit = QToolButton(self._edit_row)
+        self._save_edit.setText("确定")
+        self._save_edit.clicked.connect(self._commit_edit)
+        edit_controls.addWidget(self._save_edit)
+        cancel_edit = QToolButton(self._edit_row)
+        cancel_edit.setText("取消")
+        cancel_edit.clicked.connect(self._cancel_edit)
+        edit_controls.addWidget(cancel_edit)
+        edit_layout.addLayout(edit_controls)
+        root.addWidget(self._edit_row)
+
+        self._action_host = action_host = QWidget(self)
+        action_host.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         action_row = QHBoxLayout(action_host)
         action_row.setContentsMargins(0, 0, 0, 0)
         action_row.setSpacing(6)
@@ -438,16 +485,16 @@ class RoiManagerPanel(QWidget):
         )
         self._edit_button.setMinimumWidth(0)
         self._edit_button.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Ignored,
             QSizePolicy.Policy.Fixed,
         )
         self._edit_button.setPopupMode(
             QToolButton.ToolButtonPopupMode.InstantPopup
         )
         edit_menu = QMenu(self._edit_button)
-        rename_action = edit_menu.addAction("重命名…")
+        rename_action = edit_menu.addAction("重命名")
         rename_action.triggered.connect(self._prompt_rename)
-        group_action = edit_menu.addAction("设置分组…")
+        group_action = edit_menu.addAction("设置分组")
         group_action.triggered.connect(self._prompt_group)
         color_action = edit_menu.addAction("设置颜色…")
         color_action.triggered.connect(self._prompt_color)
@@ -465,7 +512,7 @@ class RoiManagerPanel(QWidget):
         )
         self._boolean_button.setMinimumWidth(0)
         self._boolean_button.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Ignored,
             QSizePolicy.Policy.Fixed,
         )
         self._boolean_button.setPopupMode(
@@ -494,7 +541,7 @@ class RoiManagerPanel(QWidget):
         )
         self._delete_button.setMinimumWidth(0)
         self._delete_button.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Ignored,
             QSizePolicy.Policy.Fixed,
         )
         self._delete_button.clicked.connect(self._confirm_delete)
@@ -532,6 +579,8 @@ class RoiManagerPanel(QWidget):
             raise TypeError("rois 必须全部是 ProjectRoi")
         if len({roi.id for roi in normalized}) != len(normalized):
             raise ValueError("rois 不能包含重复 ID")
+        if self._editing_roi is not None and normalized == self._all_rois:
+            return
         self._all_rois = normalized
         self._rebuild()
 
@@ -612,7 +661,7 @@ class RoiManagerPanel(QWidget):
     def request_rename(self, name: str) -> bool:
         roi = self._single_selected_roi()
         normalized = str(name or "").strip()
-        if roi is None or not normalized or normalized == roi.name:
+        if roi is None or not normalized or len(normalized) > 256 or normalized == roi.name:
             return False
         self._emit_metadata(roi, name=normalized)
         return True
@@ -622,7 +671,7 @@ class RoiManagerPanel(QWidget):
         if roi is None:
             return False
         normalized = str(group or "").strip() or None
-        if normalized == roi.group:
+        if len(normalized or "") > 256 or normalized == roi.group:
             return False
         self._emit_metadata(roi, group=normalized)
         return True
@@ -672,6 +721,7 @@ class RoiManagerPanel(QWidget):
         return True
 
     def _rebuild(self) -> None:
+        self._cancel_edit()
         selected_ids = set(self.selected_roi_ids())
         current_id = self._item_roi_id(self._tree.currentItem())
         document_rois = tuple(
@@ -738,7 +788,6 @@ class RoiManagerPanel(QWidget):
             self._updating = False
         self._count_label.setText(f"{len(document_rois)} 个")
         self._apply_filter()
-        self._refresh_controls()
 
     def _apply_filter(self) -> None:
         token = self._search_edit.text().strip().casefold()
@@ -769,6 +818,7 @@ class RoiManagerPanel(QWidget):
             self._tree.setVisible(False)
             self._empty_label.setVisible(True)
             self._empty_label.setText("没有匹配的 ROI")
+        self._refresh_controls()
 
     def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
         if self._updating or column not in (1, 2):
@@ -835,6 +885,8 @@ class RoiManagerPanel(QWidget):
         item: QTreeWidgetItem,
         _column: int = 0,
     ) -> None:
+        if self._editing_roi is not None:
+            return
         roi_id = self._item_roi_id(item)
         if roi_id is not None:
             self.locateRequested.emit(
@@ -873,31 +925,104 @@ class RoiManagerPanel(QWidget):
         roi = self._single_selected_roi()
         if roi is None:
             return
-        name, accepted = QInputDialog.getText(
-            self,
-            "重命名 ROI",
-            "名称：",
-            text=roi.name,
-        )
-        if not accepted:
-            return
-        if not str(name).strip():
-            QMessageBox.warning(self, "名称无效", "ROI 名称不能为空。")
-            return
-        self.request_rename(name)
+        self._cancel_edit()
+        item = self._tree.selectedItems()[0]
+        field = QLineEdit(roi.name)
+        field.setObjectName("roiNameEdit")
+        field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        field.setAccessibleName("ROI 名称")
+        field.setStyleSheet("QLineEdit { min-height: 0; padding: 0 3px; border-radius: 0; }")
+        field.textChanged.connect(self._validate_edit)
+        self._name_item = item
+        self._tree.setItemWidget(item, 0, field)
+        field.installEventFilter(self)
+        self._tree.scrollToItem(item)
+        self._begin_edit(roi, field)
 
     def _prompt_group(self) -> None:
         roi = self._single_selected_roi()
         if roi is None:
             return
-        group, accepted = QInputDialog.getText(
-            self,
-            "设置 ROI 分组",
-            "分组（留空表示不分组）：",
-            text=roi.group or "",
-        )
-        if accepted:
-            self.request_group(group)
+        self._cancel_edit()
+        menu = self._groups_button.menu()
+        menu.clear()
+        menu.setToolTipsVisible(True)
+        menu.addAction("解除分组", self._group_edit.clear)
+        groups = sorted({r.group for r in self._roi_by_id.values() if r.group})
+        if groups:
+            menu.addSeparator()
+        for name in groups:
+            label = menu.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, 240)
+            action = menu.addAction(label.replace("&", "&&"))
+            action.setToolTip(name)
+            action.triggered.connect(lambda checked=False, group=name: self._group_edit.setText(group))
+        self._group_edit.setText(roi.group or "")
+        self._begin_edit(roi, self._group_edit)
+
+    def _begin_edit(self, roi: ProjectRoi, field: QLineEdit) -> None:
+        self._editing_roi = roi
+        self._edit_field = field
+        self._group_edit.setVisible(field is self._group_edit)
+        self._groups_button.setVisible(field is self._group_edit)
+        self._action_host.hide()
+        self._edit_row.show()
+        self._validate_edit()
+        field.setFocus()
+        field.selectAll()
+
+    def _validate_edit(self) -> None:
+        if self._edit_field is None:
+            return
+        group = self._edit_field is self._group_edit
+        text = self._edit_field.text().strip()
+        error = ""
+        if not group and not text:
+            error = "ROI 名称不能为空"
+        elif len(text) > 256:
+            error = ("分组" if group else "名称") + "不能超过 256 个字符"
+        self._save_edit.setEnabled(not error)
+        self._edit_hint.setText(error or (
+            "输入或选择分组，留空解除分组" if group else "编辑名称，Enter 确定，Esc 取消"
+        ))
+
+    def _cancel_edit(self) -> None:
+        if self._edit_field is None:
+            return
+        self._edit_field = None
+        self._editing_roi = None
+        if self._name_item is not None:
+            self._tree.removeItemWidget(self._name_item, 0)
+            self._name_item = None
+        self._edit_row.hide()
+        self._action_host.show()
+
+    def _commit_edit(self) -> None:
+        if self._edit_field is None or not self._save_edit.isEnabled():
+            return
+        if self._editing_roi != self._single_selected_roi():
+            self._cancel_edit()
+            return
+        group = self._edit_field is self._group_edit
+        text = self._edit_field.text()
+        self._cancel_edit()
+        if group:
+            self.request_group(text)
+        else:
+            self.request_rename(text)
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self._edit_field:
+            if event.type() == QEvent.Type.ShortcutOverride:
+                event.accept()
+                return True
+            if event.type() == QEvent.Type.KeyPress:
+                if event.key() == Qt.Key.Key_Escape:
+                    self._cancel_edit()
+                    return True
+                if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                    self._commit_edit()
+                    return True
+        return super().eventFilter(watched, event)
 
     def _prompt_color(self) -> None:
         roi = self._single_selected_roi()
@@ -961,6 +1086,8 @@ class RoiManagerPanel(QWidget):
         return str(value) if value is not None else None
 
     def _refresh_controls(self) -> None:
+        if self._editing_roi is not None and self._editing_roi != self._single_selected_roi():
+            self._cancel_edit()
         selected_count = len(self.selected_roi_ids())
         has_document = self._document_id is not None
         self._create_button.setEnabled(has_document)

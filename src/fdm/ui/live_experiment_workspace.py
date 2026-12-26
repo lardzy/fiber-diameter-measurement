@@ -1038,7 +1038,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         # Reuse the application's ruler library, including imported CU .scl.
         if hasattr(self.host, "add_calibration_preset"):
             count = len(self.host._calibration_presets())
-            self.host.add_calibration_preset()
+            self.host.add_calibration_preset(for_trial=True)
             self._refresh_ruler_choices()
             if len(self.host._calibration_presets()) > count:
                 self.ruler_choice.setCurrentIndex(count + 1)
@@ -1048,7 +1048,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
 
     def _import_ruler(self):
         if hasattr(self.host, "import_cu_calibration_presets"):
-            self.host.import_cu_calibration_presets()
+            self.host.import_cu_calibration_presets(for_trial=True)
             self._refresh_ruler_choices()
             self.statusBar().showMessage("标尺库已刷新，请从上方选择当前显微镜使用的标尺。", 6000)
 

@@ -185,6 +185,7 @@ from fdm.ui.view_transform import (
     CanvasViewportSnapshot,
     CanvasZoomMode,
 )
+from fdm.ui.overlay_text_editor import OverlayTextEditor
 from fdm.ui.rendering import (
     area_rings_path,
     annotation_rect,
@@ -1121,6 +1122,7 @@ class DocumentCanvas(QWidget):
     overlayCreateRequested = Signal(str, object)
     overlaySelected = Signal(str, object)
     overlayEdited = Signal(str, str, object)
+    overlayTextCommitted = Signal(object, object, bool)
     textPlacementRequested = Signal(str, object)
     textSelected = Signal(str, object)
     textMoved = Signal(str, str, object)
@@ -1233,6 +1235,8 @@ class DocumentCanvas(QWidget):
         self._drag_overlay_press_point: Point | None = None
         self._drag_overlay_origin: OverlayAnnotation | None = None
         self._drag_overlay_preview: OverlayAnnotation | None = None
+        self._text_editor: OverlayTextEditor | None = None
+        self.viewTransformChanged.connect(self._layout_text_editor)
 
         self._panning = False
         self._pan_button: Qt.MouseButton | None = None
@@ -1407,6 +1411,7 @@ class DocumentCanvas(QWidget):
         normalized_kind = _normalized_capture_roi_kind(kind)
         if normalized_kind is None:
             return False
+        self.finish_text_edit()
         self._set_hovered_line_endpoint(None)
         if self._roi_capture is not None:
             self._clear_roi_capture(restore_tool=True)
@@ -1521,6 +1526,8 @@ class DocumentCanvas(QWidget):
         self.update()
 
     def set_document(self, document: ImageDocument, image: QImage) -> None:
+        if self._document is not document:
+            self.finish_text_edit()
         self.clear_analysis_highlight()
         self._zoom_transition.reset()
         professional = getattr(self, "_professional_controller", None)
@@ -1582,6 +1589,7 @@ class DocumentCanvas(QWidget):
         self.update()
 
     def clear_document(self) -> None:
+        self.finish_text_edit(commit=False)
         self.clear_analysis_highlight()
         self._zoom_transition.reset()
         professional = getattr(self, "_professional_controller", None)
@@ -1676,6 +1684,8 @@ class DocumentCanvas(QWidget):
         self.update()
 
     def set_read_only(self, read_only: bool) -> None:
+        if read_only and not self._read_only:
+            self.finish_text_edit()
         self._read_only = read_only
         if read_only:
             self._label_menu_press = None
@@ -1757,6 +1767,7 @@ class DocumentCanvas(QWidget):
             and next_construction_kind == self._construction_tool_kind
         ):
             return
+        self.finish_text_edit()
         if mode != self._tool_mode or next_construction_kind != self._construction_tool_kind:
             self._cancel_area_drawing()
             self._cancel_line_drawing()
@@ -1787,6 +1798,7 @@ class DocumentCanvas(QWidget):
             canvas_visual_signature != self._canvas_visual_settings_signature
         )
         self._settings = settings
+        self._layout_text_editor()
         self._refresh_screen_passive_settings()
         self._sync_object_snap_settings()
         self._overlay_settings_signature = overlay_signature
@@ -3017,6 +3029,7 @@ class DocumentCanvas(QWidget):
         changes remain explicit full invalidations.
         """
 
+        self._layout_text_editor()
         # Commands such as undo/redo can move or remove the endpoint currently
         # under the pointer without producing another mouse event.  Drop that
         # cached hit before repainting the changed document geometry.
@@ -4606,6 +4619,7 @@ class DocumentCanvas(QWidget):
         )
 
     def begin_scale_anchor_pick(self) -> None:
+        self.finish_text_edit()
         self._scale_anchor_pick_active = True
         self._scale_anchor_preview_point = None
         self._set_hovered_line_endpoint(None)
@@ -4620,7 +4634,73 @@ class DocumentCanvas(QWidget):
         self.update()
 
     def focus_canvas(self) -> None:
-        self.setFocus(Qt.FocusReason.OtherFocusReason)
+        target = self._text_editor if self._text_editor is not None else self
+        target.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def begin_text_edit(self, annotation: OverlayAnnotation, *, creating: bool) -> None:
+        if (self._read_only or self._document is None or annotation.image_id != self._document.id
+                or not annotation.is_text()):
+            return
+        self.finish_text_edit()
+        self._cancel_overlay_interaction()
+        if not creating:
+            self._set_object_selection(CanvasSelectionRef.overlay(annotation.id, OverlayAnnotationKind.TEXT))
+        editor = OverlayTextEditor(self, annotation, creating=creating)
+        self._text_editor = editor
+        editor.finishRequested.connect(self.finish_text_edit)
+        editor.textChanged.connect(self._layout_text_editor)
+        self._layout_text_editor()
+        editor.show()
+        editor.raise_()
+        editor.setFocus(Qt.FocusReason.MouseFocusReason)
+
+    def _layout_text_editor(self) -> None:
+        editor = self._text_editor
+        if editor is None or self._document is None:
+            return
+        # Keep the initial anchor as the basis of each keystroke. Corrections
+        # at the image edge must not accumulate as the text grows and shrinks.
+        source = editor.original if editor.creating else self._document.get_overlay_annotation(editor.original.id)
+        if source is None or not source.is_text():
+            self.finish_text_edit(commit=False)
+            return
+        draft = source.clone(content=editor.toPlainText())
+        if draft.content.strip() and draft.content != source.content:
+            draft = self.constrain_overlay_annotation(draft)
+        editor.arrange(draft, self._settings, self.image_to_widget)
+        self.update()
+
+    def finish_text_edit(self, commit: bool = True) -> None:
+        editor = self._text_editor
+        if editor is None:
+            return
+        if commit:
+            editor.commit_composition()
+        self._text_editor = None
+        raw_text = editor.toPlainText()
+        content = raw_text.strip()
+        focused = editor.hasFocus()
+        editor.hide()
+        editor.deleteLater()
+        if (commit and self._document is not None and raw_text != editor.initial_text
+                and content and content != editor.original.content):
+            self.overlayTextCommitted.emit(self._document, editor.original.clone(content=content), editor.creating)
+        if focused and self.isVisible():
+            self.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.update()
+
+    def editing_overlay_text(self, overlay_id: str) -> bool:
+        return self._text_editor is not None and self._text_editor.original.id == overlay_id
+
+    def _text_edit_overlays(self) -> list[OverlayAnnotation] | None:
+        editor = self._text_editor
+        if editor is None or self._document is None:
+            return None
+        # Never put a preview into the document, the history or a saved file.
+        items = [a for a in self._document.overlay_annotations if a.id != editor.original.id]
+        if editor.assisted and editor.preview.content:
+            items.append(editor.preview)
+        return items
 
     def view_zoom(self) -> float:
         """Return the current logical image-to-widget scale."""
@@ -5476,7 +5556,11 @@ class DocumentCanvas(QWidget):
         self._label_menu_press = None
         if self._image is None or self._document is None:
             return
-        self.setFocus(Qt.FocusReason.MouseFocusReason)
+        if self._text_editor is not None and event.button() == Qt.MouseButton.LeftButton:
+            self.finish_text_edit()
+            event.accept()
+            return
+        self.focus_canvas()
         self._last_mouse_pos = event.position()
         if self._measurement_annotation_mouse_press(event) or self._professional_canvas_event("mouse_press", event):
             event.accept()
@@ -5620,6 +5704,8 @@ class DocumentCanvas(QWidget):
         if self._tool_mode == "overlay":
             if self._point_in_image(image_point):
                 if self._overlay_tool_kind == OverlayAnnotationKind.TEXT:
+                    if self._select_overlay_for_drag(event.position(), image_point, text_only=True):
+                        return
                     anchor = self._clamp_to_image(image_point, pixel_center=False)
                     self.overlayCreateRequested.emit(
                         self._document.id,
@@ -5766,19 +5852,8 @@ class DocumentCanvas(QWidget):
                     self.update()
                     return
 
-            overlay_hit = self._hit_test_overlay_annotation(event.position(), image_point)
-            if overlay_hit is not None:
-                annotation = self._document.get_overlay_annotation(overlay_hit)
-                if annotation is not None:
-                    self._set_object_selection(
-                        CanvasSelectionRef.overlay(annotation.id, annotation.normalized_kind())
-                    )
-                    self._dragging_overlay_id = annotation.id
-                    self._drag_overlay_press_point = image_point
-                    self._drag_overlay_origin = annotation.clone()
-                    self._drag_overlay_preview = annotation.clone()
-                    self.update()
-                    return
+            if self._select_overlay_for_drag(event.position(), image_point):
+                return
 
             area_handle = self._hit_test_selected_area_handle(image_point)
             if area_handle is not None:
@@ -6061,6 +6136,10 @@ class DocumentCanvas(QWidget):
             and self._drag_overlay_press_point is not None
             and self._dragging_overlay_id is not None
         ):
+            if self._drag_overlay_preview is None:
+                origin = self.image_to_widget(self._drag_overlay_press_point)
+                if (event.position() - origin).manhattanLength() < QApplication.startDragDistance():
+                    return
             dx = image_point.x - self._drag_overlay_press_point.x
             dy = image_point.y - self._drag_overlay_press_point.y
             self._drag_overlay_preview = self._translate_overlay_annotation(self._drag_overlay_origin, dx, dy)
@@ -6395,10 +6474,13 @@ class DocumentCanvas(QWidget):
             self.update()
             return
 
-        if self._dragging_overlay_id is not None and self._drag_overlay_preview is not None:
+        if self._dragging_overlay_id is not None:
             overlay_id = self._dragging_overlay_id
             preview = self._drag_overlay_preview
             self._cancel_overlay_interaction()
+            if preview is None:
+                self._update_cursor()
+                return
             self.overlayEdited.emit(self._document.id, overlay_id, preview)
             if preview.normalized_kind() == OverlayAnnotationKind.TEXT:
                 self.textMoved.emit(self._document.id, overlay_id, preview.anchor_px)
@@ -6508,6 +6590,25 @@ class DocumentCanvas(QWidget):
             return
         if self._read_only:
             return
+        if (
+            event.button() == Qt.MouseButton.LeftButton and self._roi_capture is None
+            and not self._temporary_grab_active and not self._scale_anchor_pick_active
+            and (self._tool_mode == "select" or (
+                self._tool_mode == "overlay" and self._overlay_tool_kind == OverlayAnnotationKind.TEXT
+            ))
+        ):
+            point = self.widget_to_image(event.position())
+            hit = self._hit_test_overlay_annotation(
+                event.position(), point, text_only=self._tool_mode == "overlay",
+            )
+            annotation = self._document.get_overlay_annotation(hit) if hit else None
+            # In selection mode the initial press may have selected a
+            # measurement/handle above the text. Respect that hit priority.
+            if (annotation is not None and annotation.is_text()
+                    and (self._tool_mode == "overlay" or hit == self._document.selected_overlay_id)):
+                self.begin_text_edit(annotation, creating=False)
+                event.accept()
+                return
         if (
             self._roi_capture is not None
             and self._roi_capture.kind is ProjectRoiKind.POLYGON
@@ -6883,6 +6984,7 @@ class DocumentCanvas(QWidget):
             self._document,
             self.image_to_widget,
             self._settings,
+            annotations=self._text_edit_overlays(),
             selected_overlay_id=self._document.selected_overlay_id,
             show_handles=self._tool_mode == "select",
             render_mode="screen_scale_full_image",
@@ -10808,7 +10910,22 @@ class DocumentCanvas(QWidget):
                 return annotation.id, handle_name
         return None
 
-    def _hit_test_overlay_annotation(self, widget_point: QPointF, image_point: Point) -> str | None:
+    def _select_overlay_for_drag(self, position: QPointF, point: Point, *, text_only: bool = False) -> bool:
+        hit = self._hit_test_overlay_annotation(position, point, text_only=text_only)
+        annotation = self._document.get_overlay_annotation(hit) if hit else None
+        if annotation is None:
+            return False
+        self._set_object_selection(CanvasSelectionRef.overlay(annotation.id, annotation.normalized_kind()))
+        self._dragging_overlay_id = annotation.id
+        self._drag_overlay_press_point = point
+        self._drag_overlay_origin = annotation.clone()
+        self._drag_overlay_preview = None if annotation.is_text() else annotation.clone()
+        self.update()
+        return True
+
+    def _hit_test_overlay_annotation(
+        self, widget_point: QPointF, image_point: Point, *, text_only: bool = False,
+    ) -> str | None:
         if self._document is None:
             return None
         tolerance = max(5.0, 10.0 / max(self._zoom, 0.001))
@@ -10819,7 +10936,7 @@ class DocumentCanvas(QWidget):
                 if rect.contains(widget_point):
                     return annotation.id
                 continue
-            if self._overlay_shape_hit(annotation, image_point, tolerance):
+            if not text_only and self._overlay_shape_hit(annotation, image_point, tolerance):
                 return annotation.id
         return None
 

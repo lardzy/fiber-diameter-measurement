@@ -3720,7 +3720,7 @@ class CanvasAndExportTests(unittest.TestCase):
         self.assertIn(Path(document.sidecar_path).name, window._calibration_manager.details.text())
         self.assertTrue(window._calibration_manager.isHidden())
 
-    def test_preset_combo_uses_eliding_friendly_size_policy_for_long_names(self) -> None:
+    def test_preset_table_elides_long_names_and_keeps_full_tooltip(self) -> None:
         window = MainWindow()
         try:
             window._app_settings.calibration_presets = [
@@ -3733,13 +3733,10 @@ class CanvasAndExportTests(unittest.TestCase):
 
             window._refresh_preset_combo()
 
-            self.assertEqual(
-                window.preset_combo.sizeAdjustPolicy(),
-                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon,
-            )
-            self.assertEqual(window.preset_combo.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Ignored)
-            self.assertEqual(window.preset_combo.minimumContentsLength(), 10)
-            self.assertIn("激光共聚焦超长超长超长预设名称", window.preset_combo.toolTip())
+            table = window._calibration_manager.presets
+            self.assertFalse(table.wordWrap())
+            self.assertEqual(table.textElideMode(), Qt.TextElideMode.ElideRight)
+            self.assertEqual(table.item(0, 0).toolTip(), window._app_settings.calibration_presets[0].name)
         finally:
             window._reset_workspace()
             window.close()
@@ -5431,7 +5428,7 @@ class CanvasAndExportTests(unittest.TestCase):
         finally:
             window.close()
 
-    def test_preset_combo_reads_global_settings_presets(self) -> None:
+    def test_preset_table_reads_global_settings_presets(self) -> None:
         window = MainWindow()
         try:
             window._app_settings.calibration_presets = [
@@ -5447,8 +5444,10 @@ class CanvasAndExportTests(unittest.TestCase):
 
             window._refresh_preset_combo()
 
-            self.assertEqual(window.preset_combo.count(), 1)
-            self.assertIn("40x", window.preset_combo.itemText(0))
+            table = window._calibration_manager.presets
+            self.assertEqual(table.rowCount(), 1)
+            self.assertEqual(table.item(0, 0).text(), "40x")
+            self.assertEqual(table.item(0, 3).text(), "0.08")
         finally:
             window.close()
 
@@ -8443,11 +8442,12 @@ class CanvasAndExportTests(unittest.TestCase):
             document.initialize_runtime_state()
             self._load_document_into_window(window, document, image)
 
-            with patch("fdm.ui.main_window.QInputDialog.getMultiLineText", return_value=("说明文本", True)):
-                window._on_canvas_overlay_create_requested(
-                    document.id,
-                    {"kind": OverlayAnnotationKind.TEXT, "anchor_px": Point(24, 32)},
-                )
+            window._on_canvas_overlay_create_requested(
+                document.id,
+                {"kind": OverlayAnnotationKind.TEXT, "anchor_px": Point(24, 32)},
+            )
+            window.current_canvas()._text_editor.setPlainText("说明文本")
+            window.current_canvas().finish_text_edit()
 
             self.assertEqual(len(document.overlay_annotations), 1)
             self.assertEqual(document.overlay_annotations[0].content, "说明文本")
@@ -8480,17 +8480,15 @@ class CanvasAndExportTests(unittest.TestCase):
                 OverlayTextAnchorAlignment.CENTER
             )
 
-            with patch(
-                "fdm.ui.main_window.QInputDialog.getMultiLineText",
-                return_value=("缩放画布文字", True),
-            ):
-                window._on_canvas_overlay_create_requested(
-                    document.id,
-                    {
-                        "kind": OverlayAnnotationKind.TEXT,
-                        "anchor_px": Point(400, 300),
-                    },
-                )
+            window._on_canvas_overlay_create_requested(
+                document.id,
+                {
+                    "kind": OverlayAnnotationKind.TEXT,
+                    "anchor_px": Point(400, 300),
+                },
+            )
+            window.current_canvas()._text_editor.setPlainText("缩放画布文字")
+            window.current_canvas().finish_text_edit()
 
             self.assertEqual(len(document.overlay_annotations), 1)
             annotation = document.overlay_annotations[0]

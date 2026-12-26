@@ -620,7 +620,6 @@ class LocalVlmCopilotDialog(QDialog):
         goal = self._goal_edit.text().strip()[:18] or "智能推荐配方"
         preset_name = f"副驾驶·{goal}"
         self.saveRecipePresetRequested.emit(preset_name, self._last_recommendation.recipe)
-        self._footer_hint.setText(f"已将当前 {len(self._last_recommendation.recipe.operations)} 步配方保存为预设“{preset_name}”。")
 
     def _on_open_workbench(self) -> None:
         if self._last_recommendation is None:

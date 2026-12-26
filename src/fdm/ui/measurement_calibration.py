@@ -1,23 +1,35 @@
 from __future__ import annotations
 
+from pathlib import Path
+from typing import TYPE_CHECKING
+
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QKeyEvent, QMouseEvent, QPainter, QPen, QPixmap, QWheelEvent
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QMenu, QPushButton,
-    QSizePolicy, QToolButton, QVBoxLayout, QWidget,
+    QAbstractItemView, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QFrame, QGroupBox,
+    QHeaderView, QHBoxLayout, QLabel, QMenu, QPushButton, QScrollArea, QSizePolicy, QTableWidget,
+    QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
 from fdm.geometry import Line, Point, line_length
-from fdm.models import Calibration
+from fdm.models import Calibration, CalibrationPreset
 from fdm.services.scale_bar_detection import ScaleBarDetectionResult
-from fdm.ui.dialogs import CalibrationScopeSelector, _calibration_unit_combo
+from fdm.ui.dialogs import (
+    CalibrationNumberSpin, CalibrationScopeSelector, NoWheelDoubleSpinBox, _calibration_conversion_text, _calibration_unit_combo,
+)
 from fdm.ui.icons import themed_icon
+from fdm.ui.material_components import fit_dialog
 from fdm.ui.theme import refresh_widget_theme
-from fdm.ui.widgets import NoWheelComboBox
 from fdm.units import DEFAULT_LENGTH_UNIT, resolve_length_unit
 
+if TYPE_CHECKING:
+    from fdm.services.cu_scale_io import CuScaleImportRecord
+    from fdm.ui.main_window import PresetImportPlanEntry
 
-def calibration_scale_text(calibration: Calibration) -> str:
+
+def calibration_scale_text(calibration: Calibration | None) -> str:
+    if calibration is None:
+        return "未标定"
     definition = resolve_length_unit(calibration.unit)
     unit = definition.symbol if definition else calibration.unit
     if not calibration.is_isotropic:
@@ -118,38 +130,214 @@ class MeasurementCalibrationBar(QWidget):
         self.status.show()
 
 
+def _scale_table(parent: QWidget, columns: tuple[str, ...]) -> QTableWidget:
+    table = QTableWidget(0, len(columns), parent)
+    table.setHorizontalHeaderLabels(columns)
+    table.verticalHeader().hide()
+    table.verticalHeader().setDefaultSectionSize(max(28, table.fontMetrics().height() + 10))
+    table.horizontalHeader().setMinimumSectionSize(70)
+    table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+    table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+    table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+    table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+    table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    table.setAlternatingRowColors(True)
+    table.setShowGrid(False)
+    table.setWordWrap(False)
+    return table
+
+
+def _scale_cell(text: str, tooltip: str = "") -> QTableWidgetItem:
+    item = QTableWidgetItem(text)
+    item.setToolTip(tooltip or text)
+    return item
+
+
+def _scrolling_details(label: QLabel, lines: int) -> QScrollArea:
+    label.setWordWrap(True)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setAlignment(Qt.AlignmentFlag.AlignTop)
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    area = QScrollArea()
+    area.setFrameShape(QFrame.Shape.NoFrame)
+    area.setWidgetResizable(True)
+    area.setFixedHeight(label.fontMetrics().lineSpacing() * lines + 10)
+    area.setWidget(label)
+    return area
+
+
 class CalibrationManagerDialog(QDialog):
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self.setWindowTitle("标定详情与标尺管理")
-        self.resize(460, 280)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+        current = QGroupBox("当前图像", self)
+        current_layout = QVBoxLayout(current)
         self.details = QLabel(self)
-        self.details.setTextFormat(Qt.TextFormat.PlainText)
-        self.details.setWordWrap(True)
-        self.details.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.details)
-        layout.addWidget(QLabel("已有标尺", self))
-        self.presets = NoWheelComboBox(self)
-        self.presets.setMinimumContentsLength(10)
-        self.presets.setSizeAdjustPolicy(NoWheelComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.presets.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.presets.currentTextChanged.connect(self.presets.setToolTip)
-        layout.addWidget(self.presets)
+        self._details_area = _scrolling_details(self.details, 5)
+        current_layout.addWidget(self._details_area)
+        layout.addWidget(current)
         management = QHBoxLayout()
+        self.library = QLabel(self)
+        management.addWidget(self.library, 1)
         self.add = QPushButton("新增", self)
         self.edit = QPushButton("编辑", self)
         self.delete = QPushButton("删除", self)
         self.import_cu = QPushButton("导入 CU 标尺", self)
         for button in (self.add, self.edit, self.delete, self.import_cu):
+            button.setAutoDefault(False)
             management.addWidget(button)
         layout.addLayout(management)
-        layout.addStretch(1)
+        self.presets = _scale_table(self, ("标尺名称", "比例来源", "单位", "X（单位/px）", "Y（单位/px）"))
+        self.presets.setAccessibleName("全局标尺库")
+        self.presets.horizontalHeader().setMaximumSectionSize(300)
+        self.presets.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        self.presets.setColumnWidth(2, 76)
+        layout.addWidget(self.presets, 1)
+        self._rows: tuple[CalibrationPreset, ...] = ()
+        hint = QLabel("新增、编辑和导入只更新标尺库。应用时可选择范围。", self)
+        hint.setProperty("secondary", True)
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, parent=self)
+        buttons.button(QDialogButtonBox.StandardButton.Close).setText("关闭")
         self.apply = buttons.addButton("应用所选标尺…", QDialogButtonBox.ButtonRole.ActionRole)
+        self.apply.setProperty("emphasis", "primary")
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        fit_dialog(self, 760, 540)
+
+    def set_details(self, text: str) -> None:
+        if text != self.details.text():
+            self.details.setText(text)
+            lines = min(5, max(1, len(text.splitlines())))
+            self._details_area.setFixedHeight(self.details.fontMetrics().lineSpacing() * lines + 10)
+            self._details_area.verticalScrollBar().setValue(0)
+
+    def set_presets(self, presets: list[CalibrationPreset], selected_index: int | None = None) -> None:
+        if selected_index is None:
+            selected_index = self.presets.currentRow()
+        self._rows = tuple(presets)
+        self.library.setText(f"全局标尺库 · {len(presets)} 项" if presets else "暂无标尺，请新增或导入")
+        self.presets.setRowCount(len(presets))
+        for row, preset in enumerate(presets):
+            calibration = preset.to_calibration()
+            definition = resolve_length_unit(preset.unit)
+            unit = definition.symbol if definition else preset.unit
+            # Historical presets have no provenance field. Report the stored basis only.
+            from_distance = preset.pixel_distance is not None and preset.actual_distance is not None
+            source = "参考距离" if from_distance else "直接比例"
+            details = (f"{preset.pixel_distance:g} px = {preset.actual_distance:g} {unit}"
+                       if from_distance else "预设仅记录比例，没有保存参考距离。")
+            self.presets.setItem(row, 0, _scale_cell(preset.name))
+            self.presets.setItem(row, 1, _scale_cell(source, details))
+            self.presets.setItem(row, 2, _scale_cell(unit))
+            for column, value in ((3, calibration.pixels_per_unit), (4, calibration.y_pixels_per_unit)):
+                item = _scale_cell(f"{1 / value:.9g}", f"{1 / value:.15g} {unit}/px\n{value:.15g} px/{unit}")
+                item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                self.presets.setItem(row, column, item)
+        if presets:
+            self.presets.selectRow(max(0, min(selected_index, len(presets) - 1)))
+
+    def selected_preset(self) -> tuple[int, CalibrationPreset] | None:
+        row = self.presets.currentRow()
+        if row < 0 or row >= len(self._rows) or not self.presets.selectionModel().isRowSelected(row):
+            return None
+        return row, self._rows[row]
+
+
+class ApplyCalibrationDialog(QDialog):
+    def __init__(
+        self, parent: QWidget, *, preset: CalibrationPreset, current_scale: str, document_count: int,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("应用标尺")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(12)
+        name = QLabel(f"所选标尺  {preset.name}", self)
+        layout.addWidget(_scrolling_details(name, 2))
+        self.scope = CalibrationScopeSelector(document_count, self, current_scale=current_scale)
+        self.scope.after.setText(calibration_scale_text(preset.to_calibration()))
+        layout.addWidget(self.scope)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        apply = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        apply.setText("应用标尺")
+        apply.setProperty("emphasis", "primary")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        fit_dialog(self, 460, self.sizeHint().height())
+
+
+class CuScaleImportDialog(QDialog):
+    """Preview the exact actions computed by the shared import planner."""
+
+    def __init__(
+        self, parent: QWidget, *, records: list[CuScaleImportRecord], plan: list[PresetImportPlanEntry],
+        failures: list[tuple[Path, str]],
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("导入 CU 标尺")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+        skipped = sum(entry.action == "skip" for entry in plan)
+        renamed = sum(entry.action == "rename" for entry in plan)
+        imported = len(plan) - skipped
+        self.summary = QLabel(
+            f"将导入 {imported} 项（其中重命名 {renamed} 项）   ·   跳过 {skipped} 项   ·   解析失败 {len(failures)} 项",
+            self,
+        )
+        self.summary.setWordWrap(True)
+        layout.addWidget(self.summary)
+        self.table = _scale_table(self, ("来源文件", "处理方式", "目标名称", "像素尺寸"))
+        self.table.setAccessibleName("CU 标尺导入预览")
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.setRowCount(len(plan) + len(failures))
+        for row, (record, entry) in enumerate(zip(records, plan, strict=True)):
+            action = {"import": "直接导入", "rename": "重命名导入", "skip": "跳过重复"}[entry.action]
+            target = "—" if entry.action == "skip" else entry.final_name
+            scale = calibration_scale_text(record.preset.to_calibration())
+            reason = {
+                "skip": "与标尺库或本批次中已有标尺的内容重复。",
+                "rename": f"名称重复，将另存为“{target}”。",
+                "import": f"将保存为“{target}”。",
+            }[entry.action]
+            detail = f"{record.source_path}\n{record.preset.name}  ·  {scale}  ·  {record.preset.resolved_pixels_per_unit():.9g} px/μm\n{reason}"
+            self._add_row(row, record.source_path.name, action, target, scale, detail)
+        for row, (path, error) in enumerate(failures, start=len(plan)):
+            self._add_row(row, path.name, "解析失败", "—", "—", f"{path}\n{error}")
+        layout.addWidget(self.table, 1)
+        self.details = QLabel(self)
+        layout.addWidget(_scrolling_details(self.details, 3))
+        self.table.currentCellChanged.connect(self._show_details)
+        if self.table.rowCount():
+            self.table.selectRow(0)
+        note = QLabel("确认后仅写入全局标尺库，当前图像的标尺不变。" if imported else "没有可以导入的标尺。", self)
+        note.setProperty("secondary", True)
+        layout.addWidget(note)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消" if imported else "关闭")
+        if imported:
+            apply = buttons.addButton(f"导入 {imported} 项", QDialogButtonBox.ButtonRole.AcceptRole)
+            apply.setProperty("emphasis", "primary")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        fit_dialog(self, 800, 490)
+
+    def _add_row(self, row: int, name: str, action: str, target: str, scale: str, detail: str) -> None:
+        for column, text in enumerate((name, action, target, scale)):
+            self.table.setItem(row, column, _scale_cell(text, detail))
+
+    def _show_details(self, row: int) -> None:
+        item = self.table.item(row, 0)
+        self.details.setText(item.toolTip() if item is not None else "")
 
 
 class _ScaleBarOverviewWidget(QWidget):
@@ -169,7 +357,7 @@ class _ScaleBarOverviewWidget(QWidget):
             max(1, self._rx1 - self._rx0),
             max(1, self._ry1 - self._ry0),
         ).convertToFormat(QImage.Format.Format_RGB32)
-        self._scale = min(3.0, max(1.0, min(496.0 / max(1, self._crop.width()), 88.0 / max(1, self._crop.height()))))
+        self._scale = min(3.0, 496.0 / max(1, self._crop.width()), 88.0 / max(1, self._crop.height()))
         self._disp_w = max(1, int(round(self._crop.width() * self._scale)))
         self._disp_h = max(1, int(round(self._crop.height() * self._scale)))
         self._dragging_end: str | None = None
@@ -501,6 +689,7 @@ class DetectedScaleBarDialog(QDialog):
         image: QImage,
         detection: ScaleBarDetectionResult,
         document_count: int = 1,
+        current_scale: str = "未标定",
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("自动识别图内比例尺")
@@ -508,10 +697,26 @@ class DetectedScaleBarDialog(QDialog):
         self._detection = detection
         self.fine_tune_requested = False
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 12, 14, 12)
+        outer.setSpacing(10)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setProperty("redirectEditorWheel", True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        body = QWidget()
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
+        wide = (parent or self).screen().availableGeometry().width() >= 1000
+        sections = QHBoxLayout(body) if wide else QVBoxLayout(body)
+        sections.setContentsMargins(0, 0, 0, 0)
+        sections.setSpacing(12)
+        review = QGroupBox("核对端点", body)
+        sections.addWidget(review)
+        layout = QVBoxLayout(review)
         layout.setSpacing(8)
         summary_label = QLabel(self)
+        summary_label.setTextFormat(Qt.TextFormat.PlainText)
         summary_label.setWordWrap(True)
         if scale_warning := detection.debug_payload.get("scale_warning"):
             summary_label.setText(str(scale_warning))
@@ -519,11 +724,11 @@ class DetectedScaleBarDialog(QDialog):
             refresh_widget_theme(summary_label)
         elif detection.actual_length is not None and detection.raw_label:
             summary_label.setText(
-                f"已识别比例尺“{detection.raw_label}”（置信度 {detection.confidence:.0%}），请核对起止端点像素位置："
+                f"识别结果  {detection.raw_label}  ·  置信度 {detection.confidence:.0%}"
             )
         else:
             summary_label.setText(
-                "已检测到比例尺线段，未能确认标注文字，请核对起止端点并填写实际长度："
+                "已找到线段，未能确认标注文字。请填写实际长度。"
             )
         layout.addWidget(summary_label)
 
@@ -534,7 +739,8 @@ class DetectedScaleBarDialog(QDialog):
         # Alignment preset row (Outer / Center / Inner for I-beam bars + Reset)
         presets_row = QHBoxLayout()
         presets_row.setSpacing(6)
-        presets_row.addWidget(QLabel("端点对齐：", self))
+        alignment_label = QLabel("端点对齐", review)
+        presets_row.addWidget(alignment_label)
         self._outer_preset_button = QToolButton(self)
         self._outer_preset_button.setProperty("scaleNudge", True)
         self._outer_preset_button.setCheckable(True)
@@ -563,7 +769,6 @@ class DetectedScaleBarDialog(QDialog):
         self._inner_span = detection.debug_payload.get("inner_x_span")
         has_tick_presets = bool(detection.has_end_ticks and self._outer_span and self._inner_span)
         for btn in (self._outer_preset_button, self._center_preset_button, self._inner_preset_button):
-            btn.setVisible(has_tick_presets)
             presets_row.addWidget(btn)
         if has_tick_presets:
             self._outer_preset_button.clicked.connect(lambda: self._apply_x_span(self._outer_span))
@@ -573,11 +778,13 @@ class DetectedScaleBarDialog(QDialog):
         self._reset_endpoints_button.clicked.connect(self._reset_detected_endpoints)
         presets_row.addWidget(self._reset_endpoints_button)
         layout.addLayout(presets_row)
+        for control in (alignment_label, self._outer_preset_button, self._center_preset_button, self._inner_preset_button):
+            control.setVisible(has_tick_presets)
 
         img_w = max(1.0, float(image.width()))
         img_h = max(1.0, float(image.height()))
 
-        self._start_x_spin = QDoubleSpinBox(self)
+        self._start_x_spin = NoWheelDoubleSpinBox(self)
         self._start_x_spin.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
         self._start_x_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._start_x_spin.setMinimumWidth(68)
@@ -586,7 +793,7 @@ class DetectedScaleBarDialog(QDialog):
         self._start_x_spin.setRange(0.0, img_w)
         self._start_x_spin.setValue(float(detection.line_px.start.x))
 
-        self._end_x_spin = QDoubleSpinBox(self)
+        self._end_x_spin = NoWheelDoubleSpinBox(self)
         self._end_x_spin.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
         self._end_x_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._end_x_spin.setMinimumWidth(68)
@@ -595,7 +802,7 @@ class DetectedScaleBarDialog(QDialog):
         self._end_x_spin.setRange(0.0, img_w)
         self._end_x_spin.setValue(float(detection.line_px.end.x))
 
-        self._bar_y_spin = QDoubleSpinBox(self)
+        self._bar_y_spin = NoWheelDoubleSpinBox(self)
         self._bar_y_spin.setDecimals(2)
         self._bar_y_spin.setSingleStep(0.5)
         self._bar_y_spin.setRange(0.0, img_h)
@@ -629,16 +836,21 @@ class DetectedScaleBarDialog(QDialog):
         loupes_row.addLayout(end_col, 1)
         layout.addLayout(loupes_row)
 
-        loupe_hint = QLabel("放大镜内可点击/拖拽精定位、滚轮切换 4×–12× 缩放，点击聚焦后可用方向键微调 0.5 px（Shift 0.1 px）", self)
+        loupe_hint = QLabel("拖动端点或在放大镜中单击定位，滚轮缩放 4×–12×。\n方向键微调 0.5 px，按住 Shift 微调 0.1 px。", self)
+        loupe_hint.setWordWrap(True)
         loupe_hint.setProperty("secondary", True)
         loupe_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         refresh_widget_theme(loupe_hint)
         layout.addWidget(loupe_hint)
 
+        settings = QVBoxLayout()
+        sections.addLayout(settings, 1)
+        reference = QGroupBox("参考线段", body)
+        settings.addWidget(reference)
         self._pixel_length_label = QLabel(self)
         self._pixel_length_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
-        self._length_spin = QDoubleSpinBox(self)
+        self._length_spin = CalibrationNumberSpin(self)
         self._length_spin.setDecimals(6)
         self._length_spin.setRange(0.000001, 1_000_000.0)
         self._length_spin.setValue(float(detection.actual_length or 50.0))
@@ -646,43 +858,31 @@ class DetectedScaleBarDialog(QDialog):
         initial_unit = detection.unit if resolve_length_unit(detection.unit) else DEFAULT_LENGTH_UNIT
         self._unit_combo = _calibration_unit_combo(initial_unit)
         self._unit_combo.setMinimumWidth(96)
-        self._computed_label = QLabel(self)
-        self._computed_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.scope = CalibrationScopeSelector(document_count, body, current_scale=current_scale)
+        self._computed_label = self.scope.after
 
-        for spin in (self._start_x_spin, self._end_x_spin, self._bar_y_spin):
-            spin.valueChanged.connect(self._refresh_visuals_and_scale)
-        self._length_spin.valueChanged.connect(self._refresh_computed_scale)
-        self._unit_combo.currentIndexChanged.connect(self._refresh_computed_scale)
-
-        form = QFormLayout()
+        form = QFormLayout(reference)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.setVerticalSpacing(6)
-        length_row = QHBoxLayout()
-        length_row.setSpacing(8)
-        length_row.addWidget(self._pixel_length_label, 1)
-        length_row.addWidget(QLabel("纵向 Y (px)", self))
-        length_row.addWidget(self._bar_y_spin)
-        form.addRow("精确像素长度", length_row)
+        form.addRow("像素距离", self._pixel_length_label)
+        self._bar_y_spin.setSuffix(" px")
+        form.addRow("纵向位置 Y", self._bar_y_spin)
 
         actual_row = QHBoxLayout()
         actual_row.setSpacing(8)
         actual_row.addWidget(self._length_spin, 1)
         actual_row.addWidget(self._unit_combo)
-        form.addRow("真实长度", actual_row)
-        form.addRow("换算比例", self._computed_label)
-        layout.addLayout(form)
-
-        self.scope = CalibrationScopeSelector(document_count, self)
-        layout.addWidget(self.scope)
+        form.addRow("实际长度", actual_row)
+        settings.addWidget(self.scope)
+        settings.addStretch()
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
             parent=self,
         )
-        ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
-        if ok_btn is not None:
-            ok_btn.setText("确认标定")
-            ok_btn.setProperty("emphasis", "primary")
-            refresh_widget_theme(ok_btn)
+        self._apply = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self._apply.setText("应用标尺")
+        self._apply.setProperty("emphasis", "primary")
         cancel_btn = buttons.button(QDialogButtonBox.StandardButton.Cancel)
         if cancel_btn is not None:
             cancel_btn.setText("取消")
@@ -690,11 +890,13 @@ class DetectedScaleBarDialog(QDialog):
         self.manual_adjust_button.clicked.connect(self._request_manual_draw)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        outer.addWidget(buttons)
+        for spin in (self._start_x_spin, self._end_x_spin, self._bar_y_spin):
+            spin.valueChanged.connect(self._refresh_visuals_and_scale)
+        self._length_spin.valueChanged.connect(self._refresh_computed_scale)
+        self._unit_combo.currentIndexChanged.connect(self._refresh_computed_scale)
         self._refresh_visuals_and_scale()
-        self.adjustSize()
-        hint = self.sizeHint()
-        self.resize(max(560, hint.width()), hint.height())
+        fit_dialog(self, 980 if wide else 610, body.sizeHint().height() + buttons.sizeHint().height() + 54)
 
     def _build_horizontal_nudge_row(self, spin: QDoubleSpinBox) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -766,15 +968,13 @@ class DetectedScaleBarDialog(QDialog):
         self._refresh_computed_scale()
 
     def _refresh_computed_scale(self) -> None:
-        px_len = max(1e-6, line_length(self.line_px()))
+        px_len = line_length(self.line_px())
         self._pixel_length_label.setText(f"{px_len:.2f} px")
-        actual = max(1e-9, self._length_spin.value())
-        unit_code = str(self._unit_combo.currentData() or DEFAULT_LENGTH_UNIT)
-        defn = resolve_length_unit(unit_code)
-        symbol = defn.symbol if defn else unit_code
-        px_per_unit = px_len / actual
-        unit_per_px = actual / px_len
-        self._computed_label.setText(f"{unit_per_px:.6g} {symbol}/px  ({px_per_unit:.6g} px/{symbol})")
+        self._apply.setEnabled(px_len >= 1.0)
+        self._computed_label.setText(
+            _calibration_conversion_text(px_len, self._length_spin.value(), self._unit_combo.currentText())
+            if px_len >= 1.0 else "端点间距应至少为 1 px"
+        )
 
     def values(self) -> tuple[float, str, bool]:
         return (

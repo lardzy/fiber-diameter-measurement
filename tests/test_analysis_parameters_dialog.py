@@ -27,6 +27,7 @@ from fdm.ui.image_analysis_controller import (
     ImageAnalysisTaskRequest,
     ImageAnalysisTaskResult,
 )
+from fdm.ui.preset_dialog import PresetDialog
 from fdm.services.analysis_profiles import (
     AnalysisMeasurementProfile,
     AnalysisMeasurementProfileStore,
@@ -143,10 +144,16 @@ def test_legacy_profile_without_output_fields_loads_as_all_outputs(
     output_schema = analysis_output_field_schema("fdm.shape")
     assert output_schema is not None
 
-    index = dialog.profile_controls.combo.findData(profile.profile_id)
-    assert index >= 0
-    dialog.profile_controls.combo.setCurrentIndex(index)
+    dialog.set_output_fields(())
 
+    def load(picker: PresetDialog) -> None:
+        assert picker.entries.currentItem().text() == profile.name
+        assert dialog.output_fields() == ()
+        picker.submit.click()
+
+    with patch.object(PresetDialog, "exec", load):
+        dialog.profile_controls._manage()
+    assert dialog.profile_controls._current == profile
     assert dialog.output_fields() == output_schema.default_fields
     dialog.close()
     app.processEvents()

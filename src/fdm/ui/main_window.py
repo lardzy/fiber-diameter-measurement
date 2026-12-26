@@ -17,6 +17,7 @@ import math
 import shutil
 import sys
 import tempfile
+import unicodedata
 
 import numpy as np
 
@@ -371,15 +372,17 @@ from fdm.ui.dataset_export_dialog import (
     DatasetExportDialog,
 )
 from fdm.ui.measurement_calibration import (
+    ApplyCalibrationDialog,
     CalibrationManagerDialog,
+    CuScaleImportDialog,
     DetectedScaleBarDialog,
     MeasurementCalibrationBar,
     calibration_scale_text,
 )
+from fdm.ui.fiber_group_dialog import GROUP_COLORS
 from fdm.ui.dialogs import (
     AreaAutoRecognitionDialog,
     CalibrationInputDialog,
-    CalibrationScopeSelector,
     CalibrationPresetDialog,
     DigitalSlideCompressionDialog,
     ExportOptionsDialog,
@@ -444,7 +447,9 @@ from fdm.ui.image_processing_workbench import (
     WorkbenchTaskKind,
     WorkbenchTaskResult,
     default_operation_spec,
+    recipe_summary,
 )
+from fdm.ui.preset_dialog import PresetDialog, PresetRequest
 from fdm.ui.image_information_dialog import ImageInformationDialog
 from fdm.ui.threshold_adjustment_dialog import (
     ThresholdAdjustmentDialog,
@@ -2216,17 +2221,7 @@ class MainWindow(QMainWindow):
             selected_device_id=self._app_settings.selected_capture_device_id,
             refresh_on_init=False,
         )
-        self._color_palette = [
-            "#1F7A8C",
-            "#E07A5F",
-            "#81B29A",
-            "#3D405B",
-            "#F2CC8F",
-            "#6D597A",
-            "#227C9D",
-            "#FF7C43",
-            "#2A9D8F",
-        ]
+        self._color_palette = list(GROUP_COLORS)
 
         self.export_service = ExportService()
         self.dataset_export_service = DatasetExportService()
@@ -2546,8 +2541,9 @@ class MainWindow(QMainWindow):
         )
         self._zoom_status_button.actualRequested.connect(self.actual_size_current_image)
         self._zoom_status_button.zoomRequested.connect(self._set_current_view_zoom)
-        self._zoom_status_button.customZoomRequested.connect(
-            self._prompt_current_view_zoom
+        self._zoom_status_button.customZoomRequested.connect(self._apply_custom_view_zoom)
+        self._zoom_status_button.invalidZoom.connect(
+            lambda message: self.statusBar().showMessage(message, 4000)
         )
         self.statusBar().addPermanentWidget(self._zoom_status_button, 0)
         self._version_label = QLabel(f"v{__version__}")
@@ -3624,6 +3620,8 @@ class MainWindow(QMainWindow):
         self._open_acquisition_workbench(trial_index=index)
 
     def _open_acquisition_workbench(self, trial_index=None, *, select=True, auto_start=True):
+        if select and self.current_canvas() is not None:
+            self.current_canvas().finish_text_edit()
         requested_at = perf_counter()
         already_visible = (self._acquisition_workbench is not None
                            and self._center_stack.currentWidget() is self._acquisition_workbench)
@@ -5392,7 +5390,6 @@ class MainWindow(QMainWindow):
 
         manager = CalibrationManagerDialog(self)
         self._calibration_manager = manager
-        self.preset_combo = manager.presets
         self._add_preset_button = manager.add
         self._edit_preset_button = manager.edit
         self._delete_preset_button = manager.delete
@@ -6210,10 +6207,15 @@ class MainWindow(QMainWindow):
 
     def _populate_calibration_menu(self, menu: QMenu, *, choose_preset: bool = False) -> None:
         menu.clear()
-        for index in range(self.preset_combo.count()):
-            action = menu.addAction(f"应用：{self.preset_combo.itemText(index)}")
+        for index, preset in enumerate(self._calibration_presets()):
+            name = menu.fontMetrics().elidedText(preset.name, Qt.TextElideMode.ElideRight, 300)
+            caption = f"应用：{name} ({calibration_scale_text(preset.to_calibration())})"
+            action = menu.addAction(caption.replace("&", "&&"))
+            action.setToolTip(preset.name)
             action.setEnabled(self._apply_preset_button.isEnabled())
-            action.triggered.connect(lambda _checked=False, i=index: self._apply_quick_calibration_preset(i))
+            action.triggered.connect(
+                lambda _checked=False, i=index, p=preset: self._apply_quick_calibration_preset(i, p)
+            )
         if menu.actions():
             menu.addSeparator()
         else:
@@ -6235,8 +6237,11 @@ class MainWindow(QMainWindow):
         self._set_magic_subtract_input_mode(modes[(modes.index(current) + 1) % len(modes)])
         self._focus_current_canvas()
 
-    def _apply_quick_calibration_preset(self, index: int) -> None:
-        self.preset_combo.setCurrentIndex(index)
+    def _apply_quick_calibration_preset(self, index: int, preset: CalibrationPreset) -> None:
+        presets = self._calibration_presets()
+        if index < 0 or index >= len(presets) or presets[index] is not preset:
+            return
+        self._calibration_manager.presets.selectRow(index)
         self.apply_selected_preset()
         self._focus_current_canvas()
 
@@ -8414,72 +8419,75 @@ class MainWindow(QMainWindow):
         return True
 
     def _save_image_processing_recipe(self, payload: object) -> None:
-        if not isinstance(payload, ImageProcessingRecipe):
-            return
-        name, accepted = QInputDialog.getText(
-            self,
-            "保存图像处理配方",
-            "配方名称：",
-        )
-        if not accepted:
-            return
-        try:
-            preset = self._image_recipe_preset_store.upsert(name, payload)
-        except (ImageRecipePresetError, OSError, TypeError, ValueError) as exc:
-            QMessageBox.warning(
-                self,
-                "保存图像处理配方",
-                str(exc),
-            )
-            return
-        self.statusBar().showMessage(
-            f"已保存图像处理配方“{preset.name}”。",
-            4000,
-        )
+        if isinstance(payload, ImageProcessingRecipe):
+            self._image_recipe_dialog(draft=payload)
 
     def _load_image_processing_recipe(
         self,
         workbench: ImageProcessingWorkbench,
     ) -> None:
-        if self._image_processing_workbench is not workbench:
-            return
+        if self._image_processing_workbench is workbench:
+            self._image_recipe_dialog()
+
+    def _image_recipe_dialog(
+        self, *, draft: ImageProcessingRecipe | None = None, batch: bool = False,
+        suggested_name: str | None = None,
+    ) -> tuple[ImageProcessingRecipe, str] | None:
+        workbench = None if batch or suggested_name is not None else self._image_processing_workbench
+        store = self._image_recipe_preset_store
         try:
-            presets = self._image_recipe_preset_store.load()
+            presets = {item.name: item for item in store.load()}
         except (ImageRecipePresetError, OSError, TypeError, ValueError) as exc:
-            QMessageBox.warning(self, "载入图像处理配方", str(exc))
-            return
-        if not presets:
-            QMessageBox.information(
-                self,
-                "载入图像处理配方",
-                "尚未保存任何图像处理配方。",
-            )
-            return
-        names = tuple(preset.name for preset in presets)
-        selected, accepted = QInputDialog.getItem(
-            self,
-            "载入图像处理配方",
-            "选择配方：",
-            names,
-            0,
-            False,
+            QMessageBox.warning(workbench or self, "图像处理配方", str(exc))
+            return None
+        current = workbench.current_preset_name if workbench else None
+        chosen = None
+
+        def apply(request: PresetRequest) -> None:
+            nonlocal chosen
+            preset = presets.get(request.target) if request.target else None
+            if store.get(request.target or request.name) != preset:
+                raise ValueError("配方已变更，请重新打开窗口查看最新内容。")
+            if batch:
+                if preset is not None:
+                    chosen = (preset.recipe, preset.name)
+                return
+            if workbench and self._image_processing_workbench is not workbench:
+                raise ValueError("处理源已切换，请在当前工作台重试。")
+            if request.action == "save" and draft is not None:
+                saved = store.upsert(request.name, draft)
+                if workbench:
+                    workbench.current_preset_name = saved.name
+                self.statusBar().showMessage(f"已保存图像处理配方“{saved.name}”。", 4000)
+            elif preset is not None and workbench is not None:
+                if request.action == "rename":
+                    renamed = store.rename(preset.name, request.name)
+                    if preset.name == current:
+                        workbench.current_preset_name = renamed.name
+                elif request.action == "delete":
+                    store.remove(preset.name)
+                    if preset.name == current:
+                        workbench.current_preset_name = None
+                elif request.action == "load":
+                    try:
+                        workbench.apply_loaded_recipe(preset.recipe)
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError(f"当前源图片无法使用该配方：{exc}") from exc
+                    workbench.current_preset_name = preset.name
+
+        dialog = PresetDialog(
+            workbench or self, kind="图像处理配方", names=tuple(presets),
+            current=current, apply=apply, batch=batch,
+            normalize_name=lambda name: unicodedata.normalize("NFC", name.strip()),
+            preview=lambda name: recipe_summary(presets[name].recipe),
+            draft=recipe_summary(draft) if draft else None,
         )
-        if not accepted:
-            return
-        preset = next(
-            (item for item in presets if item.name == selected),
-            None,
-        )
-        if preset is None:
-            return
-        try:
-            workbench.apply_loaded_recipe(preset.recipe)
-        except (TypeError, ValueError) as exc:
-            QMessageBox.warning(
-                self,
-                "载入图像处理配方",
-                f"当前源图片无法使用该配方：\n{exc}",
-            )
+        if suggested_name:
+            dialog.name_edit.setText(suggested_name)
+            dialog.name_edit.selectAll()
+        dialog.exec()
+        dialog.deleteLater()
+        return chosen
 
     @staticmethod
     def _batch_recipe_error(recipe: ImageProcessingRecipe) -> str:
@@ -8496,37 +8504,7 @@ class MainWindow(QMainWindow):
     def _choose_saved_image_processing_recipe(
         self,
     ) -> tuple[ImageProcessingRecipe, str] | None:
-        try:
-            presets = self._image_recipe_preset_store.load()
-        except (ImageRecipePresetError, OSError, TypeError, ValueError) as exc:
-            QMessageBox.warning(self, "批量处理图片", str(exc))
-            return None
-        if not presets:
-            QMessageBox.information(
-                self,
-                "批量处理图片",
-                "尚未保存图像处理配方。\n\n"
-                "请先在“图像处理工作台”中配置步骤并点击“保存配方…”。",
-            )
-            return None
-        names = tuple(preset.name for preset in presets)
-        selected, accepted = QInputDialog.getItem(
-            self,
-            "批量处理图片",
-            "选择处理配方：",
-            names,
-            0,
-            False,
-        )
-        if not accepted:
-            return None
-        preset = next(
-            (item for item in presets if item.name == selected),
-            None,
-        )
-        if preset is None:
-            return None
-        return preset.recipe, preset.name
+        return self._image_recipe_dialog(batch=True)
 
     def _open_image_batch_dialog(
         self,
@@ -14150,8 +14128,9 @@ class MainWindow(QMainWindow):
             self._zoom_status_button.setStyleSheet(
                 "QToolButton {"
                 f" color: {self._status_color('muted')};"
-                " padding: 1px 7px; border: 1px solid transparent;"
+                " padding: 1px 26px 1px 7px; border: 1px solid transparent;"
                 " border-radius: 5px; }"
+                "QToolButton::menu-button { width: 20px; border-left: 1px solid palette(mid); }"
                 "QToolButton:hover {"
                 " border-color: palette(mid); background: palette(alternate-base);"
                 " }"
@@ -19328,11 +19307,18 @@ class MainWindow(QMainWindow):
         return self._app_settings.calibration_presets
 
     def _selected_preset(self) -> tuple[int, CalibrationPreset] | None:
-        preset_index = self.preset_combo.currentIndex()
-        presets = self._calibration_presets()
-        if preset_index < 0 or preset_index >= len(presets):
+        selected = self._calibration_manager.selected_preset()
+        if selected is None:
             return None
-        return preset_index, presets[preset_index]
+        preset_index, preset = selected
+        presets = self._calibration_presets()
+        if preset_index >= len(presets) or presets[preset_index] is not preset:
+            return None
+        return selected
+
+    def _preset_still_selected(self, selected: tuple[int, CalibrationPreset]) -> bool:
+        current = self._selected_preset()
+        return current is not None and current[0] == selected[0] and current[1] is selected[1]
 
     def _project_snapshot(self) -> ProjectDirtySnapshot:
         inherited_ids = tuple(sorted(
@@ -19461,12 +19447,14 @@ class MainWindow(QMainWindow):
                 return preset
         return None
 
-    def _default_preset_dialog_values(self, document: ImageDocument | None) -> tuple[float, float, str]:
+    def _default_preset_dialog_values(
+        self, document: ImageDocument | None, *, expand_direct: bool = True,
+    ) -> tuple[float, float, str] | None:
         if document is None or document.calibration is None:
             return 100.0, 10.0, DEFAULT_LENGTH_UNIT
         calibration = document.calibration
         calibration_line = document.metadata.get("calibration_line")
-        if calibration_line:
+        if calibration_line and (expand_direct or calibration.is_isotropic):
             line = calibration_line if isinstance(calibration_line, Line) else Line.from_dict(calibration_line)
             pixel_distance = max(line_length(line), 0.000001)
             actual_distance = calibration.line_length_unit(line)
@@ -19474,7 +19462,10 @@ class MainWindow(QMainWindow):
                 return pixel_distance, actual_distance, calibration.unit
         preset = self._find_matching_preset(calibration)
         if preset is not None and preset.pixel_distance is not None and preset.actual_distance is not None:
-            return preset.pixel_distance, preset.actual_distance, preset.unit
+            if expand_direct or math.isclose(preset.pixel_distance / preset.actual_distance, calibration.pixels_per_unit):
+                return preset.pixel_distance, preset.actual_distance, preset.unit
+        if not expand_direct:
+            return None
         return max(calibration.unit_to_px(1.0), 0.000001), 1.0, calibration.unit
 
     def _merge_imported_preset_batch(
@@ -19627,12 +19618,14 @@ class MainWindow(QMainWindow):
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Question)
         box.setWindowTitle("标尺冲突")
+        box.setTextFormat(Qt.TextFormat.PlainText)
         box.setText(f"{image_name} 同时存在图片标尺和项目统一比例尺。")
         box.setInformativeText(
-            "图片标尺: "
-            f"{document_calibration.source_label or self._format_calibration_mode(document_calibration.mode)}\n"
-            "项目标尺: "
-            f"{project_calibration.source_label or self._format_calibration_mode(project_calibration.mode)}"
+            f"图片标尺  {document_calibration.source_label or self._format_calibration_mode(document_calibration.mode)}\n"
+            f"{calibration_scale_text(document_calibration)}\n\n"
+            f"项目标尺  {project_calibration.source_label or self._format_calibration_mode(project_calibration.mode)}\n"
+            f"{calibration_scale_text(project_calibration)}\n\n"
+            "本次选择只影响当前图片。"
         )
         image_button = box.addButton("使用图片标尺", QMessageBox.ButtonRole.AcceptRole)
         project_button = box.addButton("使用项目标尺", QMessageBox.ButtonRole.ActionRole)
@@ -19833,23 +19826,14 @@ class MainWindow(QMainWindow):
         return template_changed or sync_changed
 
     def _prompt_preset_apply_scope(self, preset: CalibrationPreset) -> str | None:
-        dialog = QDialog(self)
-        dialog.setWindowTitle("应用标尺")
-        layout = QVBoxLayout(dialog)
-        preset_label = QLabel(f"所选标尺：{preset.name}", dialog)
-        preset_label.setTextFormat(Qt.TextFormat.PlainText)
-        preset_label.setWordWrap(True)
-        layout.addWidget(preset_label)
-        scope = CalibrationScopeSelector(len(self.project.documents), dialog)
-        layout.addWidget(scope)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("应用")
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
+        document = self.current_document()
+        dialog = ApplyCalibrationDialog(
+            self, preset=preset, document_count=len(self.project.documents),
+            current_scale=calibration_scale_text(document.calibration if document else None),
+        )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return None
-        return "project_all" if scope.project.isChecked() else "current"
+        return "project_all" if dialog.scope.project.isChecked() else "current"
 
     def _build_cu_import_preview_text(
         self,
@@ -20897,6 +20881,7 @@ class MainWindow(QMainWindow):
         canvas.pathSessionChanged.connect(self._on_canvas_path_session_changed)
         canvas.areaEditRejected.connect(self._on_canvas_area_edit_rejected)
         canvas.overlayCreateRequested.connect(self._on_canvas_overlay_create_requested)
+        canvas.overlayTextCommitted.connect(self._commit_canvas_text)
         canvas.overlayEdited.connect(self._on_canvas_overlay_edited)
         canvas.scaleAnchorPicked.connect(self._on_canvas_scale_anchor_picked)
         canvas.viewZoomChanged.connect(
@@ -21075,6 +21060,7 @@ class MainWindow(QMainWindow):
         canvas.pathSessionChanged.connect(self._on_canvas_path_session_changed)
         canvas.areaEditRejected.connect(self._on_canvas_area_edit_rejected)
         canvas.overlayCreateRequested.connect(self._on_canvas_overlay_create_requested)
+        canvas.overlayTextCommitted.connect(self._commit_canvas_text)
         canvas.overlayEdited.connect(self._on_canvas_overlay_edited)
         canvas.scaleAnchorPicked.connect(self._on_canvas_scale_anchor_picked)
         canvas.viewZoomChanged.connect(
@@ -21430,7 +21416,9 @@ class MainWindow(QMainWindow):
             action.blockSignals(False)
 
     def _commit_live_experiment_edits(self) -> None:
-        """Include focused trial editors in every project save snapshot."""
+        """Include canvas and trial edits in every project save snapshot."""
+        for canvas in tuple(self._canvases.values()):
+            canvas.finish_text_edit()
         for workspace in tuple(getattr(self, "_live_experiment_workspaces", {}).values()):
             workspace.commit_pending_edits()
 
@@ -21566,21 +21554,12 @@ class MainWindow(QMainWindow):
         if canvas is not None:
             canvas.set_view_zoom(float(zoom))
 
-    def _prompt_current_view_zoom(self) -> None:
+    def _apply_custom_view_zoom(self, document_id: str, zoom: float) -> None:
+        document = self.current_document()
         canvas = self.current_canvas()
-        if canvas is None:
-            return
-        percentage, accepted = QInputDialog.getDouble(
-            self,
-            "自定义视图缩放",
-            "缩放比例（%）：",
-            float(canvas.view_zoom()) * 100.0,
-            0.01,
-            4000.0,
-            2,
-        )
-        if accepted:
-            canvas.set_view_zoom(float(percentage) / 100.0)
+        if document is not None and document.id == document_id and canvas is not None:
+            canvas.set_view_zoom(zoom)
+            self._sync_current_view_transform()
 
     def _sync_current_view_transform(self) -> None:
         canvas = self.current_canvas()
@@ -22600,7 +22579,25 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("请在画布中单击比例尺起点位置。", 5000)
         canvas.begin_scale_anchor_pick()
 
-    def import_cu_calibration_presets(self) -> None:
+    def _save_calibration_library(
+        self, previous: list[CalibrationPreset], *, context: str, selected_index: int | None = None,
+    ) -> bool:
+        # Edits replace whole presets. Restoring the original objects also
+        # preserves the exact selected entry when names or scales repeat.
+        previous_row = self._calibration_manager.presets.currentRow()
+        saved = False
+        try:
+            saved = self._save_app_settings(context=context)
+        finally:
+            if not saved:
+                self._app_settings.calibration_presets[:] = previous
+                self._refresh_preset_combo(selected_index=previous_row)
+                self.statusBar().showMessage("标尺库保存失败，已恢复原有标尺。", 5000)
+        if saved:
+            self._refresh_preset_combo(selected_index=selected_index)
+        return saved
+
+    def import_cu_calibration_presets(self, *, for_trial: bool = False) -> None:
         if _CU_SCALE_IMPORT_ERROR is not None:
             QMessageBox.warning(self, "导入CU标尺", f"当前版本缺少 CU 标尺导入模块。\n{_CU_SCALE_IMPORT_ERROR}")
             return
@@ -22608,27 +22605,37 @@ class MainWindow(QMainWindow):
         if not paths:
             return
         parsed_records: list[object] = []
-        failures: list[str] = []
+        errors: list[tuple[Path, str]] = []
         for path in paths:
             try:
                 parsed_records.append(parse_cu_scale_file(path))
             except Exception as exc:
-                failures.append(f"{Path(path).name}: {exc}")
-        if not parsed_records:
+                errors.append((Path(path), str(exc)))
+        failures = [f"{path.name}: {reason}" for path, reason in errors]
+        if for_trial and not parsed_records:
             QMessageBox.warning(self, "导入CU标尺", "\n".join(failures) if failures else "没有可导入的 CU 标尺。")
             return
         parsed_presets = [record.preset for record in parsed_records]
         plan = self._plan_imported_preset_batch(parsed_presets, dedupe_by_content_only=True)
-        preview_text = self._build_cu_import_preview_text(parsed_records, plan, failures=failures)
-        if not self._confirm_cu_import_preview(preview_text):
+        if for_trial:
+            preview_text = self._build_cu_import_preview_text(parsed_records, plan, failures=failures)
+            confirmed = self._confirm_cu_import_preview(preview_text)
+        else:
+            preview = CuScaleImportDialog(self, records=parsed_records, plan=plan, failures=errors)
+            confirmed = preview.exec() == QDialog.DialogCode.Accepted
+            if not any(entry.action != "skip" for entry in plan):
+                self.statusBar().showMessage("没有可导入的新标尺", 3000)
+                return
+        if not confirmed:
             self.statusBar().showMessage("已取消导入 CU 标尺", 3000)
             return
+        previous = list(self._calibration_presets())
         imported_count, skipped_count, renamed_count = self._apply_imported_preset_plan(plan)
         if imported_count:
-            self._save_app_settings(context="导入CU标尺")
-            self._refresh_preset_combo()
+            if not self._save_calibration_library(previous, context="导入CU标尺"):
+                return
             self.statusBar().showMessage(f"已导入 {imported_count} 个 CU 标尺预设", 4000)
-        if failures or skipped_count or renamed_count or imported_count == 0:
+        if for_trial and (failures or skipped_count or renamed_count or imported_count == 0):
             summary_lines = [
                 f"成功导入 {imported_count} 个预设",
                 f"跳过重复 {skipped_count} 个",
@@ -22640,15 +22647,23 @@ class MainWindow(QMainWindow):
                 summary_lines.extend(failures[:8])
             QMessageBox.information(self, "导入CU标尺", "\n".join(summary_lines))
 
-    def add_calibration_preset(self) -> None:
-        pixel_distance, actual_distance, unit = self._default_preset_dialog_values(self.current_document())
+    def add_calibration_preset(self, *, for_trial: bool = False) -> None:
+        document = self.current_document()
+        calibration = document.calibration if document is not None else None
+        distances = self._default_preset_dialog_values(document, expand_direct=for_trial)
+        if distances is None:
+            # A device or CU scale has a ratio but no underlying reference line.
+            pixel_distance, actual_distance, unit = calibration.pixels_per_unit, 1.0, calibration.unit
+        else:
+            pixel_distance, actual_distance, unit = distances
         dialog = CalibrationPresetDialog(
             self,
+            measurement=not for_trial,
             initial_pixel_distance=pixel_distance,
             initial_actual_distance=actual_distance,
             initial_unit=unit,
-            initial_pixels_per_unit_y=(self.current_document().calibration.pixels_per_unit_y
-                if self.current_document() and self.current_document().calibration else None),
+            initial_pixels_per_unit=calibration.pixels_per_unit if calibration and not for_trial else None,
+            initial_pixels_per_unit_y=calibration.pixels_per_unit_y if calibration else None,
         )
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
@@ -22656,19 +22671,21 @@ class MainWindow(QMainWindow):
         if not name:
             QMessageBox.warning(self, "新增预设", "预设名称不能为空。")
             return
+        keep_direct = distances is None and actual_distance == 1.0
+        previous = list(self._calibration_presets())
         self._app_settings.calibration_presets.append(
             CalibrationPreset(
                 name=name,
                 pixels_per_unit=pixels_per_unit,
                 unit=unit,
-                pixel_distance=pixel_distance,
-                actual_distance=actual_distance,
+                pixel_distance=None if keep_direct else pixel_distance,
+                actual_distance=None if keep_direct else actual_distance,
                 computed_pixels_per_unit=pixels_per_unit,
                 pixels_per_unit_y=dialog.y_pixels_per_unit(),
             )
         )
-        self._save_app_settings(context="新增预设")
-        self._refresh_preset_combo(selected_name=name)
+        if not self._save_calibration_library(previous, context="新增预设", selected_index=len(previous)):
+            return
         self.statusBar().showMessage(f"已新增标定预设: {name}", 4000)
 
     def edit_selected_preset(self) -> None:
@@ -22676,34 +22693,47 @@ class MainWindow(QMainWindow):
         if selected is None:
             return
         preset_index, preset = selected
-        initial_pixel_distance = preset.pixel_distance if preset.pixel_distance is not None else max(preset.resolved_pixels_per_unit(), 0.000001)
-        initial_actual_distance = preset.actual_distance if preset.actual_distance is not None else 1.0
+        direct = preset.pixel_distance is None or preset.actual_distance is None
+        initial_pixel_distance = preset.resolved_pixels_per_unit() if direct else preset.pixel_distance
+        initial_actual_distance = 1.0 if direct else preset.actual_distance
         dialog = CalibrationPresetDialog(
             self,
             title="编辑标定预设",
+            measurement=True,
             initial_name=preset.name,
             initial_pixel_distance=initial_pixel_distance,
             initial_actual_distance=initial_actual_distance,
             initial_unit=preset.unit,
+            initial_pixels_per_unit=preset.resolved_pixels_per_unit(),
             initial_pixels_per_unit_y=preset.pixels_per_unit_y,
         )
         if dialog.exec() != dialog.DialogCode.Accepted:
+            return
+        if not self._preset_still_selected(selected):
             return
         name, pixel_distance, actual_distance, pixels_per_unit, unit = dialog.values()
         if not name:
             QMessageBox.warning(self, "编辑预设", "预设名称不能为空。")
             return
-        self._app_settings.calibration_presets[preset_index] = CalibrationPreset(
-            name=name,
-            pixels_per_unit=pixels_per_unit,
-            unit=unit,
-            pixel_distance=pixel_distance,
-            actual_distance=actual_distance,
-            computed_pixels_per_unit=pixels_per_unit,
-            pixels_per_unit_y=dialog.y_pixels_per_unit(),
-        )
-        self._save_app_settings(context="编辑预设")
-        self._refresh_preset_combo(selected_name=name)
+        # A direct ratio has no measured reference distances. Changing only Y
+        # must preserve the entire original X definition, including precision.
+        if (pixel_distance, actual_distance) == (initial_pixel_distance, initial_actual_distance):
+            updated = replace(preset, name=name, unit=unit, pixels_per_unit_y=dialog.y_pixels_per_unit())
+        else:
+            keep_direct = direct and actual_distance == 1.0
+            updated = CalibrationPreset(
+                name=name,
+                pixels_per_unit=pixels_per_unit,
+                unit=unit,
+                pixel_distance=None if keep_direct else pixel_distance,
+                actual_distance=None if keep_direct else actual_distance,
+                computed_pixels_per_unit=pixels_per_unit,
+                pixels_per_unit_y=dialog.y_pixels_per_unit(),
+            )
+        previous = list(self._calibration_presets())
+        self._app_settings.calibration_presets[preset_index] = updated
+        if not self._save_calibration_library(previous, context="编辑预设", selected_index=preset_index):
+            return
         self.statusBar().showMessage(f"已更新标定预设: {name}", 4000)
 
     def delete_selected_preset(self) -> None:
@@ -22714,15 +22744,19 @@ class MainWindow(QMainWindow):
         result = QMessageBox.question(
             self,
             "删除预设",
-            f"确定删除标定预设“{preset.name}”吗？",
+            f"从标尺库删除“{preset.name}”（{calibration_scale_text(preset.to_calibration())}）？"
+            "\n已应用此标尺的图片保持不变。",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         if result != QMessageBox.StandardButton.Yes:
             return
+        if not self._preset_still_selected(selected):
+            return
+        previous = list(self._calibration_presets())
         del self._app_settings.calibration_presets[preset_index]
-        self._save_app_settings(context="删除预设")
-        self._refresh_preset_combo()
+        if not self._save_calibration_library(previous, context="删除预设"):
+            return
         self.statusBar().showMessage(f"已删除标定预设: {preset.name}", 4000)
 
     def apply_selected_preset(self) -> None:
@@ -22733,7 +22767,7 @@ class MainWindow(QMainWindow):
         _, preset = selected
         open_ids = {item.id for item in self.project.documents}
         scope = self._prompt_preset_apply_scope(preset)
-        if scope is None or not self._calibration_target_available(
+        if scope is None or not self._preset_still_selected(selected) or not self._calibration_target_available(
             document, open_ids if scope == "project_all" else None
         ):
             return
@@ -22766,6 +22800,8 @@ class MainWindow(QMainWindow):
         dialog = FiberGroupDialog(
             self,
             title="新增类别",
+            document=document,
+            manager=self._group_manager(),
             initial_color=self._next_group_color(document),
         )
         if dialog.exec() != dialog.DialogCode.Accepted:
@@ -22836,6 +22872,9 @@ class MainWindow(QMainWindow):
         dialog = FiberGroupDialog(
             self,
             title="编辑类别",
+            document=document,
+            manager=self._group_manager(),
+            editing_group_id=group.id,
             initial_label=group.label,
             initial_color=group.color,
             apply_to_project_default=False,
@@ -22954,6 +22993,9 @@ class MainWindow(QMainWindow):
         dialog = FiberGroupDialog(
             self,
             title="编辑未分类",
+            document=document,
+            manager=self._group_manager(),
+            uncategorized=True,
             initial_label="",
             initial_color=self._app_settings.default_measurement_color,
             apply_to_project_default=False,
@@ -24194,11 +24236,7 @@ class MainWindow(QMainWindow):
             self._run_follow_up_analysis(None, analysis_action)
 
     def _on_copilot_save_recipe_preset(self, preset_name: str, recipe: ImageProcessingRecipe) -> None:
-        try:
-            self._image_recipe_preset_store.upsert(preset_name, recipe)
-            self.statusBar().showMessage(f"已保存副驾驶推荐配方预设：{preset_name}", 5000)
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "保存配方预设", str(exc))
+        self._image_recipe_dialog(draft=recipe, suggested_name=preset_name)
 
     def _on_copilot_open_scale_loupe(self, meta: object, detection: object) -> None:
         document = self.current_document()
@@ -25314,6 +25352,10 @@ class MainWindow(QMainWindow):
         return False
 
     def _confirm_close_documents(self, documents: list[ImageDocument]) -> bool:
+        for document in tuple(documents):
+            canvas = self._canvases.get(document.id)
+            if canvas is not None:
+                canvas.finish_text_edit()
         on_saved = getattr(self, "_save_transition_continuation", None)
         for document in tuple(documents):
             self._flush_pending_measurements(document)
@@ -25803,6 +25845,9 @@ class MainWindow(QMainWindow):
         self._show_pending_history_budget_notice()
 
     def _flush_pending_measurements(self, document=None, *, for_snapshot=False) -> None:
+        if for_snapshot:
+            for canvas in tuple(self._canvases.values()):
+                canvas.finish_text_edit()
         queue = getattr(self, "_measurement_commit_queue", None)
         if queue is not None:
             queue.flush(document)
@@ -26097,6 +26142,10 @@ class MainWindow(QMainWindow):
         return total_removed
 
     def _on_tab_changed(self, index: int) -> None:
+        active = self.current_canvas()
+        for canvas in tuple(self._canvases.values()):
+            if canvas is not active:
+                canvas.finish_text_edit()
         self._analysis_document_switches += 1
         if self.scale_preview.editing:
             self._inspector_scale_return_page = self._records_page
@@ -26658,15 +26707,9 @@ class MainWindow(QMainWindow):
             if not isinstance(anchor, Point):
                 self._focus_current_canvas()
                 return
-            content, ok = QInputDialog.getMultiLineText(self, "新增文字", "文字内容")
-            if not ok:
-                self._focus_current_canvas()
-                return
-            content = content.strip()
-            if not content:
-                self._focus_current_canvas()
-                return
             canvas = self._canvases.get(document.id)
+            if canvas is None or document is not self.current_document():
+                return
             text_size_space = OverlayTextSizeSpace.normalize(
                 self._app_settings.text_size_space
             )
@@ -26683,21 +26726,11 @@ class MainWindow(QMainWindow):
                 id=new_id("overlay"),
                 image_id=document.id,
                 kind=OverlayAnnotationKind.TEXT,
-                content=content,
                 anchor_px=anchor,
                 text_layout=text_layout,
             )
-            if canvas is not None:
-                annotation = canvas.constrain_overlay_annotation(annotation)
-
-            def mutate_text() -> None:
-                document.add_overlay_annotation(
-                    annotation
-                )
-
-            self._apply_document_change(document, "新增文字", mutate_text)
-            self.statusBar().showMessage("已新增文字", 2500)
-            self._focus_current_canvas()
+            canvas.begin_text_edit(annotation, creating=True)
+            self.statusBar().showMessage("Enter 完成    Shift + Enter 换行    Esc 取消", 6000)
             return
         start_point = payload.get("start_px")
         end_point = payload.get("end_px")
@@ -26719,6 +26752,22 @@ class MainWindow(QMainWindow):
         self._apply_document_change(document, "新增标注", mutate_shape)
         self.statusBar().showMessage(f"已新增{self._overlay_tool_label(kind)}标注", 2500)
         self._focus_current_canvas()
+
+    def _commit_canvas_text(
+        self, document: ImageDocument, draft: OverlayAnnotation, creating: bool,
+    ) -> None:
+        # A tab change may already have made a different document current.
+        if self.project.get_document(document.id) is not document or draft.image_id != document.id:
+            return
+        canvas = self._canvases.get(document.id)
+        if canvas is None or not draft.content.strip():
+            return
+        if not creating:
+            self._apply_overlay_text(document, draft.id, draft.content)
+            return
+        annotation = canvas.constrain_overlay_annotation(draft)
+        self._apply_document_change(document, "新增文字", lambda: document.add_overlay_annotation(annotation))
+        self.statusBar().showMessage("已新增文字", 2500)
 
     def _on_canvas_overlay_selected(self, document_id: str, overlay_id: str | None) -> None:
         """Compatibility adapter for integrations using the legacy signal."""
@@ -26803,30 +26852,37 @@ class MainWindow(QMainWindow):
 
     def _on_overlay_content_change_requested(self, overlay_id: str, content: str) -> None:
         document = self.current_document()
-        overlay = document.get_overlay_annotation(overlay_id) if document is not None else None
-        normalized_content = str(content or "").strip()
-        if document is None or overlay is None or not overlay.is_text():
+        if document is None:
             return
-        if not normalized_content:
-            self.statusBar().showMessage("文字内容不能为空；如需移除请删除该对象。", 3500)
+        normalized = str(content or "").strip()
+        if not normalized:
+            self.statusBar().showMessage("文字内容不能为空。如需移除请删除该对象。", 3500)
             return
         canvas = self.current_canvas()
+        if canvas is not None and canvas.editing_overlay_text(overlay_id):
+            # An explicit apply in the inspector supersedes the same inline draft.
+            canvas.finish_text_edit(commit=False)
+        self._apply_overlay_text(document, overlay_id, normalized)
+        self._refresh_object_inspector()
+        self._focus_current_canvas()
+
+    def _apply_overlay_text(self, document: ImageDocument, overlay_id: str, content: str) -> None:
+        overlay = document.get_overlay_annotation(overlay_id)
+        if overlay is None or not overlay.is_text() or overlay.content == content:
+            return
+        canvas = self._canvases.get(document.id)
 
         def mutate() -> None:
+            # A format change while typing must survive the content update.
             current = document.get_overlay_annotation(overlay_id)
             if current is not None:
-                updated = current.clone(content=normalized_content)
+                updated = current.clone(content=content)
                 if canvas is not None:
                     updated = canvas.constrain_overlay_annotation(updated)
-                document.replace_overlay_annotation(
-                    overlay_id,
-                    updated,
-                )
+                document.replace_overlay_annotation(overlay_id, updated)
                 document.select_overlay_annotation(overlay_id)
 
         self._apply_document_change(document, "编辑叠加文字", mutate)
-        self._refresh_object_inspector()
-        self._focus_current_canvas()
 
     def _on_overlay_text_layout_change_requested(
         self,
@@ -27110,13 +27166,20 @@ class MainWindow(QMainWindow):
         if not self._calibration_target_available(document):
             return
         open_ids = {item.id for item in self.project.documents}
-        dialog = CalibrationInputDialog(self, document_count=len(open_ids))
+        pixel_distance = line_length(line)
+        if pixel_distance <= 0:
+            self.statusBar().showMessage("请选择两个不同的标定端点。", 4000)
+            return
+        dialog = CalibrationInputDialog(
+            self, document_count=len(open_ids), pixel_distance=pixel_distance,
+            current_scale=calibration_scale_text(document.calibration),
+        )
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
         actual_length, unit, apply_to_project = dialog.values()
         if not self._calibration_target_available(document, open_ids if apply_to_project else None):
             return
-        pixels_per_unit = line_length(line) / actual_length
+        pixels_per_unit = pixel_distance / actual_length
         calibration = Calibration(
             mode="image_scale",
             pixels_per_unit=pixels_per_unit,
@@ -27157,6 +27220,7 @@ class MainWindow(QMainWindow):
             image=image,
             detection=detection,
             document_count=len(open_ids),
+            current_scale=calibration_scale_text(document.calibration),
         )
         if dialog.exec() != dialog.DialogCode.Accepted:
             if dialog.fine_tune_requested:
@@ -27302,26 +27366,14 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("未能从当前位置识别可延伸的清晰纤维边界，请点在纤维主体上重试。", 4500)
         self._update_path_drawing_controls()
 
-    def _refresh_preset_combo(self, *, selected_name: str | None = None) -> None:
-        current_name = selected_name
-        selected = self._selected_preset()
-        if current_name is None and selected is not None:
-            current_name = selected[1].name
-        self.preset_combo.clear()
-        target_index = -1
-        for index, preset in enumerate(self._calibration_presets()):
-            self.preset_combo.addItem(
-                f"{preset.name} (X {preset.resolved_pixels_per_unit():g} / Y {preset.to_calibration().y_pixels_per_unit:g} px/{preset.unit})"
-                if not preset.to_calibration().is_isotropic else f"{preset.name} ({preset.resolved_pixels_per_unit():g} px/{preset.unit})"
-            )
-            if current_name is not None and preset.name == current_name and target_index < 0:
-                target_index = index
-        if target_index >= 0:
-            self.preset_combo.setCurrentIndex(target_index)
-        elif self.preset_combo.count() > 0:
-            self.preset_combo.setCurrentIndex(0)
-        self.preset_combo.setToolTip(self.preset_combo.currentText())
-        has_preset = self.preset_combo.count() > 0
+    def _refresh_preset_combo(
+        self, *, selected_name: str | None = None, selected_index: int | None = None,
+    ) -> None:
+        presets = self._calibration_presets()
+        if selected_index is None and selected_name is not None:
+            selected_index = next((i for i, preset in enumerate(presets) if preset.name == selected_name), None)
+        self._calibration_manager.set_presets(presets, selected_index)
+        has_preset = bool(presets)
         if self._edit_preset_button is not None:
             self._edit_preset_button.setEnabled(has_preset)
         if self._delete_preset_button is not None:
@@ -27579,7 +27631,7 @@ class MainWindow(QMainWindow):
             else:
                 message = "未标定 · 结果为 px / px²"
             bar.show_notice(message, uncalibrated=document is not None and not self._preview_active)
-            self._calibration_manager.details.setText(message)
+            self._calibration_manager.set_details(message)
             return
         calibration = document.calibration
         source_label = calibration.source_label or self._format_calibration_mode(calibration.mode)
@@ -27600,7 +27652,7 @@ class MainWindow(QMainWindow):
         info = "\n".join(details)
         source = f"项目标尺 · {source_label}" if calibration.mode == "project_default" and calibration.source_label else source_label
         bar.show_scale(source, scale, info)
-        self._calibration_manager.details.setText(info)
+        self._calibration_manager.set_details(info)
 
     def _populate_measurement_table(self, document: ImageDocument | None) -> None:
         controller = self._records_controller
