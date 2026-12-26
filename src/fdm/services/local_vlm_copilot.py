@@ -217,6 +217,51 @@ class ManagedVlmStartResult:
     port: int = 0
     elapsed_ms: float = 0.0
     engine_source: str = ""
+    cancelled: bool = False
+
+
+class _ManagedEngineProcess:
+    """Keep draining stderr for the engine's whole lifetime, including after /health."""
+
+    def __init__(self, cmd: list[str]) -> None:
+        self.proc = subprocess.Popen(
+            cmd,
+            cwd=str(Path(cmd[0]).parent),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        self._tail = b""
+        self._reader = threading.Thread(target=self._drain_stderr, name="vlm-engine-stderr", daemon=True)
+        self._reader.start()
+
+    def _drain_stderr(self) -> None:
+        stream = self.proc.stderr
+        assert stream is not None
+        try:
+            with stream:
+                # Model loaders may emit megabytes before the first newline.
+                while chunk := stream.read1(8192):
+                    self._tail = (self._tail + chunk)[-4096:]
+        except OSError:
+            pass
+
+    def stop(self) -> None:
+        try:
+            if self.proc.poll() is None:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait(timeout=2.0)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        # The reader owns the pipe. A descendant may still hold the write end.
+        self._reader.join(timeout=1.0)
+
+    def error_tail(self) -> str:
+        return self._tail.decode("utf-8", errors="ignore").strip()[-240:]
 
 
 class ManagedLocalVlmServer:
@@ -224,7 +269,7 @@ class ManagedLocalVlmServer:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._process: subprocess.Popen[bytes] | None = None
+        self._process: _ManagedEngineProcess | None = None
         self._port: int = 0
         self._model_path: Path | None = None
         self._model_name: str = ""
@@ -235,7 +280,7 @@ class ManagedLocalVlmServer:
     @property
     def is_running(self) -> bool:
         with self._lock:
-            return self._process is not None and self._process.poll() is None
+            return self._process is not None and self._process.proc.poll() is None
 
     @property
     def base_url(self) -> str:
@@ -264,30 +309,10 @@ class ManagedLocalVlmServer:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             return int(sock.getsockname()[1])
 
-    @staticmethod
-    def _terminate_proc(proc: subprocess.Popen[bytes] | None) -> None:
-        if proc is None:
-            return
-        try:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3.0)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=2.0)
-        except OSError:
-            pass
-        try:
-            if proc.stderr is not None:
-                proc.stderr.close()
-        except OSError:
-            pass
-
     def stop(self) -> bool:
         with self._lock:
-            proc = self._process
-            was_running = proc is not None and proc.poll() is None
+            engine = self._process
+            was_running = self.is_running
             self._process = None
             self._port = 0
             self._model_path = None
@@ -295,7 +320,8 @@ class ManagedLocalVlmServer:
             self._backend_mode = ""
             self._engine_source = ""
             self._executable = None
-        self._terminate_proc(proc)
+        if engine is not None:
+            engine.stop()
         return was_running
 
     def _launch_and_wait(
@@ -311,8 +337,11 @@ class ManagedLocalVlmServer:
         pct_start: int,
         pct_end: int,
         stage_label: str,
-    ) -> tuple[subprocess.Popen[bytes] | None, int, str]:
-        port = self._allocate_loopback_port()
+    ) -> tuple[_ManagedEngineProcess | None, int, str]:
+        try:
+            port = self._allocate_loopback_port()
+        except OSError as exc:
+            return None, 0, f"无法分配本地推理端口：{exc}"
         cmd = [
             str(exe),
             "-m",
@@ -329,52 +358,43 @@ class ManagedLocalVlmServer:
         if model.mmproj_path is not None:
             cmd.extend(["--mmproj", str(model.mmproj_path)])
 
-        creationflags = 0
-        if os.name == "nt":
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
         try:
-            proc = subprocess.Popen(
-                cmd,
-                cwd=str(exe.parent),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                creationflags=creationflags,
-            )
+            engine = _ManagedEngineProcess(cmd)
         except OSError as exc:
             return None, 0, f"无法启动推理引擎：{exc}"
 
         deadline = time.monotonic() + max(5.0, float(timeout_s))
         url = f"http://127.0.0.1:{port}/health"
         t_start = time.monotonic()
-        with httpx.Client(timeout=1.8, trust_env=False) as client:
-            while time.monotonic() < deadline:
-                if cancel_check is not None and cancel_check():
-                    self._terminate_proc(proc)
-                    return None, 0, "CANCELLED"
-                if proc.poll() is not None:
-                    err_tail = ""
+        ready = False
+        try:
+            with httpx.Client(timeout=1.8, trust_env=False) as client:
+                while time.monotonic() < deadline:
+                    if cancel_check is not None and cancel_check():
+                        return None, 0, "CANCELLED"
+                    if engine.proc.poll() is not None:
+                        break
                     try:
-                        if proc.stderr is not None:
-                            err_tail = proc.stderr.read().decode("utf-8", errors="ignore").strip()[-240:]
-                    except OSError:
+                        resp = client.get(url)
+                    except httpx.HTTPError:
                         pass
-                    self._terminate_proc(proc)
-                    return None, 0, f"进程提前退出（代码 {proc.returncode}）：{err_tail or '无详细日志'}"
-                try:
-                    resp = client.get(url)
-                    if resp.status_code == 200:
-                        return proc, port, "ok"
-                except Exception:
-                    pass
-                if progress_callback is not None:
-                    frac = min(0.95, (time.monotonic() - t_start) / max(3.0, min(15.0, timeout_s)))
-                    pct = pct_start + int(round((pct_end - pct_start) * frac))
-                    progress_callback(pct, stage_label)
-                time.sleep(0.25)
-
-        self._terminate_proc(proc)
-        return None, 0, f"等待引擎就绪超时（>{timeout_s:.0f} s）"
+                    else:
+                        if resp.status_code == 200:
+                            if cancel_check is not None and cancel_check():
+                                return None, 0, "CANCELLED"
+                            ready = True
+                            return engine, port, "ok"
+                    if progress_callback is not None:
+                        frac = min(0.95, (time.monotonic() - t_start) / max(3.0, min(15.0, timeout_s)))
+                        pct = pct_start + int(round((pct_end - pct_start) * frac))
+                        progress_callback(pct, stage_label)
+                    time.sleep(0.25)
+                else:
+                    return None, 0, f"等待引擎就绪超时（>{timeout_s:.0f} s）"
+        finally:
+            if not ready:
+                engine.stop()
+        return None, 0, f"进程提前退出（代码 {engine.proc.returncode}）：{engine.error_tail() or '无详细日志'}"
 
     def start(
         self,
@@ -432,7 +452,7 @@ class ManagedLocalVlmServer:
         for mode, ngl, p0, p1, stage in attempts:
             if progress_callback is not None:
                 progress_callback(p0, stage)
-            proc, port, detail = self._launch_and_wait(
+            engine, port, detail = self._launch_and_wait(
                 exe=loc.executable,
                 model=model,
                 ngl=ngl,
@@ -445,11 +465,11 @@ class ManagedLocalVlmServer:
                 stage_label=stage,
             )
             if detail == "CANCELLED":
-                return ManagedVlmStartResult(ok=False, message="已中断启动本地托管 VLM 服务。")
-            if proc is not None and port > 0:
+                return ManagedVlmStartResult(ok=False, cancelled=True, message="已中断启动本地托管 VLM 服务。")
+            if engine is not None and port > 0:
                 elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
                 with self._lock:
-                    self._process = proc
+                    self._process = engine
                     self._port = port
                     self._model_path = model.model_path
                     self._model_name = model.name

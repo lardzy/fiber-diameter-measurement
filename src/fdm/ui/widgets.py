@@ -79,6 +79,36 @@ def _redirect_wheel_to_inspector_scroll(widget: QWidget, event) -> None:
     event.ignore()
 
 
+class ImageResolutionLabel(QLabel):
+    """Let ordinary image details wrap, but keep the slide viewport stable."""
+
+    def __init__(self, text: str, parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self.setWordWrap(True)
+
+    def set_info(self, text: str, *, slide: bool = False) -> None:
+        wrap = not slide
+        if self.wordWrap() != wrap:
+            self.setSizePolicy(
+                QSizePolicy.Policy.Ignored if slide else QSizePolicy.Policy.Preferred,
+                QSizePolicy.Policy.Fixed if slide else QSizePolicy.Policy.Preferred,
+            )
+            self.setWordWrap(wrap)
+        self.setToolTip(text if slide else "")
+        self.setText(text)
+
+    def paintEvent(self, event) -> None:
+        if self.wordWrap():
+            super().paintEvent(event)
+            return
+        rect = self.contentsRect()
+        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, rect.width())
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(rect, self.alignment(), text)
+        painter.end()
+
+
 class CollapsibleSection(QFrame):
     """Restrained, keyboard-accessible section with a persistent header."""
 

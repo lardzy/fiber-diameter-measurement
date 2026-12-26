@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt
 from PySide6.QtGui import QImage, QMouseEvent, QPalette, QWheelEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 from fdm.geometry import Point
@@ -150,11 +151,26 @@ class CanvasNavigatorWidgetTests(unittest.TestCase):
         )
         self.widget.mouseReleaseEvent(release)
 
-        self.assertGreaterEqual(len(emitted), 3)
+        self.assertEqual(len(emitted), 2)
         self.assertAlmostEqual(emitted[0].x, 600.0)
         self.assertAlmostEqual(emitted[0].y, 450.0)
         self.assertAlmostEqual(emitted[-1].x, 1100.0)
         self.assertAlmostEqual(emitted[-1].y, 700.0)
+
+    def test_click_targets_once_per_gesture_and_release_can_supply_last_point(self) -> None:
+        self.widget.set_viewport_snapshot(_snapshot())
+        emitted: list[Point] = []
+        self.widget.centerRequested.connect(emitted.append)
+        start = self.widget.content_rect().center().toPoint()
+        end = start + QPoint(12, 8)
+        first = self.widget.map_widget_point_to_image(start)
+        last = self.widget.map_widget_point_to_image(end)
+        QTest.mouseClick(self.widget, Qt.MouseButton.LeftButton, pos=start)
+        self.assertEqual(emitted, [first])
+        QTest.mousePress(self.widget, Qt.MouseButton.LeftButton, pos=start)
+        self.assertEqual(emitted, [first, first])
+        QTest.mouseRelease(self.widget, Qt.MouseButton.LeftButton, pos=end)
+        self.assertEqual(emitted, [first, first, last])
 
     def test_wheel_is_consumed_without_navigation_or_thumbnail_change(self) -> None:
         self.widget.set_viewport_snapshot(_snapshot())

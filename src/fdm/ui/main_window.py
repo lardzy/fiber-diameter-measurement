@@ -546,6 +546,7 @@ from fdm.ui.widgets import (
     FiberGroupListItemWidget,
     FiberGroupListWidget,
     FlowLayout,
+    ImageResolutionLabel,
     MeasurementToolStrip,
     NoWheelComboBox,
     NoWheelSpinBox,
@@ -2131,7 +2132,7 @@ class MainWindow(QMainWindow):
         self._microview_preview_host: MicroviewPreviewHost | None = None
         self._microview_preview_scroll: QScrollArea | None = None
         self._preview_status_label: QLabel | None = None
-        self._image_resolution_label: QLabel | None = None
+        self._image_resolution_label: ImageResolutionLabel | None = None
         self._digital_slide_boundary_label: QLabel | None = None
         self._calibration_bar: MeasurementCalibrationBar | None = None
         self._calibration_manager: CalibrationManagerDialog | None = None
@@ -5344,8 +5345,7 @@ class MainWindow(QMainWindow):
         self._preview_inline_status.addPermanentWidget(self._preview_resolution_label)
         preview_layout.addWidget(self._preview_inline_status)
         self.statusBar().messageChanged.connect(self._route_acquisition_status)
-        self._image_resolution_label = QLabel("像素尺寸: -")
-        self._image_resolution_label.setWordWrap(True)
+        self._image_resolution_label = ImageResolutionLabel("像素尺寸: -")
         self._image_resolution_label.setStyleSheet("padding: 6px 2px 0 2px;")
         self._digital_slide_boundary_label = QLabel()
         self._digital_slide_boundary_label.setObjectName("digitalSlideBoundaryFeedback")
@@ -14162,29 +14162,30 @@ class MainWindow(QMainWindow):
         self._update_digital_slide_boundary_label(document)
         if self._image_resolution_label is None:
             return
-        self._image_resolution_label.setStyleSheet(f"color: {self._status_color('muted')}; padding: 6px 2px 0 2px;")
+        style = f"color: {self._status_color('muted')}; padding: 6px 2px 0 2px;"
+        if self._image_resolution_label.styleSheet() != style:
+            self._image_resolution_label.setStyleSheet(style)
         if self._preview_active:
             resolution = self._capture_manager.preview_resolution()
             if resolution is None:
-                self._image_resolution_label.setText("实时预览分辨率: -")
+                self._image_resolution_label.set_info("实时预览分辨率: -")
             else:
-                self._image_resolution_label.setText(f"实时预览分辨率: {resolution[0]} x {resolution[1]} px")
+                self._image_resolution_label.set_info(f"实时预览分辨率: {resolution[0]} x {resolution[1]} px")
             return
         target_document = document or self.current_document()
         if target_document is None:
-            self._image_resolution_label.setText("像素尺寸: -")
+            self._image_resolution_label.set_info("像素尺寸: -")
             return
         if target_document.is_digital_slide():
             width_px, height_px = target_document.image_size
             canvas = self._canvases.get(target_document.id)
-            view_text = ""
+            parts = []
             if isinstance(canvas, DigitalSlideCanvas):
                 origin = canvas.viewport_origin()
-                view_text = (
-                    f"    |    视场: X={int(origin.x)}, Y={int(origin.y)}, {canvas.focus_label()}"
-                    f"    |    移动: {canvas.navigation_mode_label()}"
-                )
-            self._image_resolution_label.setText(f"数字化切片: {width_px} x {height_px} px{view_text}")
+                parts.append(f"视场: X={int(origin.x)}, Y={int(origin.y)}, {canvas.focus_label()}")
+                parts.append(f"移动: {canvas.navigation_mode_label()}")
+            parts.append(f"数字化切片: {width_px} x {height_px} px")
+            self._image_resolution_label.set_info("  |  ".join(parts), slide=True)
             return
         width_px, height_px = target_document.image_size
         parts = [f"像素尺寸: {width_px} x {height_px} px"]
@@ -14193,7 +14194,7 @@ class MainWindow(QMainWindow):
             width_unit = self._format_dimension_value(calibration.px_to_unit(width_px))
             height_unit = self._format_dimension_value(calibration.px_to_unit(height_px, axis="y"))
             parts.append(f"实际尺寸: {width_unit} x {height_unit} {calibration.unit}")
-        self._image_resolution_label.setText("    |    ".join(parts))
+        self._image_resolution_label.set_info("    |    ".join(parts))
 
     def _update_digital_slide_boundary_label(self, document: ImageDocument | None = None) -> None:
         label = self._digital_slide_boundary_label
@@ -14207,9 +14208,9 @@ class MainWindow(QMainWindow):
         # A boundary must not rewrap the info row and resize the slide camera.
         label.setFixedWidth(label.fontMetrics().horizontalAdvance("已到切片左右下边界 ↘") + 12)
         label.setFixedHeight(label.fontMetrics().height() + 8)
-        label.setStyleSheet(
-            f"color: {digital_slide_boundary_color(self.palette()).name()}; padding: 6px 2px 0 2px;"
-        )
+        style = f"color: {digital_slide_boundary_color(self.palette()).name()}; padding: 6px 2px 0 2px;"
+        if label.styleSheet() != style:
+            label.setStyleSheet(style)
         label.setText(canvas.boundary_feedback_text() if visible else "")
         label.setVisible(visible)
 
@@ -16101,7 +16102,7 @@ class MainWindow(QMainWindow):
         else:
             detail = f"{source} px"
         self._preview_status_label.setText(f"正在预览: {camera}  ({detail})")
-        self._image_resolution_label.setText(f"实时预览: {detail}")
+        self._image_resolution_label.set_info(f"实时预览: {detail}")
         self._preview_resolution_label.setText(f"{source} px")
 
     def _clear_preview_surface_state(self) -> None:

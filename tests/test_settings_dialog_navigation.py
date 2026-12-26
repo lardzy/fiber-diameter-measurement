@@ -3,14 +3,16 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 try:
-    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtCore import QPoint, QPointF, QRect, Qt
     from PySide6.QtGui import QWheelEvent
     from PySide6.QtWidgets import (
         QApplication,
@@ -371,9 +373,65 @@ class SettingsDialogNavigationTests(unittest.TestCase):
             dialog.show()
             self.app.processEvents()
             available = dialog.screen().availableGeometry()
-            self.assertEqual(dialog.width(), max(1, min(900, available.width() - 32)))
-            self.assertEqual(dialog.height(), max(1, min(640, available.height() - 32)))
+            frame = dialog.frameGeometry()
+            self.assertTrue(available.contains(frame), frame)
+            decoration = frame.size() - dialog.size()
+            self.assertEqual(dialog.width(), min(900, available.width() - max(32, decoration.width() + 8)))
+            self.assertEqual(dialog.height(), min(640, available.height() - max(32, decoration.height() + 8)))
             self.assertGreaterEqual(dialog.button_box.y(), dialog._settings_pages.y())  # noqa: SLF001
+        finally:
+            dialog.close()
+
+    def test_large_font_on_narrow_screen_keeps_all_trial_controls_reachable(self) -> None:
+        dialog = SettingsDialog(AppSettings(), document=None)
+        try:
+            font = dialog.font()
+            font.setPixelSize(24)
+            dialog.setFont(font)
+            dialog.select_page("trial")
+            available = QRect(0, 0, 683, 512)
+            screen = SimpleNamespace(availableGeometry=lambda: available)
+            with patch.object(dialog, "screen", return_value=screen):
+                dialog.show()
+                self.app.processEvents()
+            self.assertTrue(available.contains(dialog.frameGeometry()), dialog.frameGeometry())
+            tabs = dialog._trial_settings_widget.tabs
+            for index in range(tabs.count()):
+                tabs.setCurrentIndex(index)
+                self.app.processEvents()
+                page = tabs.currentWidget()
+                self.assertLessEqual(page.widget().width(), page.viewport().width(), tabs.tabText(index))
+        finally:
+            dialog.close()
+
+    def test_open_trial_directly_keeps_footer_visible_and_content_scrollable(self) -> None:
+        dialog = SettingsDialog(AppSettings(), document=None)
+        try:
+            font = dialog.font()
+            font.setPixelSize(18)
+            dialog.setFont(font)
+            dialog.select_trial_section("display")
+            # 1366 x 768 at 150% scaling, including the native window frame.
+            available = QRect(0, 0, 910, 512)
+            screen = SimpleNamespace(availableGeometry=lambda: available)
+            with patch.object(dialog, "screen", return_value=screen):
+                dialog.show()
+                self.app.processEvents()
+            self.assertTrue(available.contains(dialog.frameGeometry()), dialog.frameGeometry())
+            for button in dialog.button_box.buttons():
+                self.assertTrue(button.isVisible())
+                self.assertTrue(available.contains(button.mapToGlobal(button.rect().bottomRight())))
+            tabs = dialog._trial_settings_widget.tabs
+            scroll = tabs.currentWidget()
+            self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
+            scroll.ensureWidgetVisible(dialog._trial_settings_widget.controls["retention_seconds"])
+            self.assertGreater(scroll.verticalScrollBar().value(), 0)
+            manual_height = dialog.height() - 20
+            dialog.resize(dialog.width(), manual_height)
+            dialog.select_trial_section("templates")
+            self.app.processEvents()
+            self.assertEqual(dialog.height(), manual_height)
+            self.assertEqual(tabs.tabText(tabs.currentIndex()), "Excel 模板")
         finally:
             dialog.close()
 

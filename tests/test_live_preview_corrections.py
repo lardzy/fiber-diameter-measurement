@@ -78,16 +78,18 @@ def test_direction_switch_requires_new_field_and_preserves_history(workspace):
 def test_settings_tabs_fit_without_horizontal_scroll_or_hidden_fields(workspace):
     from fdm.ui.dialogs import SettingsDialog
     dialog = SettingsDialog(workspace.host._app_settings, document=None, parent=workspace.host)
-    dialog.select_page("trial")
-    dialog.resize(900, 620)
-    dialog.show()
-    QApplication.processEvents()
-    tabs = dialog._trial_settings_widget.tabs
-    assert tabs.count() == 3
-    assert workspace.workflow_tabs.count() == 3
-    assert not dialog.isAncestorOf(workspace.sample)
-    assert not dialog.isAncestorOf(workspace.sample_number)
     try:
+        dialog.select_page("trial")
+        dialog.show()
+        dialog.resize(900, 620)
+        QApplication.processEvents()
+        tabs = dialog._trial_settings_widget.tabs
+        assert [tabs.tabText(i) for i in range(tabs.count())] == [
+            "显示与标记", "测量与图片存档", "全图分析", "Excel 模板",
+        ]
+        assert workspace.workflow_tabs.count() == 3
+        assert not dialog.isAncestorOf(workspace.sample)
+        assert not dialog.isAncestorOf(workspace.sample_number)
         for index in range(tabs.count()):
             tabs.setCurrentIndex(index)
             QApplication.processEvents()

@@ -53,6 +53,7 @@ class CanvasNavigatorWidget(QWidget):
         self._source_image_key: tuple[int, int, int, int] | None = None
         self._navigator_enabled = True
         self._dragging = False
+        self._last_drag_center: Point | None = None
         self._hovered = False
         self._thumbnail_build_count = 0
         if parent is not None:
@@ -128,6 +129,7 @@ class CanvasNavigatorWidget(QWidget):
         self._source_image_key = None
         self._thumbnail = QImage()
         self._dragging = False
+        self._last_drag_center = None
         self.hide()
 
     def place_at_top_right(self, *, margin: int = 12) -> None:
@@ -308,6 +310,7 @@ class CanvasNavigatorWidget(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            self._last_drag_center = None
             self._dragging = self.content_rect().contains(event.position())
             if self._dragging:
                 self._emit_center_request(event.position())
@@ -323,6 +326,7 @@ class CanvasNavigatorWidget(QWidget):
         if event.button() == Qt.MouseButton.LeftButton and self._dragging:
             self._emit_center_request(event.position())
             self._dragging = False
+            self._last_drag_center = None
             self.update()
         event.accept()
 
@@ -352,7 +356,10 @@ class CanvasNavigatorWidget(QWidget):
 
     def _emit_center_request(self, widget_point: QPointF) -> None:
         image_point = self.map_widget_point_to_image(widget_point)
-        if image_point is not None:
+        # A release can supply a new final position, or repeat the press/last
+        # move. Compare after clamping so dragging past an edge is stable too.
+        if image_point is not None and image_point != self._last_drag_center:
+            self._last_drag_center = image_point
             self.centerRequested.emit(image_point)
 
     def _sync_visibility(self) -> None:

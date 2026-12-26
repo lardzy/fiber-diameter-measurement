@@ -2138,10 +2138,20 @@ class SettingsDialog(QDialog):
             self.resize(900, 640)
             return
         available = screen.availableGeometry()
-        margin = 32
-        target_width = max(1, min(900, available.width() - margin))
-        target_height = max(1, min(640, available.height() - margin))
+        # The native title bar can exceed the usual 32 px allowance. Qt has
+        # already positioned the dialog using its smaller pre-show size.
+        frame = self.frameGeometry()
+        horizontal = max(32, frame.width() - self.width() + 8)
+        vertical = max(32, frame.height() - self.height() + 8)
+        target_width = max(1, min(900, available.width() - horizontal))
+        target_height = max(1, min(640, available.height() - vertical))
         self.resize(target_width, target_height)
+        frame = self.frameGeometry()
+        if not available.contains(frame):
+            self.move(
+                max(available.left(), min(frame.left(), available.right() + 1 - frame.width())),
+                max(available.top(), min(frame.top(), available.bottom() + 1 - frame.height())),
+            )
 
     def _settings_page_search_text(
         self,

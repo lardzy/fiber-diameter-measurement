@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 
 from fdm.services.optical_config import ALGORITHM_CHOICES, IMAGING_MODE_CHOICES
 from fdm.trial_preferences import TrialPreferences
-from fdm.ui.widgets import NoWheelComboBox, NoWheelDoubleSpinBox, NoWheelFontComboBox, NoWheelSpinBox
+from fdm.ui.widgets import FlowLayout, NoWheelComboBox, NoWheelDoubleSpinBox, NoWheelFontComboBox, NoWheelSpinBox
 
 
 class TrialFieldMappingDialog(QDialog):
@@ -143,7 +143,7 @@ class TrialTemplateSettings(QWidget):
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             self.labels[mode] = label
             body.addWidget(label)
-            row = QHBoxLayout()
+            row = FlowLayout()
             select = QPushButton("选择模板…", group)
             select.setObjectName("trialTemplateChoose_" + mode)
             select.clicked.connect(lambda checked=False, current=mode: self.choose(current))
@@ -156,7 +156,6 @@ class TrialTemplateSettings(QWidget):
             mapping.setObjectName("trialTemplateFields_" + mode)
             mapping.clicked.connect(lambda checked=False, current=mode: self.edit_fields(current))
             row.addWidget(mapping)
-            row.addStretch(1)
             body.addLayout(row)
             layout.addWidget(group)
         explanation = QLabel("模板中的新增报表页、初始可见状态、布局与公式完整保留。打开时不自动执行 CU 分组宏，也不改标准或组距。\n默认直接读取程序模板；历史个人副本保留在原位置，不再自动优先使用，可显式选择继续使用。\n更改须点“应用”或“确定”；“取消”不改变模板来源。", self)
@@ -287,9 +286,6 @@ class TrialSettingsPage(QWidget):
         self.controls = {}
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        note = QLabel("全局偏好：含量与直径试验共用。显示立即更新，测量参数用于之后开始的测量。", self)
-        note.setWordWrap(True)
-        outer.addWidget(note)
         self.tabs = QTabWidget(self)
         outer.addWidget(self.tabs, 1)
         display = self._page("显示与标记")
@@ -302,6 +298,9 @@ class TrialSettingsPage(QWidget):
         self._combo(form, "diameter_label", "直径试验文字", (("直径值与单位", "value"), ("测量编号", "number")))
         self._check(form, "label_background", "显示白色文字背景")
         self.font_combo = NoWheelFontComboBox(group)
+        # Let the editable font name shrink before the adjacent reset button
+        # is pushed outside the scroll area by a long installed font name.
+        self.font_combo.setMinimumWidth(120)
         self.font_combo.setObjectName("trialFontFamily")
         self.font_combo.setAccessibleName("试验标记字体")
         self.font_combo.setPlaceholderText("跟随应用字体")
@@ -365,9 +364,9 @@ class TrialSettingsPage(QWidget):
         self._check(analysis_form, "automatic", "视场稳定后自动分析")
         self._check(analysis_form, "visible", "显示候选标记")
         self._spin(analysis_form, "opacity", "候选不透明度", 20, 100, suffix=" %")
-        self._check(analysis_form, "ai_triage_enabled", "启用全图直径候选 AI 初筛与少样本预分类")
+        self._check(analysis_form, "ai_triage_enabled", "AI 初筛与少样本预分类")
         triage_hint = QLabel(
-            "默认关闭。开启后在全图分析完成时自动标记交叉桥接、气泡杂质、髓腔内壁与离焦虚影，"
+            "默认关闭。开启后对全图分析的直径候选自动标记交叉桥接、气泡杂质、髓腔内壁与离焦虚影，"
             "并结合已确认样本给出少样本材质建议（不修改原始直径，不按粗细裁剪分布）。",
             self,
         )
@@ -398,6 +397,9 @@ class TrialSettingsPage(QWidget):
         widget = QWidget(scroll)
         layout = QVBoxLayout(widget)
         layout.setContentsMargins(6, 8, 6, 8)
+        # Keep wrapping text inside the scroll area. Above the tabs it makes
+        # Qt propagate their full preferred height to the top-level dialog.
+        self._note(layout, "全局偏好：含量与直径试验共用。显示立即更新，测量参数用于之后开始的测量。")
         scroll.setWidget(widget)
         self.tabs.addTab(scroll, title)
         return layout

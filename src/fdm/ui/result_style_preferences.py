@@ -113,6 +113,9 @@ class ResultStylePreferences(QWidget):
         self.draft = canonical_draft(settings)
         layout = QVBoxLayout(self)
         form = QFormLayout()
+        # This page also contributes to the minimum width of hidden settings
+        # pages. Allow labels to move above their editors on narrow screens.
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.size_mode = NoWheelComboBox()
         for label, value in OverlayTextSizeSpace.DISPLAY_ITEMS:
             self.size_mode.addItem(label, value)
@@ -165,6 +168,7 @@ class ResultStylePreferences(QWidget):
         for key, label in items.items():
             combo.addItem(label, key)
         row = QFormLayout()
+        row.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         row.addRow("测量类型", combo)
         layout.addLayout(row)
         scroll = QScrollArea(page)

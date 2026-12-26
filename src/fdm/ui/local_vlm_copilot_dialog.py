@@ -386,8 +386,8 @@ class LocalVlmCopilotDialog(QDialog):
         worker.finishedStart.connect(self._on_start_finished)
         worker.finished.connect(self._on_start_thread_done)
         self._start_worker = worker
-        self._sync_managed_controls()
         worker.start()
+        self._sync_managed_controls()
 
     def cancel_managed_start(self) -> None:
         if self._is_starting():
@@ -430,6 +430,9 @@ class LocalVlmCopilotDialog(QDialog):
             self._enable_check.setChecked(True)
             self._conn_status_label.setStyleSheet("color: #34D399; font-weight: 600;")
             self._conn_status_label.setText(f"✓ {result.message}")
+        elif result.cancelled:
+            self._conn_status_label.setStyleSheet("")
+            self._conn_status_label.setText(result.message)
         else:
             self._conn_status_label.setStyleSheet("color: #F87171;")
             self._conn_status_label.setText(f"✕ {result.message}")
@@ -1065,8 +1068,8 @@ class LocalVlmRuntimeSettingsDialog(QDialog):
         worker.finishedStart.connect(self._on_start_finished)
         worker.finished.connect(self._on_start_thread_done)
         self._start_worker = worker
-        self._sync_managed_controls()
         worker.start()
+        self._sync_managed_controls()
 
     def cancel_managed_start(self) -> None:
         if self._is_starting():
@@ -1107,6 +1110,9 @@ class LocalVlmRuntimeSettingsDialog(QDialog):
             self._enable_check.setChecked(True)
             self._conn_status_label.setStyleSheet("color: #34D399; font-weight: 600;")
             self._conn_status_label.setText(f"✓ {result.message}")
+        elif result.cancelled:
+            self._conn_status_label.setStyleSheet("")
+            self._conn_status_label.setText(result.message)
         else:
             self._conn_status_label.setStyleSheet("color: #F87171;")
             self._conn_status_label.setText(f"✕ {result.message}")

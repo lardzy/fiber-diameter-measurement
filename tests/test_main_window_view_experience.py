@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -646,7 +646,7 @@ class MainWindowViewExperienceTests(unittest.TestCase):
         self.assertEqual(restored.text_layout.size_space, OverlayTextSizeSpace.SCREEN_PX)
         self.assertEqual(restored.text_layout.image_font_size_px, 8.0)
 
-    def test_digital_navigator_requests_are_debounced_to_latest_point(self) -> None:
+    def test_digital_navigator_moves_immediately_then_applies_latest_point(self) -> None:
         window = self._window()
         document = self._mount_document(window, name="navigator-debounce")
         ordinary_canvas = window._canvases[document.id]
@@ -663,15 +663,64 @@ class MainWindowViewExperienceTests(unittest.TestCase):
                         Point(float(index), float(index * 2)),
                     )
 
-                center.assert_not_called()
+                center.assert_called_once_with(Point(0.0, 0.0))
+                self.assertTrue(window._navigator_center_timer.isActive())
                 window._navigator_center_timer.stop()
                 window._apply_pending_navigator_center()
+                self.assertEqual(center.call_args_list, [call(Point(0.0, 0.0)), call(Point(19.0, 38.0))])
+                self.assertIsNone(window._pending_navigator_center)
 
-                center.assert_called_once_with(Point(19.0, 38.0))
+                # A late drag event must not recenter a different document.
+                window._on_canvas_navigator_center_requested(document.id, Point(40, 40))
+                window._on_canvas_navigator_center_requested(document.id, Point(50, 50))
+                window._navigator_center_timer.stop()
+                with patch.object(window, "current_document", return_value=None):
+                    window._apply_pending_navigator_center()
+                self.assertEqual(center.call_count, 3)
+                self.assertIsNone(window._pending_navigator_center)
         finally:
             window._canvases[document.id] = ordinary_canvas
             digital_canvas.close()
             digital_canvas.deleteLater()
+
+    def test_slide_info_never_resizes_native_view_when_coordinates_or_focus_grow(self) -> None:
+        window = self._window()
+        with TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "slide-info.fdmslide"
+            store = DigitalSlideStore.create(
+                path,
+                DigitalSlideManifest(
+                    version=1, width=1200, height=900,
+                    viewport_width=200, viewport_height=150, focus_levels=[0, 1],
+                ),
+            )
+            store.close()
+            window._add_digital_slide_document_from_path(path, document=None)
+            canvas = window.current_canvas()
+            label = window._image_resolution_label
+            font = label.font()
+            font.setPixelSize(24)
+            label.setFont(font)
+            label.setMaximumWidth(360)
+            canvas.fit_native_viewport()
+            canvas.center_on_image_point(Point(100, 75))
+            self._process_events()
+            self.assertIn("X=0, Y=0", label.text())
+            before = (label.height(), canvas.size(), canvas.view_zoom())
+            with patch.object(canvas, "focus_label", return_value="焦层=1（正在加载 焦层=2）"):
+                canvas.center_on_image_point(Point(1100, 825))
+                self._process_events()
+                self.assertIn("X=1000, Y=750", label.text())
+                self.assertIn("焦层=2", label.text())
+                self.assertFalse(label.wordWrap())
+                self.assertEqual(label.toolTip(), label.text())
+                self.assertEqual((label.height(), canvas.size(), canvas.view_zoom()), before)
+
+            self._mount_document(window, name="ordinary-after-slide")
+            self.assertTrue(label.wordWrap())
+            self.assertFalse(label.toolTip())
+            self.assertIn("像素尺寸", label.text())
+            window._reset_workspace()
 
     def test_canvas_focus_escape_and_f11_follow_fullscreen_priority(self) -> None:
         window = self._window()

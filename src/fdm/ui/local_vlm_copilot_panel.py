@@ -788,8 +788,8 @@ class LocalVlmCopilotPanel(QWidget):
         worker.finishedStart.connect(self._on_managed_start_finished)
         worker.finished.connect(self._on_managed_start_thread_done)
         self._start_worker = worker
-        self._sync_engine_status_bar()
         worker.start()
+        self._sync_engine_status_bar()
 
     def stop_managed_service(self) -> None:
         stopped = self._managed_server.stop()

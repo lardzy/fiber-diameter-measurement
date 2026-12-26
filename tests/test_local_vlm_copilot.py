@@ -10,8 +10,10 @@ import threading
 import cv2
 import numpy as np
 from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QLabel
 import pytest
 
+from fdm.services import local_vlm_copilot
 from fdm.services.local_vlm_copilot import (
     CopilotCancelledError,
     CopilotIntentKind,
@@ -330,12 +332,8 @@ def test_local_vlm_copilot_dialog_ui_and_signals(desktop_application) -> None:
     dlg.close()
 
 
-def test_managed_vlm_server_gpu_to_cpu_fallback_and_dialog_lifecycle(
-    desktop_application,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    del desktop_application
+@pytest.fixture
+def mock_llama_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     models_root = tmp_path / "ai-models"
     vlm_dir = models_root / "local-vlm" / "qwen3_2b_mock"
     vlm_dir.mkdir(parents=True)
@@ -344,19 +342,22 @@ def test_managed_vlm_server_gpu_to_cpu_fallback_and_dialog_lifecycle(
     model_file.write_bytes(b"mock-gguf")
     mmproj_file.write_bytes(b"mock-mmproj")
 
-    # Create a mock llama-server executable that fails under -ngl 99 (simulating missing GPU)
-    # and succeeds cleanly when retried with -ngl 0 (pure CPU fallback).
+    # Write more than a pipe can hold, even without a single line break.
     engine_dir = models_root / "vlm-engine"
     engine_dir.mkdir(parents=True)
     py_script = engine_dir / "mock_llama.py"
     py_script.write_text(
-        """import json, sys
+        """import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 args = sys.argv[1:]
 port = int(args[args.index("--port") + 1])
 ngl = int(args[args.index("-ngl") + 1])
-if ngl > 0:
-    sys.stderr.write("mock gpu init failed\\n")
+mode = os.environ.get("FDM_MOCK_LLAMA_MODE")
+sys.stderr.buffer.write(b"x" * 1048576)
+if mode == "wait":
+    time.sleep(30)
+if ngl > 0 or mode == "fail":
+    sys.stderr.write(f"mock init failed ngl={ngl}\\n")
     sys.exit(1)
 
 class H(BaseHTTPRequestHandler):
@@ -367,6 +368,7 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{"status":"ok"}')
         elif self.path == "/v1/models":
+            sys.stderr.buffer.write(b"y" * 1048576)
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -379,37 +381,73 @@ HTTPServer(("127.0.0.1", port), H).serve_forever()
 """,
         encoding="utf-8",
     )
-    fake_bin = engine_dir / "llama-server"
-    fake_bin.write_text(
-        f'#!/bin/sh\nexec {json.dumps(str(Path(sys.executable).absolute()))} {json.dumps(str(py_script))} "$@"\n',
-        encoding="utf-8",
-    )
-    fake_bin.chmod(0o755)
+    # Launch Python directly on both Windows and POSIX. No intermediary shell
+    # process can outlive the test or hold the engine's stderr pipe open.
+    fake_bin = Path(sys.executable).absolute()
     monkeypatch.setenv("FDM_LLAMA_SERVER_BIN", str(fake_bin))
+    monkeypatch.delenv("FDM_MOCK_LLAMA_MODE", raising=False)
 
     loc = find_llama_server_executable(models_root)
     assert loc is not None and loc.executable == fake_bin
 
+    real_engine = local_vlm_copilot._ManagedEngineProcess
+    attempts = []
+    engines = []
+
+    def launch(cmd):
+        assert Path(cmd[0]) == fake_bin
+        attempts.append(int(cmd[cmd.index("-ngl") + 1]))
+        engine = real_engine([cmd[0], str(py_script), *cmd[1:]])
+        engines.append(engine)
+        return engine
+
+    monkeypatch.setattr(local_vlm_copilot, "_ManagedEngineProcess", launch)
+    yield models_root, attempts
+    for engine in engines:
+        assert engine.proc.poll() is not None
+        assert engine.proc.stderr.closed
+        assert not engine._reader.is_alive()
+
+
+def test_managed_vlm_reports_unavailable_loopback_port(mock_llama_server, monkeypatch) -> None:
+    models_root, attempts = mock_llama_server
     server = ManagedLocalVlmServer()
+
+    def deny_port():
+        raise PermissionError("loopback denied")
+
+    monkeypatch.setattr(server, "_allocate_loopback_port", deny_port)
+    result = server.start(discover_local_vlm_models(models_root)[0], ai_models_dir=models_root)
+    assert not result.ok and not result.cancelled
+    assert "loopback denied" in result.message
+    assert not attempts and not server.is_running
+
+
+def test_managed_vlm_server_gpu_to_cpu_fallback_and_dialog_lifecycle(
+    desktop_application, mock_llama_server,
+) -> None:
+    models_root, attempts = mock_llama_server
+    server = ManagedLocalVlmServer()
+    dlg = LocalVlmCopilotDialog(
+        None,
+        image=_make_uneven_optical_image(),
+        config=LocalVlmConfig(enabled=False, base_url="http://127.0.0.1:8080"),
+        ai_models_dir=str(models_root),
+        managed_server=server,
+    )
     try:
-        dlg = LocalVlmCopilotDialog(
-            None,
-            image=_make_uneven_optical_image(),
-            config=LocalVlmConfig(enabled=False, base_url="http://127.0.0.1:8080"),
-            ai_models_dir=str(models_root),
-            managed_server=server,
-        )
         assert dlg._managed_toggle_btn.isEnabled() is True
         assert dlg._managed_toggle_btn.text() == "启动托管服务"
 
         dlg.start_managed_service()
         assert dlg.wait_for_managed_start(timeout_ms=15000) is True
         assert server.is_running is True
-        # Verified automatic GPU (-ngl 99) -> pure CPU (-ngl 0) fallback!
+        assert attempts == [99, 0]
         assert server.backend_mode == "cpu"
         assert dlg._managed_toggle_btn.text() == "停止托管服务"
         assert dlg._enable_check.isChecked() is True
         assert dlg.current_config().base_url == server.base_url
+        assert probe_vlm_connection(dlg.current_config()).reachable
 
         # Accepting dialog with "关闭时释放内存" checked stops server & doesn't leak ephemeral port
         dlg.accept()
@@ -418,7 +456,71 @@ HTTPServer(("127.0.0.1", port), H).serve_forever()
         assert persisted.enabled is False
         assert persisted.base_url == "http://127.0.0.1:8080"
     finally:
+        dlg.cancel_managed_start()
+        dlg.wait_for_managed_start(timeout_ms=5000)
         server.stop()
+
+
+@pytest.mark.parametrize("dialog_type", [LocalVlmCopilotDialog, LocalVlmRuntimeSettingsDialog])
+def test_managed_vlm_dialog_can_interrupt_start(desktop_application, mock_llama_server, monkeypatch, dialog_type):
+    models_root, attempts = mock_llama_server
+    monkeypatch.setenv("FDM_MOCK_LLAMA_MODE", "wait")
+    server = ManagedLocalVlmServer()
+    options = {"image": _make_uneven_optical_image()} if dialog_type is LocalVlmCopilotDialog else {}
+    dlg = dialog_type(None, config=LocalVlmConfig(), ai_models_dir=str(models_root), managed_server=server, **options)
+    try:
+        dlg.start_managed_service()
+        assert dlg._managed_toggle_btn.text() == "中断启动"
+        dlg._managed_toggle_btn.click()
+        assert dlg.wait_for_managed_start(timeout_ms=5000)
+        assert dlg._last_start_result.cancelled and attempts == [99]
+        assert dlg._conn_status_label.text() == dlg._last_start_result.message
+        assert dlg._managed_toggle_btn.text() == "启动托管服务"
+    finally:
+        dlg.close()
+        server.stop()
+
+
+@pytest.mark.parametrize("mode", ["fail", "wait"])
+def test_managed_vlm_panel_reports_failure_and_cancellation(
+    desktop_application, mock_llama_server, monkeypatch, mode,
+) -> None:
+    models_root, attempts = mock_llama_server
+    monkeypatch.setenv("FDM_MOCK_LLAMA_MODE", mode)
+    server = ManagedLocalVlmServer()
+    config = LocalVlmConfig(enabled=False)
+    panel = LocalVlmCopilotPanel(
+        None, config=config, ai_models_dir=str(models_root), managed_server=server,
+    )
+    try:
+        panel.start_managed_service()
+        if mode == "wait":
+            assert panel._engine_toggle_btn.text() == "中断"
+            panel._engine_toggle_btn.click()
+        assert panel.wait_for_idle(timeout_ms=15000)
+        result = panel._last_start_result
+        assert result is not None and not result.ok
+        assert result.cancelled == (mode == "wait")
+        assert not server.is_running
+        assert panel.persisted_config() == config
+        assert panel._engine_toggle_btn.text() == "启动"
+        assert panel.card_count() == 1
+        notice = panel._card_widgets[-1]
+        assert notice.findChild(QLabel).text() == result.message
+        if mode == "wait":
+            assert attempts == [99]
+            assert notice.property("statusTone") == "info"
+            assert "已中断" in result.message
+        else:
+            assert attempts == [99, 0]
+            assert notice.property("statusTone") == "error"
+            assert result.message.endswith("mock init failed ngl=0")
+            assert len(result.message) < 320
+    finally:
+        panel.cancel_active_task()
+        panel.wait_for_idle(timeout_ms=5000)
+        server.stop()
+        panel.close()
 
 
 def test_intent_router_general_qa_cancellation_and_scale_bar_bridge() -> None:
