@@ -901,6 +901,7 @@ class AppSettings:
     digital_slide_dynamic_focus_overview_enabled: bool = True
     digital_slide_smooth_navigation_enabled: bool = True
     digital_slide_shift_navigation_enabled: bool = False
+    digital_slide_loupe_factor: int = 3
     digital_slide_remember_view_adjustments: bool = False
     digital_slide_view_brightness: int = 0
     digital_slide_view_exposure_tenths: int = 0
@@ -1205,6 +1206,9 @@ class AppSettings:
         )
         normalized.digital_slide_shift_navigation_enabled = bool(
             self.digital_slide_shift_navigation_enabled
+        )
+        normalized.digital_slide_loupe_factor = (
+            int(self.digital_slide_loupe_factor) if self.digital_slide_loupe_factor in (2, 3, 4) else 3
         )
         normalized.digital_slide_remember_view_adjustments = (
             self.digital_slide_remember_view_adjustments is True
@@ -1829,6 +1833,7 @@ class AppSettings:
             "digital_slide_dynamic_focus_overview_enabled": normalized.digital_slide_dynamic_focus_overview_enabled,
             "digital_slide_smooth_navigation_enabled": normalized.digital_slide_smooth_navigation_enabled,
             "digital_slide_shift_navigation_enabled": normalized.digital_slide_shift_navigation_enabled,
+            "digital_slide_loupe_factor": normalized.digital_slide_loupe_factor,
             "digital_slide_remember_view_adjustments": normalized.digital_slide_remember_view_adjustments,
             "digital_slide_view_brightness": normalized.digital_slide_view_brightness,
             "digital_slide_view_exposure_tenths": normalized.digital_slide_view_exposure_tenths,
@@ -2335,6 +2340,9 @@ class AppSettings:
                 "digital_slide_shift_navigation_enabled",
                 settings.digital_slide_shift_navigation_enabled,
             )
+        )
+        settings.digital_slide_loupe_factor = payload.get(
+            "digital_slide_loupe_factor", settings.digital_slide_loupe_factor
         )
         settings.digital_slide_remember_view_adjustments = (
             payload.get("digital_slide_remember_view_adjustments") is True

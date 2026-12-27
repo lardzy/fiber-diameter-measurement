@@ -12,7 +12,7 @@ from fdm.settings import AppThemeMode, normalize_theme_mode
 _SYSTEM_THEME_CACHE: dict[int, tuple[str, QPalette]] = {}
 _THEME_CACHE_PROPERTY = "fdmAppliedThemeMode"
 _THEME_STYLE_REVISION_PROPERTY = "fdmThemeStyleRevision"
-_THEME_STYLE_REVISION = 7
+_THEME_STYLE_REVISION = 8
 _RESOLVED_THEME_PROPERTY = "fdmResolvedThemeMode"
 _BASE_STYLE_PROPERTY = "fdmBaseWidgetStyle"
 
@@ -340,6 +340,14 @@ def build_application_stylesheet() -> str:
             padding: 2px 8px;
             border: 1px solid transparent;
             border-radius: 6px;
+        }
+        /* QTabWidget limits its corner widget to the height of the tab strip. */
+        QWidget#documentViewControls > QToolButton {
+            min-height: 23px;
+            padding: 1px 8px;
+        }
+        QWidget#documentViewControls > QToolButton::menu-indicator {
+            subcontrol-position: center right;
         }
         QToolButton#calibrationAutoDetectButton {
             min-height: 30px;

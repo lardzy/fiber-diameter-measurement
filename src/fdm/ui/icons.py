@@ -667,6 +667,17 @@ def _draw_direction(dx: float, dy: float) -> Callable[[QPainter, QColor, QRectF]
     return draw
 
 
+def _draw_slide_loupe(painter: QPainter, color: QColor, rect: QRectF) -> None:
+    painter.setPen(_pen(color, 1.6))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    center = rect.center() - QPointF(1.7, 1.7)
+    painter.drawEllipse(center, 5.55, 5.55)
+    painter.drawLine(center - QPointF(2.5, 0), center + QPointF(2.5, 0))
+    painter.drawLine(center - QPointF(0, 2.5), center + QPointF(0, 2.5))
+    painter.setPen(_pen(color, 2.1))
+    painter.drawLine(center + QPointF(4, 4), rect.bottomRight() - QPointF(1, 1))
+
+
 def _draw_display_adjustments(painter: QPainter, color: QColor, rect: QRectF) -> None:
     """A sun remains legible at toolbar size and at fractional display scales."""
     center = rect.center()
@@ -728,6 +739,7 @@ def _draw_more(painter: QPainter, color: QColor, rect: QRectF) -> None:
 _FALLBACK_BUILDERS: dict[str, Callable[[QPainter, QColor, QRectF], None]] = {
     "more": _draw_more,
     "display_adjustments": _draw_display_adjustments,
+    "slide_loupe": _draw_slide_loupe,
     "switch_camera_source": _draw_source_switch(slide=False),
     "switch_slide_source": _draw_source_switch(slide=True),
     "select": _draw_select,

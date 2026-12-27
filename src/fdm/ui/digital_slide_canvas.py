@@ -75,6 +75,7 @@ _NATIVE_NAVIGATION_HANDOFF_OVERLAP = 0.5
 _DISPLAY_FRAME_CACHE_LIMIT = 8
 _DISPLAY_FRAME_CACHE_BYTES = 96 * 1024 * 1024
 _VECTOR_MEASUREMENT_TOOLS = {"manual", "snap", "continuous_manual"}
+LARGE_AREA_BROWSE_NOTICE = "大范围浏览模式：放大到单视场后可测量"
 
 
 def digital_slide_boundary_color(palette: QPalette) -> QColor:
@@ -130,6 +131,7 @@ class DigitalSlideCanvas(DocumentCanvas):
     boundaryFeedbackChanged = Signal(str)
     _renderFrameReady = Signal(object)
     _renderFrameFailed = Signal(object)
+    _loupeResult = Signal(object)
     _professionalSourceRevisionReady = Signal(object)
 
     def __init__(self, parent=None) -> None:
@@ -145,6 +147,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._professionalSourceRevisionReady.connect(self._on_professional_source_revision)
         self._viewport_origin = Point(0.0, 0.0)
         self._browse_center = Point(0.0, 0.0)
+        self._pan_content_rect = QRectF()
         self._browse_view_restored = False
         self._view_generation = 0
         self._render_frame: DigitalSlideRenderFrame | None = None
@@ -204,6 +207,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._initial_fit_pending = False
         self._initial_fit_done = False
         self._initial_fit_attempts = 0
+        self._preparing_show = False
         self._navigation_mode = "smooth"
         self._shift_navigation_enabled = False
         self._smooth_nav_keys: set[int] = set()
@@ -541,18 +545,30 @@ class DigitalSlideCanvas(DocumentCanvas):
         super().hideEvent(event)
 
     def showEvent(self, event) -> None:
-        deferred = getattr(self, "_deferred_slide_document", None)
-        if deferred is not None:
-            adjustments = self.display_adjustments
-            self.set_slide_document(
-                *deferred, source_stat=self._render_source_stat,
-                source_identity=self._render_source_identity_override,
-            )
-            self.set_display_adjustments(*adjustments)
-        super().showEvent(event)
-        self._allow_viewport_buffer_retry()
-        if self._initial_fit_pending:
-            self._apply_initial_fit()
+        # Refitting can itself request a native frame. Batch these requests
+        # until layout settles: a later foreground preview could otherwise
+        # interrupt that frame while the canvas still considers it pending.
+        self._preparing_show = True
+        try:
+            deferred = getattr(self, "_deferred_slide_document", None)
+            if deferred is not None:
+                adjustments = self.display_adjustments
+                self.set_slide_document(
+                    *deferred, source_stat=self._render_source_stat,
+                    source_identity=self._render_source_identity_override,
+                )
+                self.set_display_adjustments(*adjustments)
+            super().showEvent(event)
+            self._allow_viewport_buffer_retry()
+            if self._initial_fit_pending:
+                self._apply_initial_fit()
+            # A viewport listener can relayout the host during a hidden
+            # tab's resize. Qt may coalesce the second resize. Apply the
+            # final bounds with the current mode, including restored views.
+            if self._slide_manifest is not None and self._pan_content_rect != self._content_rect():
+                self._sync_resized_view()
+        finally:
+            self._preparing_show = False
         self._start_renderer()
         self._request_presentation_preview()
         self._request_interactive_frames()
@@ -976,6 +992,7 @@ class DigitalSlideCanvas(DocumentCanvas):
 
     def _sync_pan_from_browse_center(self) -> None:
         content = self._content_rect()
+        self._pan_content_rect = content
         self._pan = Point(
             content.center().x() - self._browse_center.x * self._zoom,
             content.center().y() - self._browse_center.y * self._zoom,
@@ -1107,11 +1124,17 @@ class DigitalSlideCanvas(DocumentCanvas):
         def publish_result(frame: DigitalSlideRenderFrame) -> None:
             canvas = canvas_ref()
             if canvas is not None and is_qobject_valid(canvas):
+                if frame.purpose == "loupe":
+                    canvas._loupeResult.emit(frame)
+                    return
                 canvas._renderFrameReady.emit(frame)
 
         def publish_failure(failure: DigitalSlideRenderFailure) -> None:
             canvas = canvas_ref()
             if canvas is not None and is_qobject_valid(canvas):
+                if failure.purpose == "loupe":
+                    canvas._loupeResult.emit(failure)
+                    return
                 canvas._renderFrameFailed.emit(failure)
 
         cache_gib = max(
@@ -1235,6 +1258,8 @@ class DigitalSlideCanvas(DocumentCanvas):
         *,
         atomic_native_preview: bool = False,
     ) -> None:
+        if self._preparing_show:
+            return
         if self._restore_cached_final_frame():
             self._final_render_timer.stop()
             self._update_pixel_work_state()
@@ -1298,7 +1323,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._final_render_timer.start()
 
     def _request_presentation_preview(self, *, idle: bool = False) -> None:
-        if self._slide_manifest is None or not self.isVisible():
+        if self._preparing_show or self._slide_manifest is None or not self.isVisible():
             return
         cached = self._presentation_preview_cache.get(int(self._focus_index))
         if cached is not None:
@@ -2297,7 +2322,7 @@ class DigitalSlideCanvas(DocumentCanvas):
             reason = "未加载数字切片"
         elif self._zoom + _PIXEL_WORK_EPSILON < self._native_field_fit_zoom():
             enabled = False
-            reason = "大范围浏览模式：放大到单视场后可测量"
+            reason = LARGE_AREA_BROWSE_NOTICE
         elif self._native_frame_key != self._native_request_key():
             enabled = False
             reason = (
@@ -3216,9 +3241,16 @@ class DigitalSlideCanvas(DocumentCanvas):
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(native_target)
-        if self._pixel_work_enabled or not self.large_area_browse_active():
-            painter.end()
-            return
+        if not self._pixel_work_enabled and self.large_area_browse_active():
+            self._paint_browse_notice(painter)
+        # Screen only. Do not include the lens in exported images, the
+        # measurement scene, or a retained frame during a focus transition.
+        loupe = getattr(self, "slide_loupe", None)
+        if loupe is not None:
+            loupe.paint(painter, event.region())
+        painter.end()
+
+    def _paint_browse_notice(self, painter: QPainter) -> None:
         # Keep the browse notice steady during short XY/Z handoffs. The
         # status bar still reports the displayed and requested focus.
         show_focus = self._waiting_for_focus() and (
@@ -3243,6 +3275,9 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._clear_boundary_feedback()
         self._painted_layers = ()
         QWidget.resizeEvent(self, event)
+        self._sync_resized_view()
+
+    def _sync_resized_view(self) -> None:
         if self._slide_manifest is None:
             return
         if self._zoom_mode is CanvasZoomMode.FIT:

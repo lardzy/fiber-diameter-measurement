@@ -585,11 +585,14 @@ class DigitalSlideRenderer:
         self._last_lod: dict[tuple[str, int], int] = {}
         self._condition = Condition()
         self._latest_warm: DigitalSlideRenderRequest | None = None
+        self._paused_warm: DigitalSlideRenderRequest | None = None
         self._idle_preview: DigitalSlideRenderRequest | None = None
         self._latest_probe: DigitalSlideRenderRequest | None = None
         self._latest_coarse: DigitalSlideRenderRequest | None = None
         self._latest_display: DigitalSlideRenderRequest | None = None
         self._latest_native: DigitalSlideRenderRequest | None = None
+        self._latest_loupe: DigitalSlideRenderRequest | None = None
+        self._loupe_id: int | None = None
         self._latest_overview: DigitalSlideRenderRequest | None = None
         self._active_request: DigitalSlideRenderRequest | None = None
         self._latest_generation = 0
@@ -629,7 +632,10 @@ class DigitalSlideRenderer:
                 return
             if request.generation < self._latest_generation:
                 return
-            self._advance_generation_locked(int(request.generation))
+            # A cursor sample follows the camera. It cannot invalidate a
+            # viewport request or occupy its queue slot.
+            if request.purpose != "loupe":
+                self._advance_generation_locked(int(request.generation))
             if request.purpose == "warm":
                 self._latest_warm = request
                 self._condition.notify()
@@ -645,12 +651,22 @@ class DigitalSlideRenderer:
                 self._latest_coarse = request
             elif request.purpose == "native":
                 self._latest_native = request
+            elif request.purpose == "loupe":
+                self._latest_loupe = request
+                self._loupe_id = request.request_id
             elif request.purpose == "overview":
                 self._latest_overview = request
             else:
                 self._latest_display = request
             self._submitted += 1
             self._condition.notify()
+
+    def cancel_loupe(self, request_id: int) -> None:
+        """Drop a pending sample or stop the active one between tiles."""
+        with self._condition:
+            if self._loupe_id == request_id:
+                self._latest_loupe = None
+                self._loupe_id = None
 
     def advance_generation(self, generation: int) -> None:
         """Cancel obsolete work even when the canvas hits its frame cache."""
@@ -701,6 +717,7 @@ class DigitalSlideRenderer:
             "_latest_coarse",
             "_latest_display",
             "_latest_native",
+            "_latest_loupe",
             "_latest_overview",
         ):
             pending = getattr(self, name)
@@ -716,6 +733,8 @@ class DigitalSlideRenderer:
             self._latest_coarse = None
             self._latest_display = None
             self._latest_native = None
+            self._latest_loupe = None
+            self._loupe_id = None
             self._latest_overview = None
             self._condition.notify_all()
         if self._thread.is_alive():
@@ -753,6 +772,8 @@ class DigitalSlideRenderer:
                 self._latest_display is not None
             ) + int(
                 self._latest_native is not None
+            ) + int(
+                self._latest_loupe is not None
             ) + int(self._latest_overview is not None) + int(self._idle_preview is not None)
             return DigitalSlideRendererStats(
                 submitted=self._submitted,
@@ -788,7 +809,7 @@ class DigitalSlideRenderer:
 
     def _take_request(self) -> DigitalSlideRenderRequest | None:
         order = ("_latest_probe", "_latest_coarse", "_latest_display", "_latest_native",
-                 "_latest_overview", "_latest_warm", "_idle_preview")
+                 "_latest_loupe", "_latest_overview", "_latest_warm", "_idle_preview")
         while True:
             with self._condition:
                 if self._closed:
@@ -891,7 +912,7 @@ class DigitalSlideRenderer:
                         self._last_preview_ms = float(frame.elapsed_ms)
                     elif request.purpose in {"coarse", "focus_preview"}:
                         self._last_coarse_ms = float(frame.elapsed_ms)
-                    else:
+                    elif request.purpose != "loupe":
                         self._last_final_ms = float(frame.elapsed_ms)
                 self._finish_request(request)
                 if request.uses_regions:
@@ -938,6 +959,8 @@ class DigitalSlideRenderer:
         with self._condition:
             if self._closed or request.generation < self._latest_generation:
                 return False
+            if request.purpose == "loupe":
+                return self._loupe_id == request.request_id
             latest = self._pending_for_purpose(request.purpose)
             return latest is None or latest.request_id <= request.request_id
 
@@ -990,9 +1013,18 @@ class DigitalSlideRenderer:
                 return False
             if request.generation < self._latest_generation:
                 return not self._nearby_pan_pending()
+            if request.purpose == "loupe":
+                if self._loupe_id != request.request_id:
+                    return True
+                if any((self._latest_probe, self._latest_coarse, self._latest_display, self._latest_native)):
+                    # Yield to the camera even within one generation. The
+                    # cursor may be stationary, so retain its latest request.
+                    self._latest_loupe = request
+                    return True
+                return False
             if request.purpose == "warm" or self._warming:
                 return any((self._latest_probe, self._latest_coarse, self._latest_display,
-                            self._latest_native, self._latest_warm))
+                            self._latest_native, self._latest_loupe, self._latest_warm))
             if request.purpose == "overview" and (
                 self._latest_probe is not None
                 or self._latest_coarse is not None
@@ -1865,6 +1897,8 @@ class DigitalSlideRenderer:
         self, store: DigitalSlideStore, request: DigitalSlideRenderRequest,
     ) -> None:
         self._warming = True
+        resumed = request is self._paused_warm
+        self._paused_warm = None
         try:
             request = replace(request, purpose="warm", preview_max_edge=0)
             moving = any(request.velocity_px_per_second) and not request.focus_direction
@@ -1897,7 +1931,9 @@ class DigitalSlideRenderer:
             # Replenish the Z window during the wheel gesture itself. Wait
             # for a pause before spending bandwidth on a new XY neighbourhood.
             focusing = bool(request.focus_direction and not request.browse)
-            if not focusing or combined:
+            # A cursor move isn't a new camera gesture. Restarting the idle
+            # wait on every sample starves adjacent Z planes at 60 Hz.
+            if not resumed and (not focusing or combined):
                 with self._condition:
                     if self._condition.wait_for(
                         lambda: self._should_cancel(request), timeout=.032 if moving or combined else .012
@@ -1937,6 +1973,14 @@ class DigitalSlideRenderer:
             self._preload_failures += 1
         finally:
             self._warming = False
+            # A local sample should interrupt, not discard, the camera's
+            # neighbouring field and focus preload. Already warm targets skip.
+            with self._condition:
+                if (self._latest_loupe is not None and self._latest_warm is None
+                        and request.generation == self._latest_generation
+                        and not any((self._latest_probe, self._latest_coarse,
+                                     self._latest_display, self._latest_native))):
+                    self._paused_warm = self._latest_warm = request
 
     def _prefetch(
         self,
@@ -1993,6 +2037,7 @@ class DigitalSlideRenderer:
                     or self._latest_coarse is not None
                     or self._latest_display is not None
                     or self._latest_native is not None
+                    or self._latest_loupe is not None
                     or self._closed
                     or request.generation < self._latest_generation
                 )

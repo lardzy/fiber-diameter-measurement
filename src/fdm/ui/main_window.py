@@ -78,6 +78,7 @@ from shiboken6 import isValid as is_qobject_valid
 from fdm.services.device_image_io import DEVICE_SUFFIXES
 from fdm.ui.device_import_dialog import DeviceImportDialog, LoadedDeviceChannel
 from fdm.ui.slide_brightness_control import SlideBrightnessButton, SlideBrightnessPopup
+from fdm.ui.slide_loupe import SlideLoupe
 from fdm import __version__
 from fdm.analysis_artifacts import (
     AnalysisArtifact,
@@ -366,7 +367,7 @@ from fdm.ui.construction_widgets import (
     construction_kind_label,
 )
 from fdm.ui.construction_rendering import draw_construction_entities
-from fdm.ui.digital_slide_canvas import DigitalSlideCanvas, digital_slide_boundary_color
+from fdm.ui.digital_slide_canvas import LARGE_AREA_BROWSE_NOTICE, DigitalSlideCanvas, digital_slide_boundary_color
 from fdm.ui.dataset_export_dialog import (
     DatasetDocumentOption,
     DatasetExportDialog,
@@ -1855,6 +1856,7 @@ class MainWindow(QMainWindow):
         self._display_adjustment_dialog: DisplayAdjustmentDialog | None = None
         self._display_adjustment_document_id: str | None = None
         self._slide_brightness_popup: SlideBrightnessPopup | None = None
+        self._active_loupe_document_id: str | None = None
         self._image_information_dialog: ImageInformationDialog | None = None
         self._threshold_adjustment_dialog: ThresholdAdjustmentDialog | None = None
         self._threshold_adjustment_document_id: str | None = None
@@ -2845,6 +2847,11 @@ class MainWindow(QMainWindow):
             self._open_slide_brightness_popup
         )
 
+        self.digital_slide_loupe_action = QAction("切片放大镜", self)
+        self.digital_slide_loupe_action.setIcon(themed_icon("slide_loupe"))
+        self.digital_slide_loupe_action.setCheckable(True)
+        self.digital_slide_loupe_action.toggled.connect(self._sync_slide_loupe_controls)
+
         self.actual_size_action = QAction("原始像素", self)
         self.actual_size_action.setIcon(themed_icon("actual_size", color="#E7ECEF"))
         self.actual_size_action.setToolTip(
@@ -3583,6 +3590,7 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self.fit_action)
         view_menu.addAction(self.digital_slide_native_fit_action)
         view_menu.addAction(self.digital_slide_brightness_action)
+        view_menu.addAction(self.digital_slide_loupe_action)
         view_menu.addAction(self.actual_size_action)
         view_menu.addAction(self.fullscreen_measurement_action)
         view_menu.addAction(self.digital_slide_smooth_navigation_action)
@@ -5246,7 +5254,7 @@ class MainWindow(QMainWindow):
         view_controls = QWidget(self.tab_widget)
         view_controls.setObjectName("documentViewControls")
         view_controls_layout = QHBoxLayout(view_controls)
-        view_controls_layout.setContentsMargins(4, 0, 4, 0)
+        view_controls_layout.setContentsMargins(4, 1, 4, 1)
         view_controls_layout.setSpacing(2)
         self._screen_labels_button = QToolButton(view_controls)
         self._screen_labels_button.setText("标签：全部")
@@ -5264,6 +5272,33 @@ class MainWindow(QMainWindow):
         self._slide_brightness_button.clicked.connect(self._open_slide_brightness_popup)
         self._slide_brightness_button.hide()
         view_controls_layout.addWidget(self._slide_brightness_button)
+        self._slide_loupe_button = QToolButton(view_controls)
+        self._slide_loupe_button.setObjectName("slideLoupeButton")
+        self._slide_loupe_button.setDefaultAction(self.digital_slide_loupe_action)
+        self._slide_loupe_button.setAccessibleName("切片放大镜")
+        self._slide_loupe_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self._slide_loupe_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self._slide_loupe_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._slide_loupe_button.setAutoRaise(True)
+        self._slide_loupe_button.setStyleSheet(
+            "QToolButton#slideLoupeButton { padding: 1px 21px 1px 5px; }"
+            "QToolButton#slideLoupeButton::menu-button { subcontrol-origin: padding; width: 16px;"
+            " border-left: 1px solid palette(mid); border-top-right-radius: 5px; border-bottom-right-radius: 5px; }"
+            "QToolButton#slideLoupeButton::menu-button:hover { background: palette(midlight); }"
+            "QToolButton#slideLoupeButton:checked { border-color: palette(highlight);"
+            " background: palette(alternate-base); color: palette(window-text); }"
+        )
+        loupe_menu = QMenu(self._slide_loupe_button)
+        self._slide_loupe_factors = QActionGroup(loupe_menu)
+        for factor in (2, 3, 4):
+            action = loupe_menu.addAction(f"{factor}×")
+            action.setData(factor)
+            action.setCheckable(True)
+            self._slide_loupe_factors.addAction(action)
+        self._slide_loupe_factors.triggered.connect(self._set_slide_loupe_factor)
+        self._slide_loupe_button.setMenu(loupe_menu)
+        self._slide_loupe_button.hide()
+        view_controls_layout.addWidget(self._slide_loupe_button)
         for action in (
             self.fit_action,
             self.digital_slide_native_fit_action,
@@ -6093,6 +6128,7 @@ class MainWindow(QMainWindow):
             self.export_template_action: "原始记录 报表 导出模板",
             self.export_overlay_action: "叠加图 结果图片 导出图片",
             self.digital_slide_brightness_action: "亮度 gamma 曝光 EV 记住 变亮 变暗 数字切片 显示",
+            self.digital_slide_loupe_action: "局部放大镜 观察原图 数字切片 Z / 斜杠",
             self.capture_preview_action: "实时 采集 相机 摄像头 预览 抓拍",
             self.live_experiment_action: "采集 试验 含量 纤维",
             self.diameter_experiment_action: "采集 试验 直径 测径",
@@ -6919,6 +6955,40 @@ class MainWindow(QMainWindow):
             "已生成 RGB 派生图片；三个灰度来源均保持不变。",
             6000,
         )
+
+    def _sync_slide_loupe_controls(self) -> None:
+        # Only measurement tabs own a loupe. Trial views share the slide canvas
+        # base class, but must never receive the button or temporary shortcuts.
+        canvas = self._current_digital_slide_canvas() if self._measurement_workspace_active() else None
+        loupe = getattr(canvas, "slide_loupe", None)
+        enabled = loupe is not None
+        previous = self._canvases.get(self._active_loupe_document_id)
+        factor = self._app_settings.digital_slide_loupe_factor
+        if previous is not None and previous is not canvas:
+            previous.slide_loupe.set_state(enabled=False, pinned=False, factor=factor)
+        self._active_loupe_document_id = canvas.document_id if enabled else None
+        action = self.digital_slide_loupe_action
+        action.setVisible(enabled)
+        action.setEnabled(enabled)
+        self._slide_loupe_button.setVisible(enabled)
+        self._slide_loupe_factors.setEnabled(enabled)
+        if not enabled:
+            return
+        for item in self._slide_loupe_factors.actions():
+            item.setChecked(item.data() == factor)
+        tip = f"切片放大镜 · {factor}×（最低为原图 100%）\n按住 Z 或 / 临时查看，单击持续开启或关闭，下拉选择倍率。"
+        action.setToolTip(tip)
+        self._slide_loupe_button.setAccessibleDescription(tip)
+        loupe.set_state(enabled=True, pinned=action.isChecked(), factor=factor)
+
+    def _set_slide_loupe_factor(self, action: QAction) -> None:
+        previous = self._app_settings.digital_slide_loupe_factor
+        factor = action.data()
+        if factor != previous and self.digital_slide_loupe_action.isEnabled():
+            self._app_settings.digital_slide_loupe_factor = factor
+            if not self._save_app_settings(context="切片放大镜"):
+                self._app_settings.digital_slide_loupe_factor = previous
+        self._sync_slide_loupe_controls()
 
     def _sync_slide_brightness_controls(self) -> None:
         canvas = self.current_canvas()
@@ -13778,6 +13848,8 @@ class MainWindow(QMainWindow):
         if event.type() in {QEvent.Type.KeyPress, QEvent.Type.KeyRelease}:
             canvas = self._digital_slide_canvas_for_window_key(watched, event)
             if canvas is not None:
+                if event.key() in SlideLoupe.HOLD_KEYS:
+                    return canvas.slide_loupe.handle_key(event)
                 if event.type() == QEvent.Type.KeyPress:
                     canvas.keyPressEvent(event)
                 else:
@@ -13800,7 +13872,7 @@ class MainWindow(QMainWindow):
         watched: object,
         event: object,
     ) -> DigitalSlideCanvas | None:
-        """Route viewer arrows before a side panel consumes them.
+        """Route viewer arrows and temporary magnification to the active slide.
 
         The canvas keeps ownership of the actual smooth/step implementation.
         This application event filter only widens the binding to the active
@@ -13809,7 +13881,8 @@ class MainWindow(QMainWindow):
         """
 
         key = getattr(event, "key", lambda: None)()
-        if key not in {
+        loupe_key = key in SlideLoupe.HOLD_KEYS
+        if not loupe_key and key not in {
             Qt.Key.Key_Left,
             Qt.Key.Key_Right,
             Qt.Key.Key_Up,
@@ -13817,10 +13890,18 @@ class MainWindow(QMainWindow):
         }:
             return None
         canvas = self._current_digital_slide_canvas()
-        if canvas is None or watched is canvas:
+        if canvas is None:
             return None
         event_type = getattr(event, "type", lambda: None)()
-        if event_type == QEvent.Type.KeyRelease and canvas.is_navigation_key_active(key):
+        if loupe_key:
+            loupe = getattr(canvas, "slide_loupe", None)
+            if loupe is None:
+                return None
+            if event_type == QEvent.Type.KeyRelease:
+                return canvas if loupe.is_key_held(key) else None
+        elif watched is canvas:
+            return None
+        elif event_type == QEvent.Type.KeyRelease and canvas.is_navigation_key_active(key):
             # Always terminate a held navigation gesture, even if focus moved
             # into a dialog/editor after the key press.
             return canvas
@@ -13830,17 +13911,15 @@ class MainWindow(QMainWindow):
             return None
         if not isinstance(watched, QWidget) or watched.window() is not self:
             return None
-        # On macOS Qt carries Cocoa's NumericPad flag on ordinary arrow keys.
-        # Ignore that platform detail while preserving Ctrl/Option/Cmd/Shift.
+        # Accept both the keypad slash and macOS arrows tagged as NumericPad.
         modifiers = getattr(
             event,
             "modifiers",
             lambda: Qt.KeyboardModifier.NoModifier,
         )() & ~Qt.KeyboardModifier.KeypadModifier
-        if modifiers not in {
-            Qt.KeyboardModifier.NoModifier,
-            Qt.KeyboardModifier.ShiftModifier,
-        }:
+        if modifiers != Qt.KeyboardModifier.NoModifier and (
+            loupe_key or modifiers != Qt.KeyboardModifier.ShiftModifier
+        ):
             return None
         focus_widget = QApplication.focusWidget() or watched
         if isinstance(
@@ -14775,6 +14854,8 @@ class MainWindow(QMainWindow):
         refresh_widget_theme(self)
         if hasattr(self, "digital_slide_brightness_action"):
             self.digital_slide_brightness_action.setIcon(themed_icon("display_adjustments"))
+        if hasattr(self, "digital_slide_loupe_action"):
+            self.digital_slide_loupe_action.setIcon(themed_icon("slide_loupe"))
 
     def _resolved_document_path(self, document: ImageDocument, *, project_path: str | Path | None = None) -> Path:
         return document.resolved_path(project_path or self._project_path)
@@ -21123,11 +21204,12 @@ class MainWindow(QMainWindow):
         self._document_order.insert(insert_index, target_document.id)
         self._canvases[target_document.id] = canvas
         self._slide_stores[target_document.id] = store
-        self._attach_canvas_navigator(
+        navigator = self._attach_canvas_navigator(
             target_document.id,
             canvas,
             source_image=None,
         )
+        canvas.slide_loupe = SlideLoupe(canvas, navigator)
 
         operation_phase("document.install_tab")
         tab_index = self.tab_widget.insertTab(insert_index, canvas, self._document_display_name(target_document))
@@ -21250,6 +21332,8 @@ class MainWindow(QMainWindow):
             isinstance(canvas, DigitalSlideCanvas)
             and canvas.large_area_browse_active()
         )
+        if is_current and not large_area_browse and self.statusBar().currentMessage() == LARGE_AREA_BROWSE_NOTICE:
+            self.statusBar().clearMessage()
         if not enabled:
             # Only the actual large-area browse mode suspends the user's tool.
             # Moving or changing focus at native scale also waits for a fresh
@@ -25684,6 +25768,9 @@ class MainWindow(QMainWindow):
             from fdm.services.metrology_service import clear_document_cache
             if canvas._document is not None:
                 clear_document_cache(canvas._document)
+        loupe = getattr(canvas, "slide_loupe", None)
+        if loupe is not None:
+            loupe.shutdown()
         shutdown = getattr(canvas, "shutdown", None)
         if callable(shutdown):
             shutdown()
@@ -26144,6 +26231,8 @@ class MainWindow(QMainWindow):
 
     def _on_tab_changed(self, index: int) -> None:
         active = self.current_canvas()
+        if not isinstance(active, DigitalSlideCanvas) and self.statusBar().currentMessage() == LARGE_AREA_BROWSE_NOTICE:
+            self.statusBar().clearMessage()
         for canvas in tuple(self._canvases.values()):
             if canvas is not active:
                 canvas.finish_text_edit()
@@ -28711,6 +28800,7 @@ class MainWindow(QMainWindow):
             measurement_active and isinstance(active_canvas, DigitalSlideCanvas) and not preview_active
         )
         self._sync_slide_brightness_controls()
+        self._sync_slide_loupe_controls()
         self.actual_size_action.setEnabled(has_document and not preview_active)
         fullscreen_active = bool(
             self._fullscreen_controller is not None
