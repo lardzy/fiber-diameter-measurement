@@ -116,8 +116,45 @@ class _SlideOverlayView:
         return QRectF((rect.x() - self.x) / self.zoom, (rect.y() - self.y) / self.zoom,
                       rect.width() / self.zoom, rect.height() / self.zoom)
 
+    def coverage_region(self, rects, content: QRectF) -> QRegion:
+        """Clip a progressive frame to decoded slide pixels in this view."""
+        region = QRegion()
+        bounds = content.toAlignedRect()
+        for x, y, width, height in rects:
+            rect = QRectF(self.x + x * self.zoom, self.y + y * self.zoom,
+                          width * self.zoom, height * self.zoom).toAlignedRect().intersected(bounds)
+            if not rect.isEmpty():
+                region |= QRegion(rect)
+        return region
+
+
+_SlideClip = QRegion | tuple[tuple[float, float, float, float], ...]
+
+
+@dataclass(slots=True)
+class _DisplayedSlideRaster:
+    """Replay one actual paint without advancing navigation or requesting pixels."""
+
+    view: _SlideOverlayView
+    content: QRectF
+    adjustments: tuple[int, int]
+    layers: tuple[tuple[QRectF, QImage], ...]
+    clips: dict[int, _SlideClip] | None
+    recording_image: QImage | None = None
+
+    def layer_clip(self, index: int) -> QRegion | None:
+        if self.clips is None:
+            return None
+        clip = self.clips.get(index)
+        if isinstance(clip, tuple):
+            # Unadjusted previews need no region for on-screen painting.
+            # Only build it when the recorder samples this particular paint.
+            clip = self.clips[index] = self.view.coverage_region(clip, self.content)
+        return clip
+
 
 class DigitalSlideCanvas(DocumentCanvas):
+    _recordable = False
     viewportChanged = Signal(int, int, int)
     focusChanged = Signal(int)
     navigationModeChanged = Signal(str)
@@ -160,6 +197,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._painted_layers: tuple[tuple[QRectF, QImage], ...] = ()
         self._painted_layers_view: _SlideOverlayView | None = None
         self._painted_overlay_view: _SlideOverlayView | None = None
+        self._displayed_raster: _DisplayedSlideRaster | None = None
         self._held_focus: int | None = None
         self._previous_render_frame: DigitalSlideRenderFrame | None = None
         self._coarse_render_frame: DigitalSlideRenderFrame | None = None
@@ -427,6 +465,7 @@ class DigitalSlideCanvas(DocumentCanvas):
 
     def shutdown(self) -> None:
         """Detach long-lived slide resources before the Qt widget is deleted."""
+        self._displayed_raster = None
         self._stop_professional_source_revision()
         self._reset_display_adjustments()
         self._clear_boundary_feedback()
@@ -511,6 +550,7 @@ class DigitalSlideCanvas(DocumentCanvas):
     def hideEvent(self, event) -> None:
         """Cancel navigation/buffer work when another document tab takes over."""
 
+        self._displayed_raster = None
         self._brightness_cache.clear()
         self._clear_boundary_feedback()
         self._smooth_nav_keys.clear()
@@ -2920,6 +2960,9 @@ class DigitalSlideCanvas(DocumentCanvas):
         return None
 
     def _draw_base_image(self, painter: QPainter) -> QRectF:
+        recordable = self._recordable
+        if recordable:
+            self._displayed_raster = None
         self._painted_overlay_view = None
         content = self._content_rect()
         if self._slide_manifest is None or content.isEmpty():
@@ -2942,9 +2985,15 @@ class DigitalSlideCanvas(DocumentCanvas):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         target = QRectF()
         layers = []
+        clips = None
         painted = None
 
-        def draw_image(destination: QRectF, image: QImage) -> None:
+        def draw_image(destination: QRectF, image: QImage, clip: _SlideClip | None = None) -> None:
+            nonlocal clips
+            if clip is not None and recordable:
+                if clips is None:
+                    clips = {}
+                clips[len(layers)] = clip
             layers.append((destination, image))
             self._brightness_cache.draw_image(
                 painter, destination, image, self._display_brightness, content,
@@ -2967,13 +3016,13 @@ class DigitalSlideCanvas(DocumentCanvas):
                     for region in neighbours:
                         if (region.focus_index == self._focus_index
                                 and region.image.cacheKey() != image.cacheKey()):
-                            draw_image(self._frame_target_rect(region), region.image)
+                            draw_image(self._frame_target_rect(region), region.image, fringe)
                 else:
                     # On an exact cache restore or atomic handoff only a
                     # subpixel margin is missing. Extend the edge underneath.
                     backing = QRectF(destination)
                     backing.moveCenter(content.center())
-                    draw_image(backing, image)
+                    draw_image(backing, image, fringe)
                 painter.restore()
             draw_image(destination, image)
 
@@ -3000,40 +3049,24 @@ class DigitalSlideCanvas(DocumentCanvas):
                 painter.drawImage(frame_target, frame.image)
                 target = frame_target
                 return
-            if coverage_only or (self.display_adjustments != (0, 0) and not frame.complete):
+            if coverage_only or (not frame.complete and self.display_adjustments != (0, 0)):
                 if not coverage_only:
-                    # Progressive frames contain synthetic backing pixels in
-                    # undecoded regions. Preserve those colors and apply the
-                    # display curve only where the renderer reports imagery.
+                    # Preserve the synthetic backing colors on screen and
+                    # apply the display curve only where pixels are decoded.
                     painter.drawImage(frame_target, frame.image)
                     target = frame_target
-                coverage_region = QRegion()
-                for left, top, coverage_width, coverage_height in frame.coverage_rects:
-                    coverage_top_left = self.image_to_widget(Point(left, top))
-                    coverage_target = QRectF(
-                        coverage_top_left.x(),
-                        coverage_top_left.y(),
-                        coverage_width * self._zoom,
-                        coverage_height * self._zoom,
-                    )
-                    coverage_rect = coverage_target.toAlignedRect().intersected(
-                        content.toAlignedRect()
-                    )
-                    if not coverage_rect.isEmpty():
-                        coverage_region = coverage_region.united(
-                            QRegion(coverage_rect)
-                        )
+                coverage_region = self._overlay_view(frame.focus_index).coverage_region(frame.coverage_rects, content)
                 if coverage_region.isEmpty():
                     return
                 painter.save()
                 painter.setClipRegion(coverage_region, Qt.ClipOperation.IntersectClip)
-                draw_image(frame_target, frame.image)
+                draw_image(frame_target, frame.image, coverage_region)
                 painter.restore()
             elif (not large_area and (allow_other_focus or frame.purpose == "focus_preview")
                     and frame.source_rect == self.native_viewport_rect().getRect()):
                 draw_native_field(frame_target, frame.image)
             else:
-                draw_image(frame_target, frame.image)
+                draw_image(frame_target, frame.image, None if frame.complete else frame.coverage_rects)
             if frame.complete and (painted is None or frame.quality == "final" and (
                 painted.quality != "final" or frame.image.sizeInBytes() > painted.image.sizeInBytes()
             )):
@@ -3181,14 +3214,21 @@ class DigitalSlideCanvas(DocumentCanvas):
             draw_frame(self._render_frame)
         # Real cached regions or a same-plane thumbnail can precede this
         # generation's first complete frame. A blank loading surface cannot.
+        # Share the navigation handoff's references. Measurement analysis
+        # never needs a recording snapshot or extra progressive clip work.
+        layer_refs = tuple(layers) if painted is not None or recordable else ()
         if layers:
             self._painted_overlay_view = overlay_view
+            if recordable and overlay_view is not None:
+                self._displayed_raster = _DisplayedSlideRaster(
+                    overlay_view, content, self.display_adjustments, layer_refs, clips
+                )
         if painted is not None and layers:
             # A mosaic can be the first paint of a new Z if XY changed after
             # delivery but before Qt repainted. Do not revert on the next tick.
             previous = self._painted_display
             self._painted_display = painted
-            self._painted_layers = tuple(layers)
+            self._painted_layers = layer_refs
             self._painted_layers_view = overlay_view
             if large_area and previous is not None and previous.focus_index != painted.focus_index:
                 QTimer.singleShot(0, self, self._notify_displayed_focus)
@@ -3273,6 +3313,7 @@ class DigitalSlideCanvas(DocumentCanvas):
 
     def resizeEvent(self, event) -> None:
         self._clear_boundary_feedback()
+        self._displayed_raster = None
         self._painted_layers = ()
         QWidget.resizeEvent(self, event)
         self._sync_resized_view()
@@ -3869,6 +3910,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         )
 
     def _invalidate_viewport_buffer(self) -> None:
+        self._displayed_raster = None
         self._after_paint_request = None
         self._latest_display_request_id += 1
         self._latest_native_request_id += 1

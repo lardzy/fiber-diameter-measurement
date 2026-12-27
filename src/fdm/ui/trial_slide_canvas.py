@@ -21,6 +21,9 @@ class TrialSlideCanvas(DigitalSlideCanvas):
     its result for candidate analysis, or the first press does so on demand.
     There is no full-frame pixel copy on navigation ticks.
     """
+
+    _recordable = True
+
     def __init__(self, owner, source_id, parent):
         super().__init__(parent)
         self.owner = owner
@@ -254,16 +257,25 @@ class TrialSlideCanvas(DigitalSlideCanvas):
             return
         painter = QPainter(self)
         try:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.save()
-            painter.setClipRect(self._content_rect())
-            self.marks.paint(painter, self, self._displayed_z, origin=self._overlay_origin,
-                             scale=self._overlay_scale)
-            self._draw_live(painter)
-            painter.restore()
+            self.paint_trial_marks(painter, publish_hits=True)
             self._draw_badge(painter)
         finally:
             painter.end()
+
+    def paint_trial_marks(self, painter, *, publish_hits=False):
+        """Keep video overlays on the displayed plane and out of input state."""
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.save()
+        try:
+            painter.setClipRect(self._content_rect(), Qt.ClipOperation.IntersectClip)
+            self.marks.paint(painter, self, self._displayed_z, origin=self._overlay_origin,
+                             scale=self._overlay_scale)
+            items = self._draw_live(painter)
+        finally:
+            painter.restore()
+        if publish_hits:
+            self.input._painted_candidates = tuple(items)
+            self.input._painted_candidate_batch = self.input._candidate_batch_identity()
 
     def _draw_badge(self, painter):
         if self.large_area_browse_active():
@@ -318,8 +330,7 @@ class TrialSlideCanvas(DigitalSlideCanvas):
                     painter.drawText(points[1], f"C{candidate.get('ordinal', j+1)}")
                     items.append(dict(start=points[0].toTuple(), end=points[1].toTuple(),
                                       candidate_id=cid, state=state))
-        helper._painted_candidates = tuple(items)
-        helper._painted_candidate_batch = helper._candidate_batch_identity()
+        return items
 
     def mousePressEvent(self, event):
         if self.input.layout_change_active:

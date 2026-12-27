@@ -5,6 +5,7 @@ import math
 import time
 import uuid
 from collections import OrderedDict
+from contextlib import contextmanager
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
@@ -65,6 +66,7 @@ class LiveMeasurementCanvas(QWidget):
         self._hovered_record_tooltip = ""
         self._annotation_cache_key = None
         self._annotation_layout_cache = OrderedDict()
+        self._recording_layout_cache = OrderedDict()
         self._label_placements = {}
         self._record_ordinals = {}
         self._next_record_ordinal = 1
@@ -113,6 +115,7 @@ class LiveMeasurementCanvas(QWidget):
         self.trial_preferences = preferences
         self._annotation_cache_key = None
         self._annotation_layout_cache.clear()
+        self._recording_layout_cache.clear()
         self._label_placements = {}
         self.update()
 
@@ -318,6 +321,7 @@ class LiveMeasurementCanvas(QWidget):
         self._next_record_ordinal = 1
         self._annotation_cache_key = None
         self._annotation_layout_cache.clear()
+        self._recording_layout_cache.clear()
         self._label_placements = {}
         self.update()
 
@@ -435,15 +439,16 @@ class LiveMeasurementCanvas(QWidget):
                                  number=number, material_name=name, diameter_um=record.diameter_um)
         return label, f"测量 #{number} · {name} · {record.diameter_um:.2f} μm"
 
-    def _overlay_items(self):
+    def _overlay_items(self, *, transform=None, overlays=None):
         """Snapshot overlay geometry in screen space; no source pixels are edited."""
-        scale, offset = self._transform()
+        scale, offset = self._transform() if transform is None else transform
         def point(value):
             return (value[0] * scale + offset[0], value[1] * scale + offset[1])
         items = []
         session = self.controller.session
         retention = getattr(self.controller, "selection_retention", None)
-        if retention is not None:
+        confirmed = overlays is None or "confirmed" in overlays
+        if confirmed and retention is not None:
             for mark in retention.visible_marks():
                 record = session.measurements.get(mark["record_id"])
                 if record is None:
@@ -453,7 +458,8 @@ class LiveMeasurementCanvas(QWidget):
                                   end=point(mark["end"]), label=label, tooltip=tooltip, kind="retained",
                                   color=category_color(session, record.operator_id, record.direction,
                                                        record.material_id), priority=-100))
-        for record_id in self.controller.current_records:
+        records = self.controller.current_records if confirmed else ()
+        for record_id in records:
             record = session.measurements.get(record_id)
             endpoints = getattr(record, "endpoints", None) if record else None
             if not endpoints or len(endpoints) != 2:
@@ -464,7 +470,7 @@ class LiveMeasurementCanvas(QWidget):
                               color=category_color(session, record.operator_id, record.direction, record.material_id),
                               priority=180 if record_id == self._hovered_record_id else
                                   120 if record_id == self.controller.current_records[-1] else 0))
-        if self._candidates_visible():
+        if (overlays is None or "candidates" in overlays) and self._candidates_visible():
             for index, candidate in enumerate(self.controller.candidates):
                 state = candidate.get("state", "available")
                 if state not in {"available", "confirming"} or candidate_is_folded(self.controller, candidate):
@@ -479,24 +485,26 @@ class LiveMeasurementCanvas(QWidget):
                                   label=label, kind="candidate", state=state, active=active,
                                   color="#006fb9" if active else "#dc9800",
                                   priority=200 if active else 60))
-        pending = [(intent, result, f"待确认 {index}") for index, (intent, result)
-                   in enumerate(self.controller.pending_classification, 1)]
-        request = self.controller._confirmation
-        if request and request["kind"] == "manual":
-            pending.extend((intent, result, "确认核验中") for intent, result in request["intents"])
-        for intent, result, prefix in pending:
-            items.append(dict(key="pending:" + intent.id, start=point(result["start"]),
-                              end=point(result["end"]), kind="pending", color="#a45300",
-                              label=f"{prefix} · #{intent.measurement_number or intent.id[:6]}（未入账）",
-                              priority=250))
+        if overlays is None or "pending" in overlays:
+            pending = [(intent, result, f"待确认 {index}") for index, (intent, result)
+                       in enumerate(self.controller.pending_classification, 1)]
+            request = self.controller._confirmation
+            if request and request["kind"] == "manual":
+                pending.extend((intent, result, "确认核验中") for intent, result in request["intents"])
+            for intent, result, prefix in pending:
+                items.append(dict(key="pending:" + intent.id, start=point(result["start"]),
+                                  end=point(result["end"]), kind="pending", color="#a45300",
+                                  label=f"{prefix} · #{intent.measurement_number or intent.id[:6]}（未入账）",
+                                  priority=250))
         protected = []
-        if self.controller.draft:
+        if self.controller.draft and (overlays is None or "draft" in overlays):
             start = self.controller.draft[1]
             protected.append((point(start), point(self.cursor_point or start)))
         return items, protected
 
-    def _arrange_labels(self, items, protected):
-        viewport = self._visible_viewport()
+    def _arrange_labels(self, items, protected, *, viewport=None):
+        if viewport is None:
+            viewport = self._visible_viewport()
         font = trial_label_font(self.trial_preferences, self.font())
         max_width = min(240., max(1., viewport.width() - 8.))
         annotations = []
@@ -578,22 +586,33 @@ class LiveMeasurementCanvas(QWidget):
         bounds = QRectF(*offset, width * scale, height * scale)
 
         def paint(painter, region):
-            # Use private copies for label numbering and layout. An offscreen
-            # paint must never publish candidate hits or advance presentation.
-            old_cache = self._annotation_layout_cache
-            old_ordinals = self._record_ordinals
-            old_layout = self._annotation_cache_key, self._label_placements, self._next_record_ordinal
-            self._annotation_layout_cache = old_cache.copy()
-            self._record_ordinals = old_ordinals.copy()
-            try:
+            with self._isolated_labels(self._annotation_layout_cache.copy()):
                 self._paint_frame(painter, scale, offset)
-            finally:
-                self._annotation_layout_cache = old_cache
-                self._record_ordinals = old_ordinals
-                self._annotation_cache_key, self._label_placements, self._next_record_ordinal = old_layout
 
         return render_view(self, bounds, paint, viewport=self._visible_viewport(),
                            background=QColor(semantic_colors(self.palette()).canvas))
+
+    @contextmanager
+    def _isolated_labels(self, layout_cache):
+        # Never publish new hover targets or advance on-screen numbering from
+        # an offscreen paint. Full-frame recordings have their own layout cache.
+        old_cache = self._annotation_layout_cache
+        old_ordinals = self._record_ordinals
+        old_layout = self._annotation_cache_key, self._label_placements, self._next_record_ordinal
+        self._annotation_layout_cache = layout_cache
+        self._record_ordinals = old_ordinals.copy()
+        try:
+            yield
+        finally:
+            self._annotation_layout_cache = old_cache
+            self._record_ordinals = old_ordinals
+            self._annotation_cache_key, self._label_placements, self._next_record_ordinal = old_layout
+
+    def paint_recording_marks(self, painter, overlays):
+        """Render selected camera layers in native sensor coordinates."""
+        with self._isolated_labels(self._recording_layout_cache):
+            items, protected = self._overlay_items(transform=(1., (0., 0.)), overlays=overlays)
+            self._paint_marks(painter, items, protected, QRectF(0., 0., *self.frame.size))
 
     def _paint_frame(self, painter, scale, offset):
         painter.save()
@@ -601,9 +620,12 @@ class LiveMeasurementCanvas(QWidget):
         painter.scale(scale, scale)
         painter.drawImage(QPointF(0, 0), self.image)
         painter.restore()
+        items, protected = self._overlay_items(transform=(scale, offset))
+        return self._paint_marks(painter, items, protected, self._visible_viewport())
+
+    def _paint_marks(self, painter, items, protected, viewport):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        items, protected = self._overlay_items()
-        placements = self._arrange_labels(items, protected)
+        placements = self._arrange_labels(items, protected, viewport=viewport)
         # Paint leaders first, geometry second, labels last. Label placement
         # protects every line and endpoint, including the unfinished gesture.
         for item in items:
@@ -660,7 +682,7 @@ class LiveMeasurementCanvas(QWidget):
             painter.drawLine(QPointF(*start), QPointF(*end))
             painter.drawEllipse(QPointF(*start), 3., 3.)
         label_font = trial_label_font(self.trial_preferences, self.font())
-        label_max_width = min(240., max(1., self._visible_viewport().width() - 8.))
+        label_max_width = min(240., max(1., viewport.width() - 8.))
         for item in items:
             placement = placements.get(item["key"])
             if placement is None:

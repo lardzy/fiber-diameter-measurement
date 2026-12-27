@@ -829,6 +829,9 @@ def _release_dependency_versions() -> dict[str, str]:
     versions = {"python": platform.python_version()}
     for distribution in (
         "PySide6",
+        "av",
+        *(("PyAudioWPatch",) if sys.platform == "win32" else ()),
+        *(("catap", "pyobjc-framework-AVFoundation") if sys.platform == "darwin" else ()),
         "numpy",
         "opencv-python",
         "scikit-image",

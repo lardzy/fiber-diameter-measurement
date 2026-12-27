@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter, sleep
@@ -193,6 +194,7 @@ class CaptureSessionManager(QObject):
         self._frame_generation: int | None = None
         self._source_frame_sequence = 0
         self._source_frame: PreviewFrameSnapshot | None = None
+        self._recent_frame_times = deque(maxlen=45)
         self._frame_delivery_pending = False
         self._preview_frames_coalesced = 0
         self._preview_frames_displayed = 0
@@ -572,6 +574,14 @@ class CaptureSessionManager(QObject):
                 frame.generation, frame.sequence, frame.received_at, QImage(frame.image), frame.handle
             )
 
+    def preview_rate(self) -> float | None:
+        """Measured camera delivery rate before GUI coalescing."""
+        with self._frame_lock:
+            samples = self._recent_frame_times
+            if len(samples) < 5 or samples[-1] <= samples[0]:
+                return None
+            return (len(samples) - 1) / (samples[-1] - samples[0])
+
     def preview_frame_stats(self) -> dict[str, int | float]:
         with self._frame_lock:
             frame = self._source_frame
@@ -589,6 +599,7 @@ class CaptureSessionManager(QObject):
             self._frame_generation = generation
             self._source_frame_sequence = 0
             self._source_frame = None
+            self._recent_frame_times.clear()
             self._frame_delivery_pending = False
             self._preview_frames_coalesced = 0
             self._preview_frames_displayed = 0
@@ -967,6 +978,7 @@ class CaptureSessionManager(QObject):
                 self._session_shape = shape
                 self._frame_identity_generation += 1
             received_at = handle.received_at if handle is not None else perf_counter()
+            self._recent_frame_times.append(received_at)
             self._source_frame_sequence += 1
             if handle is not None:
                 handle = FrameHandle("camera:" + self._active_device_id, self._frame_identity_generation,

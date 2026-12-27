@@ -69,6 +69,7 @@ class AcquisitionWorkbench(QWidget):
         row.addWidget(self.navigation)
         row.addStretch()
         self.device_status = QLabel("采集未启动", self)
+        self.device_status.setMinimumWidth(88)
         self.device_status.setMaximumWidth(280)
         row.addWidget(self.device_status)
         self.device_button = QPushButton("设备设置", self)
@@ -77,6 +78,9 @@ class AcquisitionWorkbench(QWidget):
         self.capture_button = QPushButton("开始采集", self)
         self.capture_button.clicked.connect(self.toggle_capture)
         row.addWidget(self.capture_button)
+        from fdm.ui.recording_controls import RecordingControls
+        self.recorder = RecordingControls(self)
+        row.addWidget(self.recorder)
         layout.addLayout(row)
         self.feedback = QLabel(self)
         self.feedback.setObjectName("acquisitionFeedback")
@@ -141,6 +145,8 @@ class AcquisitionWorkbench(QWidget):
         menu.addAction("恢复试验默认布局", self._reset_trial_layout)
         self.capture_page = capture_page
         self.pages.addWidget(capture_page)
+        from fdm.ui.preview_slides import PreviewSlides
+        self.preview_slides = PreviewSlides(self)
         self.loading_page = QWidget(self.pages)
         self.loading_page.setObjectName("acquisitionPageLoading")
         loading_layout = QVBoxLayout(self.loading_page)
@@ -180,6 +186,7 @@ class AcquisitionWorkbench(QWidget):
         manager = host._capture_manager
         manager.previewStateChanged.connect(self._preview_state_changed)
         manager.captureStateChanged.connect(self._capture_state_changed)
+        manager.activeDeviceLost.connect(self.recorder.camera_stopped)
         manager.devicesChanged.connect(self.refresh_capture_state)
         self.refresh_capture_state()
         self._refresh_icons()
@@ -252,9 +259,11 @@ class AcquisitionWorkbench(QWidget):
             tools = getattr(self.host, "_preview_view_controls", None)
             image = getattr(self.host, "_preview_display_stack", None)
         if tools is not None and image is not None:
-            reserved = (self.navigation.sizeHint().width() + self.device_status.maximumWidth()
+            # Device details are also available in the tooltip. Prefer shortening
+            # them over taking a row away from the live image and trial sidebar.
+            reserved = (self.navigation.sizeHint().width() + 150
                         + self.device_button.sizeHint().width() + self.capture_button.sizeHint().width()
-                        + 6 * self._navigation_row.spacing() + 16)
+                        + self.recorder.sizeHint().width() + 7 * self._navigation_row.spacing() + 16)
             # Use the same breakpoint on capture and trial pages, avoiding
             # an image jump when changing tabs on a compact screen.
             if self.presentation.compact or self.width() >= reserved + max(360, tools.minimumSizeHint().width()):
@@ -341,8 +350,11 @@ class AcquisitionWorkbench(QWidget):
         return bool(page is not None and page.session.workspace_options.get("mode") == "content"
                     and page.session.active_slide_id)
 
+    def camera_suspended_for_slide(self):
+        return self.content_slide_active() or (self.preview_slides.active and not self.preview_slides.returning)
+
     def pause_for_content_slide(self):
-        if not self.content_slide_active():
+        if not self.camera_suspended_for_slide():
             return
         # Preserve the user's capture preference for camera pages. Cancelling
         # the trial subscription alone leaves the capture backend running.
@@ -581,9 +593,11 @@ class AcquisitionWorkbench(QWidget):
 
     def retire_entry(self):
         """Invalidate delayed starts when an accepted transition retires this entry."""
+        self.recorder.stop()
         self._entered = False
         self._entry_generation += 1
         self._auto_start_after_paint = False
+        self.preview_slides.leave()
         self._cancel_page_load()
         self._cancel_external_presentation()
         cancel_start = getattr(self.host, "_cancel_pending_capture_start", None)
@@ -656,6 +670,8 @@ class AcquisitionWorkbench(QWidget):
             if not self.suspend_trial("已切换试验页面，累计记录保留"):
                 self.navigation.setCurrentIndex(self._selected)
                 return False
+            if self.pages.currentWidget() is self.capture_page:
+                self.preview_slides.leave()
             self._cancel_page_load()
             self._cancel_external_presentation()
             self._entry_generation += 1
@@ -705,7 +721,7 @@ class AcquisitionWorkbench(QWidget):
             self._switching = False
 
     def request_start(self):
-        if self.content_slide_active():
+        if self.camera_suspended_for_slide():
             return
         self._want_capture = True
         self._error_message = ""
@@ -742,10 +758,18 @@ class AcquisitionWorkbench(QWidget):
             manager.request_stop_preview()
             self.refresh_capture_state()
             return
+        if self.preview_slides.active:
+            if self.preview_slides.returning and manager.is_preview_active():
+                self.preview_slides.returning = False
+                self.pause_for_content_slide()
+            else:
+                self.preview_slides.camera()
+            return
         if manager.is_preview_active() or manager.is_stopping():
             self._want_capture = False
             self._restart_pending = False
             self.suspend_trial("已停止采集，累计记录保留")
+            self.recorder.camera_stopped()
             self.host.stop_live_preview()
         else:
             recovery = getattr(self.host, "_trial_recovery", None)
@@ -762,6 +786,11 @@ class AcquisitionWorkbench(QWidget):
             self._resume_trial()
         elif self._entered and self._want_capture and self._restart_pending:
             QTimer.singleShot(0, self, self._restart_if_requested)
+        elif (self.preview_slides.returning and getattr(self.host, "_capture_start_context", None) is None
+              and getattr(self.host, "_capture_pending_device", None) is None):
+            # A global stop can cancel the return before its first frame.
+            # Device switches and the automatic retry own their own restart.
+            self.preview_slides.returning = False
         self.refresh_capture_state()
 
     def _restart_if_requested(self):
@@ -782,6 +811,12 @@ class AcquisitionWorkbench(QWidget):
         self.refresh_capture_state()
 
     def show_error(self, message):
+        if self.preview_slides.returning:
+            # One user request can span a failed open, a device refresh and
+            # a retry. The host clears this context before the final error.
+            self._want_capture = getattr(self.host, "_capture_start_context", None) is not None
+            if not self._want_capture:
+                self.preview_slides.camera_failed(message)
         self._error_message = str(message)
         self.feedback.setText(self._error_message)
         self.feedback.show()
@@ -798,7 +833,7 @@ class AcquisitionWorkbench(QWidget):
             label = {"enumerate": "查找设备中", "open_device": "连接中", "first_frame": "等待第一帧"}.get(
                 manager.current_capture_stage(), label)
         retry_stop = stopping and state == "faulted"
-        slide_only = self.content_slide_active()
+        slide_only = self.camera_suspended_for_slide()
         self.capture_button.setText("重试停止" if retry_stop else "停止中…" if stopping else "停止采集" if active else
                                     "切回相机" if slide_only else "重试采集" if self._error_message else "开始采集")
         self.capture_button.setEnabled(not stopping or retry_stop)
@@ -813,7 +848,7 @@ class AcquisitionWorkbench(QWidget):
             self.device_status.style().unpolish(self.device_status)
             self.device_status.style().polish(self.device_status)
         trial = self._current_trial()
-        viewing_slide = bool(getattr(trial, "slides", None) and trial.slides.active)
+        viewing_slide = self.preview_slides.active or bool(getattr(trial, "slides", None) and trial.slides.active)
         if slide_only and not active and not stopping and state != "faulted":
             label = "已停止"
         elif viewing_slide and state == "streaming":

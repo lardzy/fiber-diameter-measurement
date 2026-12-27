@@ -86,6 +86,21 @@ collection_packages = set(required_packages)
 # The diameter service hook collects lazy imports and package metadata; upstream
 # hooks trace Cython extensions and native DLLs. Avoid optional plugins/tests.
 collection_packages.difference_update({"skimage", "scipy", "fdm._native._kernels", "fdm._native._microview"})
+# The upstream hook-av preserves the wheel's private av.libs DLL search path.
+# Keep multimedia dependencies in the application, not in the screenshot tool.
+collection_packages.difference_update({"av", "pyaudiowpatch"})
+recording_imports = ["av"]
+datas += copy_metadata("av")
+if sys.platform == "win32":
+    recording_imports += ["pyaudiowpatch", "_portaudiowpatch"]
+    datas += copy_metadata("PyAudioWPatch")
+elif sys.platform == "darwin":
+    import importlib.util
+    datas += copy_metadata("pyobjc-framework-AVFoundation")
+    if importlib.util.find_spec("catap") is not None:
+        recording_imports.append("catap")
+        binaries += collect_dynamic_libs("catap")
+        datas += copy_metadata("catap")
 if "openpyxl" in required_packages:
     # openpyxl imports this distribution lazily while reading/writing workbooks.
     collection_packages.add("et_xmlfile")
@@ -155,7 +170,7 @@ main_analysis = Analysis(
     pathex=[str(src_root)],
     binaries=binaries,
     datas=datas,
-    hiddenimports=hiddenimports,
+    hiddenimports=hiddenimports + recording_imports,
     hookspath=[str(project_root / "packaging" / "pyinstaller" / "hooks")],
     hooksconfig={},
     runtime_hooks=[],

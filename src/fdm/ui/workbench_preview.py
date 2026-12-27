@@ -8,7 +8,8 @@ from PySide6.QtGui import QImage, QPainter, QRegion
 from fdm.services.workbench_preview_capture import MAX_PIXEL_BYTES
 
 
-def render_view(widget, bounds, paint, *, viewport=None, background=None):
+def visible_pixel_bounds(widget, bounds, viewport=None):
+    """Return the logical clip and its origin/size on the viewport's pixel grid."""
     viewport = QRectF(widget.rect()) if viewport is None else viewport
     visible = bounds.intersected(viewport)
     if visible.isEmpty():
@@ -21,6 +22,12 @@ def render_view(widget, bounds, paint, *, viewport=None, background=None):
     width, height = right - x, bottom - y
     if min(width, height) <= 0 or width * height * 4 > MAX_PIXEL_BYTES:
         raise ValueError("当前可见图像的尺寸超出截图范围。")
+    return visible, viewport.x() + x / dpr, viewport.y() + y / dpr, width, height
+
+
+def render_view(widget, bounds, paint, *, viewport=None, background=None):
+    visible, left, top, width, height = visible_pixel_bounds(widget, bounds, viewport)
+    dpr = widget.devicePixelRatioF()
     image = QImage(width, height, QImage.Format.Format_RGB32)
     if image.isNull():
         raise ValueError("没有足够的内存生成截图。")
@@ -32,7 +39,7 @@ def render_view(widget, bounds, paint, *, viewport=None, background=None):
     painter = QPainter(image)
     try:
         painter.setFont(widget.font())
-        painter.translate(-viewport.x() - x / dpr, -viewport.y() - y / dpr)
+        painter.translate(-left, -top)
         paint(painter, QRegion(visible.toAlignedRect()))
     finally:
         painter.end()

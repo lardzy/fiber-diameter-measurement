@@ -203,8 +203,8 @@ class BuildSupportTests(unittest.TestCase):
         full_profile = resolve_runtime_profile(PROJECT_ROOT, "full")
         self.assertEqual(
             core_profile.required_python_modules,
-            ("numpy", "cv2", "PIL", "openpyxl", "httpx", "tifffile", "skimage", "scipy", "zlib_ng", "fdm._native._kernels")
-            + (("fdm._native._microview",) if sys.platform == "win32" else ()) ,
+            ("numpy", "cv2", "PIL", "openpyxl", "httpx", "tifffile", "skimage", "scipy", "zlib_ng", "fdm._native._kernels", "av")
+            + (("fdm._native._microview", "pyaudiowpatch") if sys.platform == "win32" else ()),
         )
         self.assertEqual(
             full_profile.required_python_modules,
@@ -219,7 +219,8 @@ class BuildSupportTests(unittest.TestCase):
                 "scipy",
                 "zlib_ng",
                 "fdm._native._kernels",
-                *(("fdm._native._microview",) if sys.platform == "win32" else ()),
+                "av",
+                *(("fdm._native._microview", "pyaudiowpatch") if sys.platform == "win32" else ()),
                 "onnxruntime",
                 "torch",
                 "torchvision",
@@ -447,6 +448,7 @@ license = "LicenseRef-Test"
                 {
                     "measurement",
                     "capture",
+                    "recording",
                     "screenshot-tool",
                     "digital-slide",
                     "image-export",
@@ -457,6 +459,7 @@ license = "LicenseRef-Test"
             )
             self.assertEqual(packaged_runtime_features(app_dir), frozenset(valid["features"]))
             self.assertIn("python", valid["dependency_versions"])
+            self.assertIn("av", valid["dependency_versions"])
             self.assertIn("tifffile", valid["dependency_versions"])
             self.assertIn("openpyxl", valid["dependency_versions"])
             self.assertIn("et_xmlfile", valid["dependency_versions"])

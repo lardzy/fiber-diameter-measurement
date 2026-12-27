@@ -11,12 +11,13 @@ ignored_untracked_prefixes = [
 
 [profiles.core]
 groups = ["microview"]
-required_python_modules = ["numpy", "cv2", "PIL", "openpyxl", "httpx", "tifffile", "skimage", "scipy", "zlib_ng", "fdm._native._kernels"]
-windows_required_python_modules = ["fdm._native._microview"]
+required_python_modules = ["numpy", "cv2", "PIL", "openpyxl", "httpx", "tifffile", "skimage", "scipy", "zlib_ng", "fdm._native._kernels", "av"]
+windows_required_python_modules = ["fdm._native._microview", "pyaudiowpatch"]
 required_files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 features = [
   "measurement",
   "capture",
+  "recording",
   "screenshot-tool",
   "digital-slide",
   "image-export",
@@ -126,8 +127,8 @@ target = "THIRD_PARTY_NOTICES.md"
 profile = "core"
 feature = "release-compliance"
 required = true
-size = 3255
-sha256 = "14a0f0fb9f6dd5adca4ff0b44d4ffde5850b084810eeff83f76491ab5befecde"
+size = 3863
+sha256 = "1f9e36a68c96486c5c12dbf6430ff865a267b888251774477561ab442b54e4a8"
 license = "GPL-3.0-only"
 
 [[assets]]

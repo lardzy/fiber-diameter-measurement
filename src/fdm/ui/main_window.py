@@ -15987,11 +15987,13 @@ class MainWindow(QMainWindow):
         if checked:
             self.start_live_preview()
             return
+        if self._acquisition_workbench is not None and not self._slide_acquisition_active():
+            self._acquisition_workbench.recorder.camera_stopped()
         self.stop_live_preview()
 
     def start_live_preview(self, *, automatic=False, on_ready=None) -> None:
         hub = getattr(self, "_acquisition_workbench", None)
-        if (self._acquisition_workspace_selected and hub is not None and hub.content_slide_active()):
+        if (self._acquisition_workspace_selected and hub is not None and hub.camera_suspended_for_slide()):
             # Global preview commands must not silently start a background
             # stream or discard a measurement on the current slide.
             self._sync_live_preview_action()
@@ -16381,6 +16383,7 @@ class MainWindow(QMainWindow):
             if hub.pages.currentWidget() is not hub.capture_page:
                 self._sync_digital_slide_mode_ui()
                 return
+            hub.preview_slides.leave()
             if self._preview_active and not self._acquisition_workspace_selected:
                 self._open_acquisition_workbench(trial_index=0, auto_start=False)
         if checked and (not self._preview_active or self._capture_manager.is_stopping()):
@@ -16424,6 +16427,8 @@ class MainWindow(QMainWindow):
 
     def _sync_digital_slide_mode_ui(self) -> None:
         active = bool(self._digital_slide_mode)
+        if self._acquisition_workbench is not None:
+            self._acquisition_workbench.preview_slides.button.setVisible(not active)
         if self.digital_slide_action is not None:
             self.digital_slide_action.blockSignals(True)
             self.digital_slide_action.setChecked(active)
@@ -31003,6 +31008,10 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         if not self._close_live_experiment(preserve_snapshot=True):
+            event.ignore()
+            return
+        if self._acquisition_workbench is not None and not self._acquisition_workbench.recorder.shutdown():
+            self.statusBar().showMessage("正在保存录像，请稍后再关闭。", 6000)
             event.ignore()
             return
         from fdm.ui.trial_excel_lifecycle import close_trial_excel_service
