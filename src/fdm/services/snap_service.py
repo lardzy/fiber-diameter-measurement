@@ -312,6 +312,16 @@ class SnapService:
         height = max(1, min(int(height), max_height - y))
         return x, y, width, height
 
+    def profile_is_covered(self, coverage: np.ndarray, line: Line) -> bool:
+        """Check the actual sampling strip, not the empty corners of a diagonal ROI."""
+        if coverage.all():
+            return True
+        samples = self._extract_profile(coverage, line)
+        if samples is None:
+            return False
+        _positions, profile, _axis, _size = samples
+        return bool(np.all(profile == 1.0))
+
     def _extract_profile(
         self,
         grayscale: np.ndarray[Any, np.float32],

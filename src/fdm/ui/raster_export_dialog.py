@@ -25,6 +25,7 @@ from fdm.services.raster_export import (
     TiffCompression,
 )
 from fdm.ui.widgets import NoWheelComboBox, NoWheelSpinBox
+from fdm.ui.dialogs import SlideExportRangeCombo
 
 
 class CurrentImageExportMode:
@@ -41,6 +42,7 @@ class CurrentImageExportDialog(QDialog):
         *,
         initial_options: RasterEncodingOptions | None = None,
         digital_slide_viewport: bool = False,
+        capture_reason: str = "",
         watermark_available: bool = False,
         parent: QWidget | None = None,
     ) -> None:
@@ -77,7 +79,15 @@ class CurrentImageExportDialog(QDialog):
         mode_layout.setSpacing(4)
         mode_layout.addWidget(self.raw_radio)
         mode_layout.addWidget(self.display_radio)
-        form.addRow("像素来源", mode_row)
+        self.slide_range_combo = SlideExportRangeCombo(self)
+        if digital_slide_viewport:
+            mode_row.hide()
+            self.slide_range_combo.set_capture_reason(capture_reason)
+            form.addRow("切片范围", self.slide_range_combo)
+            form.addRow("像素来源", QLabel("当前焦层原始像素"))
+        else:
+            self.slide_range_combo.hide()
+            form.addRow("像素来源", mode_row)
         self.watermark_check = QCheckBox("包含水印", self)
         self._watermark_available = watermark_available and not digital_slide_viewport
         self.watermark_check.setChecked(self._watermark_available)

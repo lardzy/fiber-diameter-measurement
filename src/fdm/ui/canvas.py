@@ -3101,8 +3101,9 @@ class DocumentCanvas(QWidget):
         origin_x, origin_y = self._magic_source_origin(
             self._magic_segment.primary_debug_payload
         )
-        source_right = origin_x + self._image.width()
-        source_bottom = origin_y + self._image.height()
+        height, width = self._magic_source_extent()
+        source_right = origin_x + width
+        source_bottom = origin_y + height
         min_x = max(origin_x, int(math.floor(min(point.x for point in points))))
         min_y = max(origin_y, int(math.floor(min(point.y for point in points))))
         max_x = min(source_right, int(math.ceil(max(point.x for point in points))) + 1)
@@ -4088,22 +4089,19 @@ class DocumentCanvas(QWidget):
 
         return Point(0.0, 0.0)
 
-    def _polygon_to_mounted_image_mask(
-        self,
-        polygon_points: list[Point],
-        *,
-        origin_x: int,
-        origin_y: int,
-    ):
-        if self._image is None or len(polygon_points) < 3:
-            return None
-        return rasterize_rings_region(
-            [polygon_points],
-            extent=(self._image.height(), self._image.width()),
-            source_origin=(origin_x, origin_y),
-        )
+    def _magic_source_extent(self) -> tuple[int, int]:
+        # An in-progress magic selection keeps its initial source even when
+        # opening/closing a dock changes the currently mounted slide raster.
+        mask = self._magic_segment.primary_mask
+        if isinstance(mask, MaskRegion):
+            return mask.extent
+        if isinstance(mask, np.ndarray) and mask.ndim == 2:
+            return mask.shape
+        return self._image.height(), self._image.width()
 
     def _magic_polygon_to_mask(self, polygon_points: list[Point]):
+        if self._image is None or len(polygon_points) < 3:
+            return None
         source_payload = self._magic_segment.primary_debug_payload.get(
             "segmentation_source"
         )
@@ -4119,10 +4117,20 @@ class DocumentCanvas(QWidget):
             mounted_origin = self.mounted_image_origin()
             origin_x = int(round(mounted_origin.x))
             origin_y = int(round(mounted_origin.y))
-        return self._polygon_to_mounted_image_mask(
-            polygon_points,
-            origin_x=origin_x,
-            origin_y=origin_y,
+        height, width = self._magic_source_extent()
+        if (
+            has_frozen_origin and self._document is not None and self._document.is_digital_slide()
+            and any(
+                not (origin_x <= p.x < origin_x + width and origin_y <= p.y < origin_y + height)
+                for p in polygon_points
+            )
+        ):
+            self.areaEditRejected.emit(self._document.id, "剔除区域超出本次魔棒冻结视野，请回到原视野内绘制。")
+            return None
+        return rasterize_rings_region(
+            [polygon_points],
+            extent=(height, width),
+            source_origin=(origin_x, origin_y),
         )
 
     def _selected_area_measurement(self) -> Measurement | None:
@@ -4205,16 +4213,6 @@ class DocumentCanvas(QWidget):
         self._emit_magic_segment_session_changed()
         return True
 
-    def _area_measurement_to_mask(self, measurement: Measurement):
-        if self._image is None:
-            return None
-        origin = self.mounted_image_origin()
-        return rasterize_rings_region(
-            measurement.area_rings_px or [measurement.polygon_px],
-            extent=(self._image.height(), self._image.width()),
-            source_origin=(round(origin.x), round(origin.y)),
-        )
-
     def _area_mask_component_count(self, mask) -> int:
         component_count, _labels = cv2.connectedComponents(np.asarray(mask, dtype=np.uint8), connectivity=8)
         return max(0, int(component_count) - 1)
@@ -4230,14 +4228,19 @@ class DocumentCanvas(QWidget):
         measurement = self._selected_area_measurement()
         if self._document is None or measurement is None or len(polygon_points) < 3:
             return False
-        source_mask = self._area_measurement_to_mask(measurement)
-        mounted_origin = self.mounted_image_origin()
-        origin_x = int(round(mounted_origin.x))
-        origin_y = int(round(mounted_origin.y))
-        subtract_mask = self._polygon_to_mounted_image_mask(
-            polygon_points,
-            origin_x=origin_x,
-            origin_y=origin_y,
+        if self._image is None:
+            return self._reject_area_subtract("剔除区域无效，未修改")
+        # Both shapes are document geometry. The original polygon can extend
+        # outside the mounted pixels after a resize or a pan. MaskRegion only
+        # allocates the bounding rectangle, never the full slide extent.
+        width, height = self._document.image_size
+        source_mask = rasterize_rings_region(
+            measurement.area_rings_px or [measurement.polygon_px],
+            extent=(height, width),
+        )
+        subtract_mask = rasterize_rings_region(
+            [polygon_points],
+            extent=(height, width),
         )
         if source_mask is None or subtract_mask is None:
             return self._reject_area_subtract("剔除区域无效，未修改")
@@ -4257,16 +4260,6 @@ class DocumentCanvas(QWidget):
             return self._reject_area_subtract("剔除结果无有效面积，未修改")
         if result_rings and len(result_polygon) < 3:
             result_polygon = list(result_rings[0])
-        result_polygon = self._translate_magic_polygon(
-            result_polygon,
-            origin_x,
-            origin_y,
-        )
-        result_rings = self._translate_magic_rings(
-            result_rings,
-            origin_x,
-            origin_y,
-        )
         self._cancel_area_drawing()
         self._emit_measurement_edit(
             self._document.id,
@@ -11083,11 +11076,12 @@ class DocumentCanvas(QWidget):
     def _translate_overlay_annotation(self, annotation: OverlayAnnotation, dx: float, dy: float) -> OverlayAnnotation:
         if annotation.normalized_kind() == OverlayAnnotationKind.TEXT:
             return self._overlay_annotation_clamped(annotation.translated(dx, dy))
-        if self._image is None:
+        size = self._image_size()
+        if size is None:
             return annotation.translated(dx, dy)
         min_x, min_y, max_x, max_y = overlay_annotation_bounds(annotation)
-        dx = clamp(dx, -min_x, (self._image.width() - 1.0) - max_x)
-        dy = clamp(dy, -min_y, (self._image.height() - 1.0) - max_y)
+        dx = clamp(dx, -min_x, (size[0] - 1.0) - max_x)
+        dy = clamp(dy, -min_y, (size[1] - 1.0) - max_y)
         return annotation.translated(dx, dy)
 
     def _resize_overlay_annotation(
@@ -11152,9 +11146,10 @@ class DocumentCanvas(QWidget):
         )
 
     def _overlay_axis_room(self, origin: float, sign: float, *, axis: str) -> float:
-        if self._image is None:
+        size = self._image_size()
+        if size is None:
             return float("inf")
-        limit = (self._image.width() - 1.0) if axis == "x" else (self._image.height() - 1.0)
+        limit = (size[0] if axis == "x" else size[1]) - 1.0
         if sign >= 0:
             return max(0.0, limit - origin)
         return max(0.0, origin)

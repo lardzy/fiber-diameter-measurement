@@ -88,7 +88,8 @@ from fdm.settings import (
     settings_directory,
 )
 from fdm.services.segmentation_engines import OfflineSegmentationEngineService
-from fdm.services.export_service import ExportImageRenderMode, ExportScope, ExportSelection
+from fdm.services.export_service import ExportImageRenderMode, ExportScope, ExportSelection, SlideExportRange
+from fdm.ui.digital_slide_export import SlideExportScope
 from fdm.services.raster_export import (
     RasterEncodingOptions,
     RasterExportFormat,
@@ -858,6 +859,35 @@ class CalibrationPresetDialog(QDialog):
         return self._y_scale.value()
 
 
+class SlideExportRangeCombo(NoWheelComboBox):
+    """The same choices for plain raster exports and any overlay combination."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("slideExportRange")
+        self.addItem("当前可见区域", SlideExportRange.VISIBLE)
+        self.addItem("原始单视场", SlideExportRange.FIELD)
+        self.addItem("无接缝单视场", SlideExportRange.CAPTURE)
+        self.setItemData(0, "按当前焦层原始像素导出可见区域，去除画布留白。", Qt.ToolTipRole)
+        self.setItemData(1, "以当前视场为中心，按原始视场尺寸导出拼接图。", Qt.ToolTipRole)
+        self.set_capture_reason("")
+        self.currentIndexChanged.connect(self._update_hint)
+        self._update_hint()
+
+    def set_capture_reason(self, reason: str):
+        index = self.findData(SlideExportRange.CAPTURE)
+        item = self.model().item(index)
+        item.setEnabled(not reason)
+        item.setText("无接缝单视场" + ("（不可用）" if reason else ""))
+        item.setToolTip(reason or "自动选择覆盖画面中心的单张采集图，不进行拼接。只保留完整的测量标记。")
+        if reason and self.currentIndex() == index:
+            self.setCurrentIndex(0)
+        self._update_hint()
+
+    def _update_hint(self):
+        self.setToolTip(self.currentData(Qt.ToolTipRole))
+
+
 class ExportOptionsDialog(QDialog):
     _NAVIGATION_DEFINITIONS = (
         (
@@ -875,6 +905,8 @@ class ExportOptionsDialog(QDialog):
         selection: ExportSelection,
         *,
         allow_all_scope: bool,
+        current_slide_scope: SlideExportScope | None = None,
+        all_slide_scope: SlideExportScope | None = None,
         legacy_overlay_text_count_current: int = 0,
         legacy_overlay_text_count_all: int = 0,
         watermark_count_current: int = 0,
@@ -963,7 +995,13 @@ class ExportOptionsDialog(QDialog):
             "exportLegacyOverlayTextWarning"
         )
         self._legacy_overlay_text_warning.setWordWrap(True)
-        render_layout.addRow("渲染方式", self._render_mode_combo)
+        current_slide_scope = current_slide_scope or SlideExportScope()
+        all_slide_scope = all_slide_scope or current_slide_scope
+        self._slide_scopes = (current_slide_scope, all_slide_scope)
+        self._slide_range_combo = SlideExportRangeCombo()
+        self._slide_range_combo.setCurrentIndex(max(0, self._slide_range_combo.findData(selection.slide_range)))
+        render_layout.addRow("切片范围", self._slide_range_combo)
+        render_layout.addRow("普通图片" if all_slide_scope.has_slides else "渲染方式", self._render_mode_combo)
         render_layout.addRow("", self._legacy_overlay_text_warning)
 
         encoding = selection.image_encoding
@@ -1254,6 +1292,7 @@ class ExportOptionsDialog(QDialog):
         self._watermark.toggled.connect(self._update_export_summary)
         self._watermark.toggled.connect(self._remember_watermark_choice)
         self._scope_all.toggled.connect(self._update_export_summary)
+        self._slide_range_combo.currentIndexChanged.connect(self._update_export_summary)
         self._render_mode_combo.currentIndexChanged.connect(
             self._update_export_summary
         )
@@ -1437,7 +1476,14 @@ class ExportOptionsDialog(QDialog):
         target_height = max(460, min(620, available.height() - margin))
         self.resize(target_width, target_height)
 
+    def _slide_scope(self) -> SlideExportScope:
+        return self._slide_scopes[int(self._scope_all.isChecked() and self._scope_all.isEnabled())]
+
     def _update_render_mode_state(self) -> None:
+        scope = self._slide_scope()
+        self._render_group.layout().setRowVisible(self._slide_range_combo, scope.has_slides)
+        self._render_group.layout().setRowVisible(self._render_mode_combo, scope.has_images)
+        self._slide_range_combo.set_capture_reason(scope.capture_reason)
         enabled = (
             self._measurement_overlay.isChecked()
             or self._scale_overlay.isChecked()
@@ -1552,7 +1598,7 @@ class ExportOptionsDialog(QDialog):
             or self._combined_overlay.isChecked()
         )
         full_resolution = (
-            self._render_mode_combo.currentData()
+            self._slide_scope().has_images and self._render_mode_combo.currentData()
             == ExportImageRenderMode.FULL_RESOLUTION
         )
         legacy_count = (
@@ -1664,6 +1710,8 @@ class ExportOptionsDialog(QDialog):
                 image_suffix = (
                     f" · 图片格式：{self._image_format_combo.currentText()}"
                 )
+                if self._slide_scope().has_slides:
+                    image_suffix += f" · 切片：{self._slide_range_combo.currentText()}"
                 if self._construction_geometry.isChecked():
                     image_suffix += " · 包含辅助几何"
                 if self._watermark.isChecked() and self._watermark.isEnabled():
@@ -1717,7 +1765,9 @@ class ExportOptionsDialog(QDialog):
             include_excel=self._excel.isChecked(),
             include_csv=self._csv.isChecked(),
             scope=ExportScope.ALL_OPEN if self._scope_all.isChecked() and self._scope_all.isEnabled() else ExportScope.CURRENT,
-            render_mode=self._render_mode_combo.currentData(),
+            render_mode=(self._render_mode_combo.currentData() if self._slide_scope().has_images
+                         else ExportImageRenderMode.CURRENT_VIEWPORT),
+            slide_range=self._slide_range_combo.currentData(),
             raw_record_template_path=str(self._raw_record_template_combo.currentData() or "") if self._excel.isChecked() else "",
             image_encoding=image_encoding,
         )

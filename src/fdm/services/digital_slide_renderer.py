@@ -536,9 +536,11 @@ class DigitalSlideRenderer:
         result_callback: Callable[[DigitalSlideRenderFrame], None],
         failure_callback: Callable[[DigitalSlideRenderFailure], None],
         memory_cache_bytes: int | None = None,
+        match_viewport_pixels: bool = False,
     ) -> None:
         self.source_path = Path(source_path)
         self.manifest = manifest
+        self._match_viewport_pixels = match_viewport_pixels
         self._result_callback = result_callback
         self._failure_callback = failure_callback
         self._derived_cache = DigitalSlideDerivedCache(
@@ -1223,9 +1225,11 @@ class DigitalSlideRenderer:
         painter = QPainter(output)
         if not painter.isActive():
             raise RuntimeError("could not create digital-slide frame painter")
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         scale_x = output_width / max(width, 1e-9)
         scale_y = output_height / max(height, 1e-9)
+        exact_viewport = (self._match_viewport_pixels and not request.browse
+                          and scale_x == scale_y == 1.0 and lod == 0)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, not exact_viewport)
         covered = QRegion()
         coverage_rects: list[tuple[float, float, float, float]] = []
         decoded_before = self._decoded_tiles
@@ -1237,6 +1241,10 @@ class DigitalSlideRenderer:
                 request.source_rect,
             )
         )
+        if self._match_viewport_pixels:
+            # Match DigitalSlideStore.render_viewport for exports and analysis.
+            # Acquisition order can run right-to-left on alternating rows.
+            descriptors.sort(key=lambda tile: tile.tile_id)
         if request.browse and request.purpose == "display":
             missing = self._copy_regions(painter, request, lod, output.rect())
             if missing != QRegion(output.rect()):
@@ -1289,6 +1297,12 @@ class DigitalSlideRenderer:
                     if request.browse or request.purpose in {"native", "warm"}:
                         raise ValueError(f"Cannot decode slide tile {descriptor.tile_id}")
                     continue
+                if exact_viewport and (image.width(), image.height()) != (descriptor.width, descriptor.height):
+                    # A short tile must not be stretched into missing pixels.
+                    # Apply the same intersection as the native crop reader.
+                    descriptor = replace(descriptor, width=min(descriptor.width, image.width()),
+                                         height=min(descriptor.height, image.height()))
+                    image = image.copy(0, 0, descriptor.width, descriptor.height)
                 target = QRectF(
                     (descriptor.x - x) * scale_x,
                     (descriptor.y - y) * scale_y,
@@ -1360,9 +1374,17 @@ class DigitalSlideRenderer:
                             painter.restore()
                         if not blend.isEmpty():
                             painter.save()
-                            painter.setClipRegion(blend, Qt.ClipOperation.IntersectClip)
                             painter.setOpacity(0.5)
-                            painter.drawImage(target, image)
+                            if exact_viewport:
+                                # Use the same sub-rect blit as render_viewport.
+                                # Qt's clipped full-tile opacity path rounds
+                                # some colour channels differently at seams.
+                                for part in blend:
+                                    source = QRectF(part).translated(-target.x(), -target.y())
+                                    painter.drawImage(QRectF(part), image, source)
+                            else:
+                                painter.setClipRegion(blend, Qt.ClipOperation.IntersectClip)
+                                painter.drawImage(target, image)
                             painter.restore()
                         covered = covered.united(QRegion(target_int))
                 now = monotonic()
@@ -1728,10 +1750,10 @@ class DigitalSlideRenderer:
             return tuple(frames)
 
     def cached_native_frame(self, request: DigitalSlideRenderRequest) -> DigitalSlideRenderFrame | None:
-        """Only complete native renders are eligible for pixel work."""
+        """Reuse a complete, pixel-aligned field of the exact requested size."""
         if (request.browse or request.purpose != "native" or request.force_lod != 0
                 or request.device_pixel_ratio != 1. or request.source_rect[2:] != request.output_size_px
-                or request.output_size_px != (self.manifest.viewport_width, self.manifest.viewport_height)):
+                or not all(float(value).is_integer() for value in request.source_rect[:2])):
             return None
         fields = self.browse_regions(request, exact_only=True)
         if not fields:

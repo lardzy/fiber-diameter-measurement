@@ -29,7 +29,9 @@ from fdm.services.export_service import (
     ExportImageRenderMode,
     ExportRenderContext,
     ExportSelection,
+    SlideExportRange,
 )
+from fdm.ui.digital_slide_export import freeze_slide_context, visible_pixel_rect
 from fdm.ui.scale_overlay_rendering import (
     layout_scale_overlay,
     moved_spec,
@@ -47,7 +49,7 @@ def scale_target(host, document, render_mode: str, context=None):
         if context is None:
             if canvas is None:
                 raise ValueError("数字切片尚未挂载。")
-            rect = canvas.native_viewport_rect()
+            rect = host.scale_preview.slide_export_rect(canvas)
             return (
                 (rect.x(), rect.y(), rect.width(), rect.height()),
                 (round(rect.width()), round(rect.height())),
@@ -502,7 +504,7 @@ class ScaleOverlayPanel(QGroupBox):
                 else "请打开图片"
             )
             if digital:
-                text += "\n框线标出当前焦层原始视窗的导出范围。"
+                text += "\n框线标出当前焦层所选的导出范围。"
             if (
                 doc
                 and digital
@@ -510,7 +512,7 @@ class ScaleOverlayPanel(QGroupBox):
                     self.controller.host._canvases.get(doc.id)
                 )
             ):
-                text += "\n正在等待当前焦层原始像素…"
+                text += "\n正在等待当前焦层图像…"
             self.hint.setText(text)
             self.export_button.setEnabled(layout is not None)
             self.undo_button.setEnabled(bool(self.controller.undo_stack))
@@ -540,6 +542,7 @@ class ScaleOverlayPreviewController(QObject):
         self._canvases = weakref.WeakSet()
         self._painted_bounds = weakref.WeakKeyDictionary()
         self._native_status = weakref.WeakKeyDictionary()
+        self._capture_rects = weakref.WeakKeyDictionary()
         self._editing_document_id = None
         self._pending_export = None
         self._legacy_position_pending = host._app_settings.last_scale_overlay is None
@@ -734,6 +737,25 @@ class ScaleOverlayPreviewController(QObject):
             self.spec = self.redo_stack.pop()
             self.refresh()
 
+    def slide_export_rect(self, canvas):
+        """Preview the selected export bounds without re-reading the slide on repaint."""
+        mode = self._pending_export.slide_range if self._pending_export else SlideExportRange.VISIBLE
+        if mode == SlideExportRange.FIELD or not canvas.expanded_view_enabled():
+            return canvas.native_viewport_rect()
+        if mode == SlideExportRange.VISIBLE:
+            return visible_pixel_rect(canvas)
+        document_id = canvas._document.id
+        key = (document_id, canvas.focus_index(), canvas.visible_slide_rect().center())
+        cached = self._capture_rects.get(canvas)
+        if cached is None or cached[0] != key:
+            store = self.host._slide_stores.get(document_id)
+            if store is None:
+                raise ValueError("数字切片尚未挂载。")
+            context = freeze_slide_context(document_id, canvas, store, mode)
+            rect = QRectF(context.origin_x, context.origin_y, context.viewport_width, context.viewport_height)
+            self._capture_rects[canvas] = (key, rect)
+        return self._capture_rects[canvas][1]
+
     def current_layout(self, canvas=None, spec=None):
         canvas = canvas or self.host.current_canvas()
         doc = getattr(canvas, "_document", None)
@@ -759,10 +781,7 @@ class ScaleOverlayPreviewController(QObject):
 
     @staticmethod
     def native_ready(canvas):
-        return (
-            canvas is not None
-            and canvas._native_frame_key == canvas._native_request_key()
-        )
+        return canvas is not None and canvas.scale_preview_ready()
 
     def view_changed(self, *_):
         if self.visible:
@@ -814,7 +833,11 @@ class ScaleOverlayPreviewController(QObject):
         layout, error = self.current_layout(canvas)
         digital = doc.is_digital_slide()
         if digital:
-            source = canvas.native_viewport_rect()
+            expanded = canvas.expanded_view_enabled()
+            try:
+                source = self.slide_export_rect(canvas) if expanded else canvas.native_viewport_rect()
+            except (ValueError, RuntimeError):
+                return
             export_frame = QRectF(canvas.image_to_widget(Point(source.left(), source.top())),
                                   canvas.image_to_widget(Point(source.right(), source.bottom())))
         elif self.spec.preview_region == "viewport":
@@ -832,10 +855,7 @@ class ScaleOverlayPreviewController(QObject):
                              "导出范围将裁掉手动标注：" + "、".join(clipped[:8]) + ("…" if len(clipped) > 8 else ""))
             painter.restore()
         if digital:
-            rect = canvas.native_viewport_rect()
-            top_left = canvas.image_to_widget(Point(rect.x(), rect.y()))
-            bottom_right = canvas.image_to_widget(Point(rect.right(), rect.bottom()))
-            frame = QRectF(top_left, bottom_right)
+            frame = export_frame
             painter.save()
             painter.setPen(QPen(QColor("#E9C46A"), 1.5, Qt.PenStyle.DashLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -845,13 +865,15 @@ class ScaleOverlayPreviewController(QObject):
             if self._native_status.get(canvas) != status:
                 self._native_status[canvas] = status
                 self._refresh_timer.start()
-            message = "等待当前焦层原始像素…" if pending else (
-                "导出预览 · 原始显示" if (
-                    getattr(canvas, "display_brightness", 0)
-                    or getattr(canvas, "display_exposure_tenths", 0)
-                )
-                else "原始视窗导出范围"
-            )
+            if pending:
+                message = "等待当前焦层图像…" if expanded else "等待当前焦层原始像素…"
+            elif (expanded and self._pending_export
+                  and self._pending_export.slide_range == SlideExportRange.CAPTURE):
+                message = "无接缝单视场范围 · 导出时读取单张采集图"
+            elif canvas.display_brightness or canvas.display_exposure_tenths:
+                message = "导出预览 · 原始显示"
+            else:
+                message = "当前焦层导出范围" if expanded else "原始视窗导出范围"
             painter.drawText(
                 QRectF(
                     frame.x() + 6, frame.y() + 6, max(230.0, frame.width() - 12), 28

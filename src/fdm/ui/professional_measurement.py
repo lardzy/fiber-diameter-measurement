@@ -5,6 +5,7 @@ from dataclasses import replace
 import csv
 import json
 import math
+import sqlite3
 from pathlib import Path
 from threading import Event, Thread
 
@@ -1148,18 +1149,33 @@ def raw_caliper_source(window, canvas, points, options, key):
             raise ValueError("原生像素尚未就绪")
         bounds = QRectF(origin.x, origin.y, image.width(), image.height())
         roi = QRectF(left, top, right - left, bottom - top)
-        if not bounds.contains(roi):
-            raise ValueError("搜索区域超出已加载原生视场；请移动视场或缩小搜索区域。")
-        coverage = canvas.presentation_state().coverage_rects
-        # Vector coverage may be discontinuous; require the full search region,
-        # not only its endpoints, to be covered by exact native pixels.
-        from PySide6.QtGui import QRegion
-        region = QRegion()
-        for rect in coverage:
-            region |= QRegion(QRectF(*rect).toAlignedRect())
-        if not QRegion(roi.toAlignedRect()).subtracted(region).isEmpty():
-            raise ValueError("搜索区域含未加载或缺失瓦片，不能拟合。")
-        cropped = image.copy(left - int(origin.x), top - int(origin.y), right - left, bottom - top)
+        if (right - left) * (bottom - top) * 4 > 128 * 1024 * 1024:
+            raise ValueError("搜索区超过 128 MiB，请缩小区域。")
+        if bounds.contains(roi):
+            coverage = canvas.presentation_state().coverage_rects
+            # Require the complete search band, not only the two endpoints.
+            from PySide6.QtGui import QRegion
+            region = QRegion()
+            for rect in coverage:
+                region |= QRegion(QRectF(*rect).toAlignedRect())
+            if not QRegion(roi.toAlignedRect()).subtracted(region).isEmpty():
+                raise ValueError("搜索区域含未加载或缺失瓦片，不能拟合。")
+            cropped = image.copy(left - int(origin.x), top - int(origin.y), right - left, bottom - top)
+        elif canvas.expanded_view_enabled() and QRectF(0, 0, *document.image_size).contains(roi):
+            # Endpoints near a canvas edge are valid when the remaining search
+            # band exists on the slide at the same focus. Read just that ROI.
+            store = window._slide_stores.get(document.id)
+            if store is None:
+                raise ValueError("数字切片来源尚未挂载。")
+            try:
+                cropped = store.render_complete_viewport(
+                    x=left, y=top, width=right - left, height=bottom - top,
+                    z_index=canvas.focus_index(),
+                )
+            except (OSError, RuntimeError, sqlite3.Error) as exc:
+                raise ValueError(f"读取卡尺搜索区失败：{exc}") from exc
+        else:
+            raise ValueError("搜索区域超出原图范围，请缩小搜索区域。")
         array = raster_plane_to_numpy(qimage_to_raster_plane(cropped))
     else:
         plane = window._rasters.get(document.id)

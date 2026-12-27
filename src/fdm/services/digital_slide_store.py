@@ -138,6 +138,16 @@ class DigitalSlideManifest:
     created_at: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def blend_width_px(self) -> int:
+        """Use one overlap rule for display, native measurement and export."""
+        if not isinstance(self.metadata, dict):
+            return 0
+        try:
+            return max(0, int(self.metadata.get("blend_width", 0) or 0))
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
     def focus_label(self, index: int) -> str:
         dsx = self.metadata.get("dsx", {})
         if isinstance(dsx, dict) and dsx.get("schema") == "fdm.dsx.slide/1" and dsx.get("coordinate_unit") == "um":
@@ -993,6 +1003,43 @@ class DigitalSlideStore:
                 int(quality) if quality is not None else None,
             )
 
+    def render_complete_viewport(
+        self,
+        *,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+        z_index: int,
+        blend_width: int | None = None,
+    ) -> QImage:
+        """Read a native crop for algorithms that cannot mask missing pixels."""
+        if blend_width is None:
+            blend_width = self.read_manifest().blend_width_px
+        image, rects = self._render_viewport(
+            x=x, y=y, width=width, height=height, z_index=z_index, blend_width=blend_width,
+        )
+        missing = QRegion(0, 0, width, height)
+        for rect in rects:
+            missing -= QRegion(rect)
+        if width <= 0 or height <= 0 or not missing.isEmpty():
+            raise ValueError("当前工作区域含缺失图块，请移动视场或切换焦层后重试。")
+        return image
+
+    def render_viewport_with_coverage(
+        self, *, x: int, y: int, width: int, height: int, z_index: int, blend_width: int,
+    ):
+        """Only successfully decoded pixels count towards a measurement mask."""
+        import numpy as np
+
+        image, rects = self._render_viewport(
+            x=x, y=y, width=width, height=height, z_index=z_index, blend_width=blend_width,
+        )
+        coverage = np.zeros((image.height(), image.width()), dtype=bool)
+        for rect in rects:
+            coverage[rect.top():rect.bottom() + 1, rect.left():rect.right() + 1] = True
+        return image, coverage
+
     def render_viewport(
         self,
         *,
@@ -1004,11 +1051,21 @@ class DigitalSlideStore:
         blend_width: int = 0,
         cancellation_requested: Callable[[], bool] | None = None,
     ) -> QImage:
+        image, _rects = self._render_viewport(
+            x=x, y=y, width=width, height=height, z_index=z_index, blend_width=blend_width,
+            cancellation_requested=cancellation_requested,
+        )
+        return image
+
+    def _render_viewport(
+        self, *, x: int, y: int, width: int, height: int, z_index: int, blend_width: int,
+        cancellation_requested: Callable[[], bool] | None = None,
+    ) -> tuple[QImage, list[QRect]]:
         output = QImage(max(1, int(width)), max(1, int(height)), QImage.Format.Format_RGB32)
         output.fill(QColor("#101820"))
         painter = QPainter(output)
         if not painter.isActive():
-            return output
+            return output, []
         covered_regions: list[QRect] = []
         blend_width = max(0, int(blend_width))
 
@@ -1038,8 +1095,8 @@ class DigitalSlideStore:
                 break
             source_left = max(0, int(x) - tile.x)
             source_top = max(0, int(y) - tile.y)
-            source_right = min(tile.width, int(x) + int(width) - tile.x)
-            source_bottom = min(tile.height, int(y) + int(height) - tile.y)
+            source_right = min(tile.width, image.width(), int(x) + int(width) - tile.x)
+            source_bottom = min(tile.height, image.height(), int(y) + int(height) - tile.y)
             if source_right <= source_left or source_bottom <= source_top:
                 continue
             target_left = tile.x + source_left - int(x)
@@ -1108,7 +1165,7 @@ class DigitalSlideStore:
                 painter.setOpacity(1.0)
             covered_regions.append(target_rect)
         painter.end()
-        return output
+        return output, covered_regions
 
     def render_overview(
         self,

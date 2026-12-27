@@ -59,6 +59,12 @@ class ExportImageRenderMode:
     CURRENT_VIEWPORT = "current_viewport"
 
 
+class SlideExportRange:
+    VISIBLE = "visible"
+    FIELD = "native_field"
+    CAPTURE = "capture"
+
+
 @dataclass(slots=True)
 class ExportSelection:
     include_measurement_overlay: bool = False
@@ -80,6 +86,7 @@ class ExportSelection:
     include_watermark: bool = False
     scale_overlay: ScaleOverlaySpec | None = None
     include_annotations: bool = True
+    slide_range: str = SlideExportRange.VISIBLE
 
     @classmethod
     def all_enabled(cls, *, scope: str = ExportScope.ALL_OPEN) -> "ExportSelection":
@@ -125,11 +132,13 @@ class ExportOptionsSnapshot:
     include_watermark: bool = False
     scale_overlay: ScaleOverlaySpec | None = None
     include_annotations: bool = True
+    slide_range: str = SlideExportRange.VISIBLE
 
     @classmethod
     def from_selection(cls, selection: ExportSelection) -> "ExportOptionsSnapshot":
         return cls(
             scale_overlay=selection.scale_overlay,
+            slide_range=selection.slide_range,
             include_annotations=selection.include_annotations,
             include_measurement_overlay=bool(selection.include_measurement_overlay),
             include_scale_overlay=bool(selection.include_scale_overlay),
@@ -150,6 +159,7 @@ class ExportOptionsSnapshot:
     def to_selection(self) -> ExportSelection:
         return ExportSelection(
             scale_overlay=self.scale_overlay,
+            slide_range=self.slide_range,
             include_annotations=self.include_annotations,
             include_measurement_overlay=self.include_measurement_overlay,
             include_scale_overlay=self.include_scale_overlay,
@@ -184,6 +194,9 @@ class ExportRenderContext:
     image_scale: float = 1.0
     image_offset: tuple[float, float] = (0.0, 0.0)
     calibration_snapshot: tuple[float, str] | None = None
+    slide_range: str = SlideExportRange.FIELD
+    tile_id: int | None = None
+    slide_path: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,6 +228,7 @@ class RenderedExport:
     path: Path
     width: int
     height: int
+    omitted_measurements: int = 0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "path", Path(self.path))
@@ -232,6 +246,7 @@ class ExportResult(MutableMapping[str, object]):
     plan: ExportPlan
     outputs: dict[str, object]
     message: str = ""
+    omitted_measurements: int = 0
 
     def __getitem__(self, key: str) -> object:
         return self.outputs[key]
@@ -269,6 +284,7 @@ class ExportService:
             return ExportPlan(files=(), options=options)
 
         supplied_contexts = dict(render_contexts or {})
+        has_ordinary_images = any(not document.is_digital_slide() for document in target_documents)
         frozen_contexts: list[ExportRenderContext] = []
 
         planned: list[PlannedExportFile] = []
@@ -312,18 +328,21 @@ class ExportService:
                     selection.include_combined_overlay,
                 )
             ):
-                if selection.render_mode != ExportImageRenderMode.CURRENT_VIEWPORT:
+                context = supplied_contexts.get(document.id)
+                if selection.render_mode != ExportImageRenderMode.CURRENT_VIEWPORT and not (
+                    has_ordinary_images and context is not None
+                ):
                     raise ValueError(
-                        "数字切片仅支持导出当前焦层的原始 viewport 像素；"
-                        "整张切片和屏显整图模式已明确禁用。"
+                        "数字切片仅支持导出当前焦层的可见区域或单视场。"
                     )
                 slide_meta = (
                     document.metadata.get("digital_slide", {})
                     if isinstance(document.metadata.get("digital_slide"), dict)
                     else {}
                 )
-                context = supplied_contexts.get(document.id)
                 if context is None:
+                    if selection.slide_range == SlideExportRange.CAPTURE:
+                        raise ValueError("无接缝单视场需要先确定当前焦层的采集帧。")
                     origin = slide_meta.get("viewport_origin", [0, 0])
                     try:
                         origin_x = int(round(float(origin[0])))
@@ -349,13 +368,23 @@ class ExportService:
                         viewport_width=viewport_width,
                         viewport_height=viewport_height,
                     )
-                if context.document_id != document.id or context.render_mode != selection.render_mode:
+                if context.document_id != document.id or context.render_mode != ExportImageRenderMode.CURRENT_VIEWPORT:
                     raise ValueError("数字切片导出上下文与文档或渲染模式不一致。")
+                if context.slide_path and context.slide_range != selection.slide_range:
+                    raise ValueError("冻结的切片范围与导出选项不一致。")
+                has_frame = context.tile_id is not None
+                if any((value == SlideExportRange.CAPTURE) != has_frame
+                       for value in (selection.slide_range, context.slide_range)):
+                    raise ValueError("无接缝单视场的采集帧与导出范围不一致。")
                 focus_index = int(context.focus_index)
                 origin_x = int(context.origin_x)
                 origin_y = int(context.origin_y)
                 frozen_contexts.append(context)
                 render_suffix = f"viewport_f{focus_index}_x{origin_x}_y{origin_y}"
+                if context.slide_range == SlideExportRange.VISIBLE:
+                    render_suffix = f"visible_f{focus_index}_x{origin_x}_y{origin_y}_{context.viewport_width}x{context.viewport_height}"
+                elif context.slide_range == SlideExportRange.CAPTURE:
+                    render_suffix = f"capture_f{focus_index}_x{origin_x}_y{origin_y}_t{context.tile_id}"
             else:
                 render_suffix = self._render_mode_suffix(selection.render_mode)
             if selection.scale_overlay is not None and (selection.include_scale_overlay or selection.include_combined_overlay):
@@ -593,6 +622,7 @@ class ExportService:
         scale_overlays: list[Path] = []
         combined_overlays: list[Path] = []
         scale_jsons: list[Path] = []
+        omitted_by_document: dict[str, int] = {}
         render_context_by_document = {
             context.document_id: context
             for context in active_plan.render_contexts
@@ -625,6 +655,7 @@ class ExportService:
                 )
                 finish_step()
                 measurement_overlays.append(rendered.path)
+                omitted_by_document[document.id] = rendered.omitted_measurements
             if execution_selection.include_scale_overlay:
                 output_file = self._resolved_output_path(
                     output_path,
@@ -679,6 +710,7 @@ class ExportService:
                 )
                 finish_step()
                 combined_overlays.append(rendered.path)
+                omitted_by_document[document.id] = rendered.omitted_measurements
             if execution_selection.include_scale_json and document.calibration is not None:
                 output_file = self._resolved_output_path(
                     output_path,
@@ -710,6 +742,7 @@ class ExportService:
             plan=active_plan,
             outputs=outputs,
             message="导出完成" if outputs else "未生成任何文件",
+            omitted_measurements=sum(omitted_by_document.values()),
         )
 
     def _deduplicate_planned_files(
@@ -856,7 +889,7 @@ class ExportService:
             kwargs = {
                 "include_measurements": include_measurements,
                 "include_scale": include_scale,
-                "render_mode": render_mode,
+                "render_mode": render_context.render_mode if render_context is not None else render_mode,
             }
             # Preserve compatibility with renderers implementing the previous
             # contract.  The new keyword is only needed for the explicit opt-in
@@ -888,6 +921,7 @@ class ExportService:
                     path=output_path,
                     width=result.width,
                     height=result.height,
+                    omitted_measurements=result.omitted_measurements,
                 )
             encoded = RasterExportWriter().write_file(
                 rendered_path,
@@ -903,6 +937,7 @@ class ExportService:
                 path=output_path,
                 width=encoded.width,
                 height=encoded.height,
+                omitted_measurements=result.omitted_measurements,
             )
         finally:
             temporary_path.unlink(missing_ok=True)

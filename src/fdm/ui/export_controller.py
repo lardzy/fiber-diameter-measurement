@@ -112,11 +112,14 @@ class ExportController:
         target_documents = [document for document in target_documents if document is not None]
         try:
             context_provider = getattr(host, "_export_render_contexts", None)
-            render_contexts = (
-                context_provider(target_documents, selection.render_mode)
-                if callable(context_provider)
-                else None
-            )
+            render_contexts = None
+            if callable(context_provider) and (
+                selection.include_measurement_overlay or selection.include_scale_overlay
+                or selection.include_combined_overlay
+            ):
+                render_contexts = context_provider(
+                    target_documents, selection.render_mode, slide_range=selection.slide_range,
+                )
             scale_preparer = getattr(host, "_prepare_scale_export", None)
             if callable(scale_preparer):
                 render_contexts = scale_preparer(selection, target_documents, render_contexts)
@@ -211,6 +214,9 @@ class ExportController:
         export_root = single_output_path.parent if single_output_path is not None else Path(output_dir)
         host._remember_recent_directory(setting_name="recent_export_dir", directory=export_root, context="导出结果")
         summary_lines = self._format_output_summary(outputs)
+        omitted = getattr(outputs, "omitted_measurements", 0)
+        if omitted:
+            summary_lines.append(f"无接缝单视场已省略 {omitted} 条跨界测量标记，原始记录不变。")
         location_text = (
             str(outputs.get("xlsx", single_output_path))
             if single_output_path is not None

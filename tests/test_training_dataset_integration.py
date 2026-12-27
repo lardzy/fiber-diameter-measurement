@@ -93,6 +93,7 @@ def test_training_export_rebuilds_verified_slide_roi_at_recorded_focus_and_origi
         )
     )
     canvas = DigitalSlideCanvas()
+    canvas._slide_manifest = store.read_manifest()
     canvas._focus_index = 0  # noqa: SLF001 - different from recorded object on purpose
     canvas._viewport_origin = Point(0, 0)  # noqa: SLF001
 

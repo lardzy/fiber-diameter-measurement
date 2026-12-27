@@ -25,9 +25,9 @@ class CanvasViewportSnapshot:
 
     Rectangles use global image coordinates.  For an ordinary image the full
     and mounted rectangles are identical.  A virtualized digital slide keeps
-    the full slide in ``full_image_rect``, publishes the camera field in
-    ``visible_image_rect`` and its fixed pixel-work field in
-    ``native_viewport_rect``.
+    the full slide in ``full_image_rect``, publishes the visible area in
+    ``visible_image_rect``, the pixel work area in ``mounted_image_rect``
+    and the acquisition-sized reference in ``native_viewport_rect``.
     """
 
     document_id: str

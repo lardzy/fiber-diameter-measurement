@@ -15,6 +15,7 @@ from fdm.services.export_service import (
     ExportImageRenderMode as Mode,
     ExportScope,
     ExportSelection,
+    SlideExportRange,
 )
 from fdm.ui.dialogs import ExportOptionsDialog, SettingsDialog
 from fdm.ui.scale_overlay_rendering import (
@@ -580,7 +581,9 @@ def test_digital_freezes_native_origin_focus_calibration_and_output(
         render_mode=Mode.CURRENT_VIEWPORT,
         scale_overlay=spec,
     )
-    contexts = window._export_render_contexts([doc], selection.render_mode)
+    contexts = window._export_render_contexts(
+        [doc], selection.render_mode, slide_range=SlideExportRange.FIELD,
+    )
     contexts = window._prepare_scale_export(selection, [doc], contexts)
     frozen = contexts[doc.id]
     assert (frozen.origin_x, frozen.origin_y) == (8192, 4096)
@@ -629,7 +632,8 @@ def test_digital_preview_masks_old_focus_until_exact_native_pixels_arrive(
     canvas._zoom = 1.0
     canvas._pan = Point(80 - 8192, 80 - 4096)
     preview.begin()
-    native = QImage(240, 180, QImage.Format.Format_RGB32)
+    work = canvas.work_viewport_rect()
+    native = QImage(round(work.width()), round(work.height()), QImage.Format.Format_RGB32)
     native.fill(QColor("#203040"))
     canvas._image = native
     canvas._native_frame_key = canvas._native_request_key()
@@ -652,7 +656,9 @@ def test_digital_preview_masks_old_focus_until_exact_native_pixels_arrive(
     canvas._image.fill(QColor("#405060"))
     canvas._native_frame_key = canvas._native_request_key()
     assert draw_base().pixelColor(point).name() == "#405060"
-    assert preview.current_layout()[0].target[:2] == (8192, 4096)
+    visible = canvas.visible_slide_rect().toAlignedRect()
+    assert visible.width() > 240 and visible.height() > 180
+    assert preview.current_layout()[0].target == visible.getRect()
     assert (
         preview.panel.region.currentData() == "viewport"
         and not preview.panel.region.isEnabled()

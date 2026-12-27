@@ -116,7 +116,7 @@ def _remember_construction_payload(
         remember(document, payload)
 
 
-_DIGITAL_SLIDE_VIEW_METADATA_KEYS = ("viewport_origin", "focus_index")
+_DIGITAL_SLIDE_VIEW_METADATA_KEYS = ("viewport_origin", "focus_index", "browse_view")
 
 
 def _current_digital_slide_view_metadata(document: Any) -> dict[str, Any] | None:

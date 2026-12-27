@@ -10816,6 +10816,10 @@ class CanvasAndExportTests(unittest.TestCase):
                     focus_levels=[-100, 0, 100],
                 ),
             )
+            image = QImage(220, 140, QImage.Format.Format_RGB32)
+            image.fill(QColor("#ffffff"))
+            for focus in range(3):
+                store.write_tile(DigitalSlideTile(focus, 0, 0, 220, 140), image)
             store.close()
             try:
                 window._add_digital_slide_document_from_path(slide_path, document=None)

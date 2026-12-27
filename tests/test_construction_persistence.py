@@ -433,16 +433,23 @@ def test_digital_slide_construction_history_preserves_live_navigation_for_save()
     # construction command that was just recorded.
     document.metadata["digital_slide"]["viewport_origin"] = [1200, 2200]
     document.metadata["digital_slide"]["focus_index"] = 4
+    live_view = {
+        "version": 1, "center": [2000.5, 2800.0], "zoom": 0.5,
+        "mode": "custom", "large_area_browse": False,
+    }
+    document.metadata["digital_slide"]["browse_view"] = dict(live_view)
 
     assert document.history.undo(document)
     assert document.construction_entities == []
     assert document.metadata["digital_slide"]["capture_scale"] == 1.0
+    assert document.metadata["digital_slide"]["browse_view"] == live_view
     assert document.metadata["digital_slide"]["viewport_origin"] == [1200, 2200]
     assert document.metadata["digital_slide"]["focus_index"] == 4
 
     assert document.history.redo(document)
     assert [item.id for item in document.construction_entities] == [entity.id]
     assert document.metadata["digital_slide"]["capture_scale"] == 2.0
+    assert document.metadata["digital_slide"]["browse_view"] == live_view
     assert document.metadata["digital_slide"]["viewport_origin"] == [1200, 2200]
     assert document.metadata["digital_slide"]["focus_index"] == 4
 
@@ -450,6 +457,7 @@ def test_digital_slide_construction_history_preserves_live_navigation_for_save()
     saved_slide_metadata = save_payload["metadata"]["digital_slide"]
     assert saved_slide_metadata["viewport_origin"] == [1200, 2200]
     assert saved_slide_metadata["focus_index"] == 4
+    assert saved_slide_metadata["browse_view"] == live_view
 
 
 def test_session_snapshot_is_sparse_until_construction_content_exists() -> None:

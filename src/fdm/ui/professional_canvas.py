@@ -92,6 +92,13 @@ class ProfessionalCanvasController:
         method = getattr(self.canvas, "focus_index", None)
         return method() if method else None
 
+    def has_pending_operation(self) -> bool:
+        """Protect confirmed input and active edits while navigating a slide."""
+        return bool(
+            self.points or self.features or self.evidence is not None
+            or self.drag is not None or self.geometry_drag is not None
+        )
+
     def results(self):
         document = self.canvas._document
         if document is None:

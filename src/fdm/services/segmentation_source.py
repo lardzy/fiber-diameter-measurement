@@ -118,6 +118,16 @@ class SegmentationSourceSnapshot:
     def to_global_rings(self, rings: Iterable[Iterable[Point]]) -> list[list[Point]]:
         return [self.to_global_points(ring) for ring in rings]
 
+    def to_global_box(self, box: object) -> tuple[int, int, int, int] | None:
+        if not isinstance(box, (tuple, list)) or len(box) != 4:
+            return None
+        try:
+            x0, y0, x1, y1 = (round(float(value)) for value in box)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        ox, oy = round(self.origin_px.x), round(self.origin_px.y)
+        return x0 + ox, y0 + oy, x1 + ox, y1 + oy
+
     def to_local_box(
         self,
         box: tuple[int, int, int, int] | None,
@@ -205,11 +215,6 @@ def digital_slide_segmentation_snapshot(
     focus_index: int,
 ) -> SegmentationSourceSnapshot:
     manifest = store.read_manifest()
-    metadata = manifest.metadata if isinstance(manifest.metadata, dict) else {}
-    try:
-        blend_width = int(metadata.get("blend_width", 0) or 0)
-    except (TypeError, ValueError):
-        blend_width = 0
     x = int(round(origin_px.x))
     y = int(round(origin_px.y))
     if not (0 <= x < int(manifest.width) and 0 <= y < int(manifest.height)):
@@ -218,20 +223,13 @@ def digital_slide_segmentation_snapshot(
         raise ValueError("分割焦层超出数字切片范围。")
     width = max(1, min(int(width), max(1, int(manifest.width) - x)))
     height = max(1, min(int(height), max(1, int(manifest.height) - y)))
-    image = store.render_viewport(
+    image, coverage = store.render_viewport_with_coverage(
         x=x,
         y=y,
         width=width,
         height=height,
         z_index=int(focus_index),
-        blend_width=blend_width,
-    )
-    coverage = store.viewport_coverage_mask(
-        x=x,
-        y=y,
-        width=width,
-        height=height,
-        z_index=int(focus_index),
+        blend_width=manifest.blend_width_px,
     )
     if not bool(coverage.any()):
         raise ValueError("当前焦层与视野没有可用于分割的有效图块。")

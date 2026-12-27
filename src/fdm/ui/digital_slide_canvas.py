@@ -74,8 +74,11 @@ _NATIVE_NAVIGATION_HANDOFF_OVERLAP = 0.5
 # acquisition field back and forth across more than three focus levels.
 _DISPLAY_FRAME_CACHE_LIMIT = 8
 _DISPLAY_FRAME_CACHE_BYTES = 96 * 1024 * 1024
+# Allow several full 4K fields, but never materialize a huge slide at once
+# after a very small window was maximized or a view restored on a new screen.
+_MAX_EXPANDED_FRAME_BYTES = 256 * 1024 * 1024
 _VECTOR_MEASUREMENT_TOOLS = {"manual", "snap", "continuous_manual"}
-LARGE_AREA_BROWSE_NOTICE = "大范围浏览模式：放大到单视场后可测量"
+LARGE_AREA_BROWSE_NOTICE = "大范围浏览模式：放大至「原始视场适合」倍率后可测量"
 
 
 def digital_slide_boundary_color(palette: QPalette) -> QColor:
@@ -171,7 +174,8 @@ class DigitalSlideCanvas(DocumentCanvas):
     _loupeResult = Signal(object)
     _professionalSourceRevisionReady = Signal(object)
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, expanded_view: bool = False) -> None:
+        self._expanded_view = expanded_view
         super().__init__(parent)
         self._display_brightness = 0
         self._display_exposure_tenths = 0
@@ -185,7 +189,10 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._viewport_origin = Point(0.0, 0.0)
         self._browse_center = Point(0.0, 0.0)
         self._pan_content_rect = QRectF()
-        self._browse_view_restored = False
+        # In the analysis workspace, the same zoom can be editable or not
+        # after the host changes size. None denotes a legacy view awaiting
+        # its first laid-out viewport.
+        self._expanded_large_area: bool | None = None
         self._view_generation = 0
         self._render_frame: DigitalSlideRenderFrame | None = None
         self._spatial_frames: tuple[DigitalSlideRenderFrame, ...] = ()
@@ -230,8 +237,8 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._latest_display_request_id = 0
         self._latest_native_request_id = 0
         self._latest_overview_request_id = 0
-        self._native_frame_key: tuple[int, int, int] | None = None
-        self._native_frame_pending_key: tuple[int, int, int] | None = None
+        self._native_frame_key: tuple[int, ...] | None = None
+        self._native_frame_pending_key: tuple[int, ...] | None = None
         self._native_frame_ever_ready = False
         self._pixel_work_enabled = True
         self._pixel_work_reason = ""
@@ -368,7 +375,8 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._focus_index = self._normalized_focus_index(focus_index)
         self._focus_direction = 0
         self._last_wheel_at = self._last_navigation_at = 0.0
-        self._browse_view_restored = False
+        restored_view = None
+        self._expanded_large_area = None
         browse_payload = slide_meta.get("browse_view")
         try:
             browse_version = (
@@ -385,7 +393,7 @@ class DigitalSlideCanvas(DocumentCanvas):
                 mode = CanvasZoomMode(str(browse_payload.get("mode", CanvasZoomMode.CUSTOM.value)))
                 center_x = float(center[0])
                 center_y = float(center[1])
-            except (IndexError, TypeError, ValueError):
+            except (IndexError, KeyError, TypeError, ValueError):
                 zoom = 0.0
                 mode = CanvasZoomMode.CUSTOM
                 center_x = math.nan
@@ -401,13 +409,17 @@ class DigitalSlideCanvas(DocumentCanvas):
                 self._browse_center = Point(center_x, center_y)
                 self._zoom = zoom
                 self._zoom_mode = mode
-                self._browse_view_restored = True
-        if not self._browse_view_restored:
+                restored_view = self.browse_view()
+                large_area = browse_payload.get("large_area_browse")
+                if self.expanded_view_enabled() and isinstance(large_area, bool):
+                    self._expanded_large_area = large_area
+        if restored_view is None:
             self._browse_center = Point(
                 self._viewport_origin.x + self._slide_manifest.viewport_width / 2.0,
                 self._viewport_origin.y + self._slide_manifest.viewport_height / 2.0,
             )
         self._initial_fit_done = False
+        self._initial_fit_pending = False
         self._invalidate_viewport_buffer()
         if defer_rendering:
             # Preserve focus/origin for save and export, but a never-viewed
@@ -424,19 +436,20 @@ class DigitalSlideCanvas(DocumentCanvas):
         image.fill(QColor("#101820"))
         super().set_document(document, image)
         document.image_size = (self._slide_manifest.width, self._slide_manifest.height)
-        if self._browse_view_restored:
-            browse_payload = slide_meta.get("browse_view")
-            assert isinstance(browse_payload, dict)
-            self._zoom = max(
-                self._whole_slide_fit_zoom(),
-                min(40.0, float(browse_payload.get("zoom", 1.0) or 1.0)),
-            )
-            try:
-                self._zoom_mode = CanvasZoomMode(
-                    str(browse_payload.get("mode", CanvasZoomMode.CUSTOM.value))
-                )
-            except ValueError:
-                self._zoom_mode = CanvasZoomMode.CUSTOM
+        if restored_view is not None:
+            # A saved fixed scale may be smaller than today's fit after,
+            # for instance, moving to a larger screen.
+            self._zoom_mode = restored_view.mode
+            minimum = 1.0e-9 if self.expanded_view_enabled() else self._whole_slide_fit_zoom()
+            self._zoom = max(minimum, min(40.0, restored_view.zoom))
+            if self.expanded_view_enabled():
+                if self._zoom_mode is CanvasZoomMode.FIT:
+                    self._zoom = self._whole_slide_fit_zoom()
+                    self._expanded_large_area = self._below_measurement_zoom(self._zoom)
+                elif self._zoom_mode is CanvasZoomMode.NATIVE_FIELD_FIT:
+                    self._expanded_large_area = False
+                elif self.isVisible() and self._expanded_large_area is None:
+                    self._expanded_large_area = self._below_measurement_zoom(self._zoom)
         else:
             # ``DocumentCanvas.set_document()`` restores the legacy image zoom.
             # Establish a native-field camera scale before clamping the derived
@@ -444,9 +457,17 @@ class DigitalSlideCanvas(DocumentCanvas):
             # recentered to the whole-slide midpoint before the deferred fit.
             self._zoom = self._native_field_fit_zoom()
             self._zoom_mode = CanvasZoomMode.NATIVE_FIELD_FIT
+            if self.expanded_view_enabled():
+                self._expanded_large_area = False
         self._clamp_viewport()
-        self._clamp_browse_center()
+        # A hidden tab may still be taller/wider than its eventual host.
+        # Clamping now would irreversibly move saved points near the edges.
+        awaiting_layout = self.expanded_view_enabled() and not self.isVisible()
+        if not awaiting_layout:
+            self._clamp_browse_center()
         self._sync_pan_from_browse_center()
+        if awaiting_layout:
+            self._pan_content_rect = QRectF()  # Force reconciliation in showEvent.
         self._update_native_viewport_origin()
         self._native_frame_key = None
         self._native_frame_pending_key = None
@@ -455,7 +476,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._request_presentation_preview()
         self._request_interactive_frames()
         self._update_pixel_work_state()
-        if self._browse_view_restored:
+        if restored_view is not None:
             self._initial_fit_done = True
             self._publish_view_transform(zoom_changed=True)
         else:
@@ -607,6 +628,10 @@ class DigitalSlideCanvas(DocumentCanvas):
             # final bounds with the current mode, including restored views.
             if self._slide_manifest is not None and self._pan_content_rect != self._content_rect():
                 self._sync_resized_view()
+            if (self.expanded_view_enabled() and self._slide_manifest is not None
+                    and self._expanded_large_area is None):
+                self._expanded_large_area = self._below_measurement_zoom(self._zoom)
+                self._persist_view_state()
         finally:
             self._preparing_show = False
         self._start_renderer()
@@ -672,7 +697,18 @@ class DigitalSlideCanvas(DocumentCanvas):
             )
         )
 
+    def expanded_view_enabled(self) -> bool:
+        return self._expanded_view
+
+    def visible_slide_pixel_rect(self) -> QRectF:
+        """Cover all touched pixels, ignoring roundoff at integer boundaries."""
+        visible = self.visible_slide_rect()
+        if visible.isEmpty():
+            return QRectF()
+        return QRectF(visible.adjusted(1e-8, 1e-8, -1e-8, -1e-8).toAlignedRect())
+
     def native_viewport_rect(self) -> QRectF:
+        """Original acquisition-sized reference for navigation and export."""
         if self._slide_manifest is None:
             return QRectF()
         return QRectF(
@@ -681,6 +717,27 @@ class DigitalSlideCanvas(DocumentCanvas):
             float(self._slide_manifest.viewport_width),
             float(self._slide_manifest.viewport_height),
         )
+
+    def work_viewport_rect(self) -> QRectF:
+        """Integer slide pixels needed for this view, including the reference field.
+
+        Keep one field available when zooming in. Browsing uses the reduced
+        display compositor and must never request a whole-slide native raster.
+        """
+        native = self.native_viewport_rect()
+        if not self._expanded_view or native.isEmpty() or self.large_area_browse_active():
+            return native
+        return native.united(self.visible_slide_pixel_rect())
+
+    def _expanded_frame_too_large(self) -> bool:
+        if not self._expanded_view or self._slide_manifest is None or self.large_area_browse_active():
+            return False
+        rect = self.work_viewport_rect()
+        field = self._slide_manifest.viewport_width * self._slide_manifest.viewport_height
+        return rect.width() * rect.height() > max(field, _MAX_EXPANDED_FRAME_BYTES // 4)
+
+    def _use_display_compositor(self) -> bool:
+        return self.large_area_browse_active() or self._expanded_frame_too_large()
 
     def pixel_work_enabled(self) -> bool:
         return bool(self._pixel_work_enabled)
@@ -752,12 +809,24 @@ class DigitalSlideCanvas(DocumentCanvas):
         return None
 
     def large_area_browse_active(self) -> bool:
-        """Return whether the camera is below the native pixel-work scale."""
+        """Return whether the user chose to browse below the measurement scale."""
 
-        return bool(
-            self._slide_manifest is not None
-            and self._zoom + _PIXEL_WORK_EPSILON < self._native_field_fit_zoom()
-        )
+        if self._slide_manifest is None:
+            return False
+        if self.expanded_view_enabled() and self._expanded_large_area is not None:
+            return self._expanded_large_area
+        return self._below_measurement_zoom(self._zoom)
+
+    def _below_measurement_zoom(self, zoom: float) -> bool:
+        return zoom + _PIXEL_WORK_EPSILON < self._native_field_fit_zoom()
+
+    def _bounded_browse_zoom(self, zoom: float) -> float:
+        minimum = self._whole_slide_fit_zoom()
+        if self.expanded_view_enabled():
+            # A window can grow larger than the entire slide. A subsequent
+            # pan or zoom-out must not magnify it to compensate.
+            minimum = min(minimum, self.view_zoom())
+        return max(minimum, min(40.0, float(zoom)))
 
     def native_viewport_indicator_visible(self) -> bool:
         return bool(self._native_viewport_indicator_visible)
@@ -774,7 +843,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         return bool(
             self._slide_manifest is None
             or not self._native_frame_ever_ready
-            or self.large_area_browse_active()
+            or self._use_display_compositor()
             or self._viewport_buffer_error_blocked
         )
 
@@ -820,7 +889,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         return type(snapshot)(
             document_id=snapshot.document_id,
             full_image_rect=snapshot.full_image_rect,
-            mounted_image_rect=self.native_viewport_rect(),
+            mounted_image_rect=self.work_viewport_rect(),
             visible_image_rect=self.visible_slide_rect(),
             zoom=snapshot.zoom,
             mode=snapshot.mode,
@@ -839,6 +908,8 @@ class DigitalSlideCanvas(DocumentCanvas):
             max(1.0, float(self.width()) - (_VIEW_MARGIN * 2.0)),
             max(1.0, float(self.height()) - (_VIEW_MARGIN * 2.0)),
         )
+        if self._expanded_view:
+            return available
         native_aspect = float(self._slide_manifest.viewport_width) / max(
             1.0, float(self._slide_manifest.viewport_height)
         )
@@ -1053,7 +1124,11 @@ class DigitalSlideCanvas(DocumentCanvas):
         )
         self._clamp_viewport()
 
-    def _native_request_key(self) -> tuple[int, int, int]:
+    def _native_request_key(self) -> tuple[int, ...]:
+        if self._expanded_view:
+            rect = self.work_viewport_rect()
+            return (int(rect.x()), int(rect.y()), int(self._focus_index),
+                    int(rect.width()), int(rect.height()))
         return (
             int(round(self._viewport_origin.x)),
             int(round(self._viewport_origin.y)),
@@ -1082,12 +1157,24 @@ class DigitalSlideCanvas(DocumentCanvas):
             except ValueError:
                 mode = CanvasZoomMode.CUSTOM
         previous_zoom = float(self._zoom)
-        minimum = self._whole_slide_fit_zoom()
-        requested = max(minimum, min(40.0, float(zoom)))
-        threshold = self._native_field_fit_zoom()
+        requested = self._bounded_browse_zoom(zoom)
+        was_browsing = self.large_area_browse_active()
+        browsing = self._below_measurement_zoom(requested)
+        if self.expanded_view_enabled():
+            # The threshold follows the current canvas, but changing the
+            # layout alone must never revoke or grant measurement access.
+            # Zooming in after enlarging a window must not revoke it either.
+            if not zoom_changed:
+                browsing = was_browsing
+            elif mode not in {CanvasZoomMode.FIT, CanvasZoomMode.NATIVE_FIELD_FIT}:
+                if requested >= previous_zoom and not was_browsing:
+                    browsing = False
+                elif requested <= previous_zoom and was_browsing:
+                    browsing = True
+        professional = getattr(self, "_professional_controller", None)
         if (
-            requested + _PIXEL_WORK_EPSILON < threshold
-            and self._zoom + _PIXEL_WORK_EPSILON >= threshold
+            browsing
+            and not was_browsing
             and (
                 self._text_editor is not None
                 or self._has_pointer_edit_operation()
@@ -1095,6 +1182,8 @@ class DigitalSlideCanvas(DocumentCanvas):
                 or self.has_magic_segment_session()
                 or self.has_reference_instance_session()
                 or self.has_fiber_quick_session()
+                or (self.expanded_view_enabled() and professional is not None
+                    and professional.has_pending_operation())
             )
         ):
             self.browseNoticeRequested.emit(
@@ -1108,6 +1197,13 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._set_active_snap_candidate(None)
         if not math.isclose(previous_zoom, requested):
             self._painted_layers = ()
+        previous_key = self._native_request_key()
+        if self.expanded_view_enabled():
+            self._expanded_large_area = browsing
+            if zoom_changed:
+                # An explicit scale choice supersedes a queued first fit.
+                self._initial_fit_pending = False
+                self._initial_fit_done = True
         self._zoom = requested
         self._navigation_velocity = Point(0.0, 0.0)
         self._zoom_mode = mode
@@ -1116,7 +1212,6 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._last_wheel_at = self._last_navigation_at = 0.0
         self._clamp_browse_center()
         self._sync_pan_from_browse_center()
-        previous_key = self._native_request_key()
         self._update_native_viewport_origin()
         if self._native_request_key() != previous_key:
             self._native_frame_pending_key = None
@@ -1200,6 +1295,7 @@ class DigitalSlideCanvas(DocumentCanvas):
             disk_cache_bytes=cache_gib * 1024 * 1024 * 1024,
             result_callback=publish_result,
             failure_callback=publish_failure,
+            match_viewport_pixels=self._expanded_view,
         )
 
     def _render_source_identity(self) -> str | None:
@@ -1226,17 +1322,7 @@ class DigitalSlideCanvas(DocumentCanvas):
             renderer.close()
 
     def _blend_width(self) -> int:
-        metadata = (
-            getattr(self._slide_manifest, "metadata", None)
-            if self._slide_manifest is not None
-            else None
-        )
-        if not isinstance(metadata, dict):
-            return 0
-        try:
-            return max(0, int(metadata.get("blend_width", 0) or 0))
-        except (TypeError, ValueError):
-            return 0
+        return getattr(self._slide_manifest, "blend_width_px", 0)
 
     def _clear_navigation_transition(self) -> None:
         self._navigation_transition_image = None
@@ -1305,7 +1391,7 @@ class DigitalSlideCanvas(DocumentCanvas):
             self._update_pixel_work_state()
             self.update()
             return
-        if self.large_area_browse_active():
+        if self._use_display_compositor():
             self._final_render_timer.stop()
             self._request_display_frame()
             return
@@ -1328,7 +1414,7 @@ class DigitalSlideCanvas(DocumentCanvas):
             self._update_pixel_work_state()
             self.update()
             return
-        if self.large_area_browse_active():
+        if self._use_display_compositor():
             # The renderer cancels superseded generations between tiles. A
             # single wheel tick should never pay the rapid-scroll debounce.
             self._final_render_timer.stop()
@@ -1484,9 +1570,9 @@ class DigitalSlideCanvas(DocumentCanvas):
     ] | None:
         if self._slide_manifest is None:
             return None
-        key = self._native_request_key()
-        source_width = max(1, int(self._slide_manifest.viewport_width))
-        source_height = max(1, int(self._slide_manifest.viewport_height))
+        rect = self.work_viewport_rect()
+        source_width = max(1, int(rect.width()))
+        source_height = max(1, int(rect.height()))
         scale = min(
             1.0,
             float(_NATIVE_FOCUS_PREVIEW_MAX_EDGE)
@@ -1494,8 +1580,8 @@ class DigitalSlideCanvas(DocumentCanvas):
         )
         return (
             (
-                float(key[0]),
-                float(key[1]),
+                rect.x(),
+                rect.y(),
                 float(source_width),
                 float(source_height),
             ),
@@ -1603,7 +1689,7 @@ class DigitalSlideCanvas(DocumentCanvas):
             self._update_pixel_work_state()
             self.update()
             return
-        if self.large_area_browse_active():
+        if self._use_display_compositor():
             self._request_display_frame()
         else:
             self._request_native_frame()
@@ -1730,14 +1816,12 @@ class DigitalSlideCanvas(DocumentCanvas):
                     and self._focus_transition_frame.focus_index != self._focus_index)
 
     def _native_render_request(self) -> DigitalSlideRenderRequest:
-        key = self._native_request_key()
-        width = int(self._slide_manifest.viewport_width)
-        height = int(self._slide_manifest.viewport_height)
+        rect = self.work_viewport_rect()
         return DigitalSlideRenderRequest(
             request_id=self._render_request_id,
             purpose="native",
-            source_rect=(float(key[0]), float(key[1]), float(width), float(height)),
-            output_size_px=(width, height),
+            source_rect=rect.getRect(),
+            output_size_px=rect.size().toSize().toTuple(),
             focus_index=int(self._focus_index),
             device_pixel_ratio=1.0,
             blend_width=self._blend_width(),
@@ -1759,7 +1843,7 @@ class DigitalSlideCanvas(DocumentCanvas):
             return
         scale_preview = getattr(self, "_scale_overlay_preview", None)
         scale_visible = bool(scale_preview and self._document and scale_preview.is_visible(self._document))
-        if self._zoom + _PIXEL_WORK_EPSILON < self._native_field_fit_zoom() and not scale_visible:
+        if self._use_display_compositor() and (self._expanded_view or not scale_visible):
             self._native_frame_pending_key = None
             return
         key = self._native_request_key()
@@ -1785,7 +1869,8 @@ class DigitalSlideCanvas(DocumentCanvas):
                 and self._coarse_render_frame is None):
             # Use the continuous camera for paint coverage, including the
             # fractional edge beyond the rounded, integer measurement field.
-            visible = self._source_view_rect().toAlignedRect()
+            visible = (self.visible_slide_pixel_rect().toRect() if self._expanded_view
+                       else self._source_view_rect().toAlignedRect())
             paint_request = replace(
                 request, source_rect=QRectF(visible).getRect(),
                 output_size_px=(visible.width(), visible.height()),
@@ -1822,21 +1907,13 @@ class DigitalSlideCanvas(DocumentCanvas):
     def _desired_final_cache_key(self) -> tuple[object, ...] | None:
         if self._slide_manifest is None:
             return None
-        if not self.large_area_browse_active():
-            key = self._native_request_key()
+        if not self._use_display_compositor():
+            rect = self.work_viewport_rect()
             return self._frame_cache_key(
                 purpose="native",
                 focus_index=self._focus_index,
-                source_rect=(
-                    float(key[0]),
-                    float(key[1]),
-                    float(self._slide_manifest.viewport_width),
-                    float(self._slide_manifest.viewport_height),
-                ),
-                output_size_px=(
-                    int(self._slide_manifest.viewport_width),
-                    int(self._slide_manifest.viewport_height),
-                ),
+                source_rect=rect.getRect(),
+                output_size_px=rect.size().toSize().toTuple(),
                 device_pixel_ratio=1.0,
             )
         content = self._content_rect()
@@ -1862,7 +1939,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         cached = self._display_frame_cache.get(key)
         if cached is not None:
             self._display_frame_cache.move_to_end(key)
-        elif use_native_preload and not self.large_area_browse_active():
+        elif use_native_preload and not self._use_display_compositor():
             lookup = getattr(self._renderer, "cached_native_frame", None)
             if callable(lookup):
                 cached = lookup(self._native_render_request())
@@ -2269,7 +2346,7 @@ class DigitalSlideCanvas(DocumentCanvas):
                 or frame.quality != "final" or frame.image.isNull()):
             return
         key = self._native_request_key()
-        native = self.native_viewport_rect()
+        native = self.work_viewport_rect()
         if (frame.source_rect != native.getRect() or frame.output_size_px != native.size().toTuple()
                 or frame.image.size() != native.size().toSize()):
             return
@@ -2360,9 +2437,12 @@ class DigitalSlideCanvas(DocumentCanvas):
         if self._slide_manifest is None:
             enabled = False
             reason = "未加载数字切片"
-        elif self._zoom + _PIXEL_WORK_EPSILON < self._native_field_fit_zoom():
+        elif self.large_area_browse_active():
             enabled = False
             reason = LARGE_AREA_BROWSE_NOTICE
+        elif self._expanded_frame_too_large():
+            enabled = False
+            reason = "当前可见区域过大，请放大后再使用需要原图像素的工具。"
         elif self._native_frame_key != self._native_request_key():
             enabled = False
             reason = (
@@ -2395,6 +2475,11 @@ class DigitalSlideCanvas(DocumentCanvas):
         return Point(self._viewport_origin.x, self._viewport_origin.y)
 
     def mounted_image_origin(self) -> Point:
+        if self._expanded_view:
+            if self._native_frame_key is not None:
+                return Point(*self._native_frame_key[:2])
+            rect = self.work_viewport_rect()
+            return Point(rect.x(), rect.y())
         return self.viewport_origin()
 
     def _centerline_source(self, *points: Point) -> tuple[QImage, Point] | None:
@@ -2402,6 +2487,19 @@ class DigitalSlideCanvas(DocumentCanvas):
         # handoff, even when vector input is available on a low-resolution tile.
         if not self.pixel_work_enabled() or self._native_frame_key != self._native_request_key():
             return None
+        if self._expanded_view:
+            # A seed trace can follow a fibre anywhere in its source image.
+            # Check coverage without allocating a second, full-size mask.
+            frame = self._current_presentation_frame()
+            if frame is None or not frame.pixel_exact:
+                return None
+            missing = QRegion(self.work_viewport_rect().toRect())
+            for rect in frame.coverage_rects:
+                missing -= QRegion(QRectF(*rect).toRect())
+                if missing.isEmpty():
+                    break
+            if not missing.isEmpty():
+                return None
         return super()._centerline_source(*points)
 
     def navigation_mode(self) -> str:
@@ -2865,7 +2963,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         return self.visible_slide_rect()
 
     def visible_source_pixel_rect(self) -> tuple[float, float, float, float] | None:
-        native = self.native_viewport_rect()
+        native = self.visible_slide_rect() if self._expanded_view else self.native_viewport_rect()
         if native.isEmpty():
             return None
         return native.x(), native.y(), native.width(), native.height()
@@ -2959,6 +3057,12 @@ class DigitalSlideCanvas(DocumentCanvas):
             return lookup(z, prepare=self._held_focus == z)
         return None
 
+    def scale_preview_ready(self) -> bool:
+        if self._expanded_view and self._use_display_compositor():
+            frame = self._current_presentation_frame()
+            return bool(frame and frame.purpose == "display" and frame.complete and frame.quality == "final")
+        return self._native_frame_key == self._native_request_key() and self._image is not None
+
     def _draw_base_image(self, painter: QPainter) -> QRectF:
         recordable = self._recordable
         if recordable:
@@ -3007,10 +3111,11 @@ class DigitalSlideCanvas(DocumentCanvas):
             # The continuous camera can extend half a pixel past the rounded
             # field even after settle. Clip the backing to the exposed bands
             # and keep all measured pixels in their true slide coordinates.
-            if not destination.contains(content):
+            paint_area = content.intersected(full_target) if self._expanded_view else content
+            if not destination.contains(paint_area):
                 painter.save()
                 interior = destination.toAlignedRect().adjusted(1, 1, -1, -1)
-                fringe = QRegion(content.toAlignedRect()) - QRegion(interior)
+                fringe = QRegion(paint_area.toAlignedRect()) - QRegion(interior)
                 painter.setClipRegion(fringe, Qt.ClipOperation.IntersectClip)
                 if neighbours:
                     for region in neighbours:
@@ -3063,7 +3168,7 @@ class DigitalSlideCanvas(DocumentCanvas):
                 draw_image(frame_target, frame.image, coverage_region)
                 painter.restore()
             elif (not large_area and (allow_other_focus or frame.purpose == "focus_preview")
-                    and frame.source_rect == self.native_viewport_rect().getRect()):
+                    and frame.source_rect == self.work_viewport_rect().getRect()):
                 draw_native_field(frame_target, frame.image)
             else:
                 draw_image(frame_target, frame.image, None if frame.complete else frame.coverage_rects)
@@ -3074,7 +3179,7 @@ class DigitalSlideCanvas(DocumentCanvas):
                 painted = frame
             target = frame_target
 
-        large_area = self.large_area_browse_active()
+        large_area = self._use_display_compositor()
         current = self._render_frame
         native_frame = current or (self._previous_render_frame if spatially_ready else None)
         handoff = self._focus_transition_frame
@@ -3234,15 +3339,18 @@ class DigitalSlideCanvas(DocumentCanvas):
                 QTimer.singleShot(0, self, self._notify_displayed_focus)
         scale_preview = getattr(self, "_scale_overlay_preview", None)
         if scale_preview is not None and self._document and scale_preview.is_visible(self._document):
-            native = self.native_viewport_rect()
-            top_left = self.image_to_widget(Point(native.x(), native.y()))
-            native_target = QRectF(top_left.x(), top_left.y(), native.width() * self._zoom, native.height() * self._zoom)
-            if self._native_frame_key == self._native_request_key() and self._image is not None:
-                painter.drawImage(native_target, self._image)
-            else:
+            if not self.scale_preview_ready():
                 # The export preview must never present a retained old-focus
                 # browsing transition as the requested native image.
-                painter.fillRect(native_target, QColor("#29343C"))
+                painter.fillRect(full_target.intersected(content), QColor("#29343C"))
+            elif self._expanded_view and large_area:
+                # The range is in source pixels. Show the full unadjusted
+                # display frame without mounting the entire slide at 1:1.
+                painter.drawImage(self._frame_target_rect(current), current.image)
+            else:
+                native = self.work_viewport_rect()
+                top_left = self.image_to_widget(Point(native.x(), native.y()))
+                painter.drawImage(QRectF(top_left, native.size() * self._zoom), self._image)
         painter.restore()
 
         painter.save()
@@ -3297,7 +3405,7 @@ class DigitalSlideCanvas(DocumentCanvas):
             self._viewport_buffer_error_blocked or perf_counter() - self._last_navigation_at > _COMBINED_MOTION_SECONDS
         )
         message = self.focus_label() if show_focus else (
-            self._pixel_work_reason or "放大到单视场后可测量"
+            self._pixel_work_reason or LARGE_AREA_BROWSE_NOTICE
         )
         metrics = painter.fontMetrics()
         text_rect = metrics.boundingRect(message).adjusted(-10, -6, 10, 6)
@@ -3321,21 +3429,45 @@ class DigitalSlideCanvas(DocumentCanvas):
     def _sync_resized_view(self) -> None:
         if self._slide_manifest is None:
             return
+        if self.expanded_view_enabled() and (
+            getattr(self, "_deferred_slide_document", None) is not None or self._initial_fit_pending
+        ):
+            # showEvent (or the queued first fit) owns the first real layout.
+            # A hidden tab can still have the default QWidget geometry.
+            return
         if self._zoom_mode is CanvasZoomMode.FIT:
             self.fit_to_view()
             return
-        if self._zoom_mode is CanvasZoomMode.NATIVE_FIELD_FIT:
+        if not self.expanded_view_enabled() and self._zoom_mode is CanvasZoomMode.NATIVE_FIELD_FIT:
             self.fit_native_viewport()
             return
-        self._zoom = max(self._whole_slide_fit_zoom(), min(40.0, self._zoom))
+        target_center = self._browse_center
+        layout = self._content_rect()
+        self._zoom = self._bounded_browse_zoom(self._zoom)
         self._clamp_browse_center()
         self._sync_pan_from_browse_center()
         self._update_native_viewport_origin()
+        if self._native_frame_pending_key != self._native_request_key():
+            self._native_frame_pending_key = None
         self._persist_view_state()
         self._advance_view_generation()
+        if (self._expanded_view and not self._use_display_compositor()
+                and self._previous_render_frame is not None
+                and not self._frame_target_rect(self._previous_render_frame).contains(layout)
+                and self._same_focus_preview() is None):
+            # Resizing cancels pending idle work. Ask for the small stored
+            # overview again so it can cover new margins under the old field.
+            self._request_presentation_preview()
         self._request_interactive_frames()
         self._update_pixel_work_state()
-        self._publish_view_transform(zoom_changed=True)
+        if self.expanded_view_enabled():
+            self._publish_viewport_state(throttled=False)
+            # A synchronous status-row relayout can undo the need to clamp
+            # the center above. Re-apply the intended position in that case.
+            if layout != self._content_rect() and target_center != self._browse_center:
+                self.center_on_image_point(target_center)
+        else:
+            self._publish_view_transform(zoom_changed=True)
         self.update()
 
     def _viewport_focus_index(self) -> int | None:
@@ -3402,7 +3534,7 @@ class DigitalSlideCanvas(DocumentCanvas):
             return
         anchor_before = self.widget_to_image(position)
         old_zoom = max(self._zoom, 1.0e-12)
-        requested = max(self._whole_slide_fit_zoom(), min(40.0, float(zoom)))
+        requested = self._bounded_browse_zoom(zoom)
         content_center = self._content_rect().center()
         center = Point(
             anchor_before.x - (position.x() - content_center.x()) / requested,
@@ -3512,11 +3644,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         return self._document.image_size
 
     def _point_in_image(self, point: Point) -> bool:
-        # Pixel-backed tools always operate on the fixed native work field,
-        # even when the browse camera currently shows a larger part of the
-        # slide.  The whole-slide bounds remain available to navigation and
-        # overlay painting, but must never admit an edit outside ``_image``.
-        bounds = self.native_viewport_rect()
+        bounds = self.work_viewport_rect()
         if bounds.isEmpty() or not bounds.isValid():
             return False
         return (
@@ -3527,7 +3655,7 @@ class DigitalSlideCanvas(DocumentCanvas):
     def _clamp_to_mounted_viewport(self, point: Point) -> Point:
         """Clamp a pointer coordinate while retaining global slide space."""
 
-        bounds = self.native_viewport_rect()
+        bounds = self.work_viewport_rect()
         if bounds.isEmpty() or not bounds.isValid():
             return point
         return Point(
@@ -3542,7 +3670,10 @@ class DigitalSlideCanvas(DocumentCanvas):
             self._set_active_snap_candidate(None)
             return None
         candidate = super()._query_object_snap(image_point)
-        if candidate is not None and not self._point_in_image(candidate.point_px):
+        if candidate is not None and (
+            not self._point_in_image(candidate.point_px)
+            or (self._expanded_view and not self.vector_measurement_available(candidate.point_px))
+        ):
             self._set_active_snap_candidate(None)
             return None
         return candidate
@@ -3675,8 +3806,17 @@ class DigitalSlideCanvas(DocumentCanvas):
 
     def _pixel_pointer_event_allowed(self, position: QPointF) -> bool:
         if self._pixel_work_enabled:
-            return True
+            if not self._expanded_view or self._temporary_grab_active or self._text_editor is not None:
+                return True
+            point = self.widget_to_image(position)
+            if not self._content_rect().contains(position):
+                if not self._has_pointer_edit_operation():
+                    return False
+                point = self._clamp_to_mounted_viewport(point)
+            return self.vector_measurement_available(point)
         if self._tool_mode not in _VECTOR_MEASUREMENT_TOOLS:
+            return False
+        if self._expanded_view and not self._content_rect().contains(position):
             return False
         point = self.widget_to_image(position)
         return self._point_in_image(point) and self.vector_measurement_available(point)
@@ -3686,6 +3826,9 @@ class DigitalSlideCanvas(DocumentCanvas):
         if now - self._last_vector_input_notice_at < 1.0:
             return
         self._last_vector_input_notice_at = now
+        if self._expanded_view and self._pixel_work_enabled:
+            self.browseNoticeRequested.emit("请在当前焦层有图像的区域内取点。")
+            return
         reason = (
             "目标焦层尚未覆盖当前位置，请等待低分辨率图像后继续测量。"
             if self._tool_mode in _VECTOR_MEASUREMENT_TOOLS
@@ -3711,6 +3854,8 @@ class DigitalSlideCanvas(DocumentCanvas):
             "zoom": float(self._zoom),
             "mode": self._zoom_mode.value,
         }
+        if self.expanded_view_enabled() and self._expanded_large_area is not None:
+            slide_meta["browse_view"]["large_area_browse"] = self._expanded_large_area
         self._document.metadata["digital_slide"] = slide_meta
 
     def _normalized_focus_index(self, focus_index: int) -> int:
@@ -3782,11 +3927,21 @@ class DigitalSlideCanvas(DocumentCanvas):
     def _apply_initial_fit(self) -> None:
         if not self._initial_fit_pending or self._image is None:
             return
+        if self.expanded_view_enabled() and not self.isVisible() and not self._preparing_show:
+            return
         if (self.width() < 120 or self.height() < 120) and self._initial_fit_attempts < 6:
             self._initial_fit_attempts += 1
             QTimer.singleShot(50, self, self._apply_initial_fit)
             return
+        target_center = self._browse_center
+        layout = self._content_rect()
         self.fit_native_viewport()
+        # The first viewport notification can relayout a status row. Finish
+        # that initial fit against the settled size before freezing the zoom.
+        if (self.expanded_view_enabled() and self._zoom_mode is CanvasZoomMode.NATIVE_FIELD_FIT
+                and layout != self._content_rect()):
+            self._browse_center = target_center
+            self.fit_native_viewport()
 
     def _zoom_current_viewport(self, event: QWheelEvent) -> None:
         if self._image is None:

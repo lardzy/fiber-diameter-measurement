@@ -228,6 +228,7 @@ from fdm.services.export_service import (
     ExportSelection,
     ExportService,
     RenderedExport,
+    SlideExportRange,
 )
 from fdm.services.construction_operations import (
     copy_constructions,
@@ -1575,6 +1576,12 @@ class DerivedImageCommitResult:
         return self.document is not None
 
 
+def _slide_work_geometry(canvas: DigitalSlideCanvas) -> tuple[int, int, int, int]:
+    """Integer source bounds shared by raw tools and their frozen signatures."""
+    rect = canvas.work_viewport_rect()
+    return round(rect.x()), round(rect.y()), round(rect.width()), round(rect.height())
+
+
 @dataclass(frozen=True, slots=True)
 class ImageAnalysisSourceContext:
     document_id: str
@@ -2832,7 +2839,7 @@ class MainWindow(QMainWindow):
             themed_icon("fit", color="#F4C95D")
         )
         self.digital_slide_native_fit_action.setToolTip(
-            "将一个原始采集视场适合到画布；原生像素工作在该比例及以上可用"
+            "按一个原始采集视场确定倍率，周围可见的切片区域同样可以测量"
         )
         self.digital_slide_native_fit_action.triggered.connect(
             self.fit_current_digital_slide_native_viewport
@@ -6387,6 +6394,12 @@ class MainWindow(QMainWindow):
             mode != "select"
             and isinstance(active_canvas, DigitalSlideCanvas)
             and not active_canvas.pixel_work_enabled()
+            # A resize may be waiting for the newly exposed strips. Keep the
+            # selected tool; pointer input still requires current coverage.
+            and not (
+                active_canvas.expanded_view_enabled()
+                and not active_canvas.pixel_work_controls_blocked()
+            )
             and not (
                 mode in {"manual", "snap", "continuous_manual"}
                 and active_canvas.vector_measurement_controls_enabled()
@@ -6394,7 +6407,7 @@ class MainWindow(QMainWindow):
         ):
             self.statusBar().showMessage(
                 active_canvas.pixel_work_unavailable_reason()
-                or "放大到单视场并等待原生工作视场就绪后可使用该工具。",
+                or "请放大至「原始视场适合」倍率，等待当前焦层的原图就绪。",
                 4500,
             )
             mode = "select"
@@ -7583,14 +7596,9 @@ class MainWindow(QMainWindow):
                 )
                 return None
             try:
-                manifest = store.read_manifest()
-                origin = canvas.viewport_origin()
+                x, y, width, height = _slide_work_geometry(canvas)
                 focus_index = canvas.focus_index()
-                x = int(round(origin.x))
-                y = int(round(origin.y))
-                width = int(manifest.viewport_width)
-                height = int(manifest.viewport_height)
-                image = store.render_viewport(
+                image = store.render_complete_viewport(
                     x=x,
                     y=y,
                     width=width,
@@ -9396,13 +9404,12 @@ class MainWindow(QMainWindow):
             )
             return
         try:
-            manifest = store.read_manifest()
-            origin = canvas.viewport_origin()
+            x, y, width, height = _slide_work_geometry(canvas)
             viewport = AnalysisViewport(
-                x=int(round(origin.x)),
-                y=int(round(origin.y)),
-                width=int(manifest.viewport_width),
-                height=int(manifest.viewport_height),
+                x=x,
+                y=y,
+                width=width,
+                height=height,
                 level=int(canvas.focus_index()),
             )
         except (OSError, TypeError, ValueError) as exc:
@@ -9430,7 +9437,7 @@ class MainWindow(QMainWindow):
         if confirmation != QMessageBox.StandardButton.Yes:
             return
         try:
-            image = store.render_viewport(
+            image = store.render_complete_viewport(
                 x=viewport.x,
                 y=viewport.y,
                 width=viewport.width,
@@ -10195,13 +10202,11 @@ class MainWindow(QMainWindow):
             canvas = self._canvases.get(document.id)
             if not isinstance(canvas, DigitalSlideCanvas):
                 return False
-            origin = canvas.viewport_origin()
-            return signature[:5] == (
+            return signature[:7] == (
                 document.id,
                 "digital_slide_viewport",
                 canvas.focus_index(),
-                int(round(origin.x)),
-                int(round(origin.y)),
+                *_slide_work_geometry(canvas),
             )
         return False
 
@@ -10227,14 +10232,9 @@ class MainWindow(QMainWindow):
                 )
                 return None
             try:
-                manifest = store.read_manifest()
-                origin = canvas.viewport_origin()
+                x, y, width, height = _slide_work_geometry(canvas)
                 focus_index = canvas.focus_index()
-                x = int(round(origin.x))
-                y = int(round(origin.y))
-                width = int(manifest.viewport_width)
-                height = int(manifest.viewport_height)
-                image = store.render_viewport(
+                image = store.render_complete_viewport(
                     x=x,
                     y=y,
                     width=width,
@@ -10316,15 +10316,11 @@ class MainWindow(QMainWindow):
             canvas = self._canvases.get(document.id)
             if not isinstance(canvas, DigitalSlideCanvas):
                 return False
-            origin = canvas.viewport_origin()
             return signature[:7] == (
                 document.id,
                 "digital_slide_viewport",
                 canvas.focus_index(),
-                int(round(origin.x)),
-                int(round(origin.y)),
-                signature[5],
-                signature[6],
+                *_slide_work_geometry(canvas),
             )
         return False
 
@@ -10359,19 +10355,21 @@ class MainWindow(QMainWindow):
         if store is None:
             return False
         try:
-            image = store.render_viewport(
-                x=descriptor.origin[0],
-                y=descriptor.origin[1],
-                width=descriptor.viewport_size[0],
-                height=descriptor.viewport_size[1],
-                z_index=descriptor.focus,
-            )
-            if image.isNull():
-                return False
-            return (
-                qimage_to_raster_plane(image).sha256()
-                == descriptor.pixel_sha256
-            )
+            # Previous versions froze analysis crops without seam blending.
+            # Accept that legacy convention only on an exact pixel hash match.
+            blend_width = store.read_manifest().blend_width_px
+            for blend in ((blend_width, 0) if blend_width else (0,)):
+                image = store.render_complete_viewport(
+                    x=descriptor.origin[0],
+                    y=descriptor.origin[1],
+                    width=descriptor.viewport_size[0],
+                    height=descriptor.viewport_size[1],
+                    z_index=descriptor.focus,
+                    blend_width=blend,
+                )
+                if not image.isNull() and qimage_to_raster_plane(image).sha256() == descriptor.pixel_sha256:
+                    return True
+            return False
         except Exception:
             return False
 
@@ -14274,8 +14272,8 @@ class MainWindow(QMainWindow):
             canvas = self._canvases.get(target_document.id)
             parts = []
             if isinstance(canvas, DigitalSlideCanvas):
-                origin = canvas.viewport_origin()
-                parts.append(f"视场: X={int(origin.x)}, Y={int(origin.y)}, {canvas.focus_label()}")
+                visible = canvas.visible_slide_pixel_rect()
+                parts.append(f"视场: X={int(visible.x())}, Y={int(visible.y())}, {canvas.focus_label()}")
                 parts.append(f"移动: {canvas.navigation_mode_label()}")
             parts.append(f"数字化切片: {width_px} x {height_px} px")
             self._image_resolution_label.set_info("  |  ".join(parts), slide=True)
@@ -15109,6 +15107,7 @@ class MainWindow(QMainWindow):
             )
             return []
         manifest = store.read_manifest()
+        current_view = _slide_work_geometry(canvas)
         groups: dict[
             tuple[int, int, int, int, int, bool, str],
             list[Measurement],
@@ -15127,10 +15126,7 @@ class MainWindow(QMainWindow):
             verified = False
             recorded_version = ""
             focus_index = canvas.focus_index()
-            origin_x = int(round(canvas.viewport_origin().x))
-            origin_y = int(round(canvas.viewport_origin().y))
-            width = int(manifest.viewport_width)
-            height = int(manifest.viewport_height)
+            origin_x, origin_y, width, height = current_view
             if isinstance(source, dict) and source.get("kind") == "digital_slide_viewport":
                 origin = source.get("origin_px")
                 size = source.get("size_px")
@@ -15154,10 +15150,7 @@ class MainWindow(QMainWindow):
                 except (TypeError, ValueError, OverflowError):
                     verified = False
                     focus_index = canvas.focus_index()
-                    origin_x = int(round(canvas.viewport_origin().x))
-                    origin_y = int(round(canvas.viewport_origin().y))
-                    width = int(manifest.viewport_width)
-                    height = int(manifest.viewport_height)
+                    origin_x, origin_y, width, height = current_view
                     recorded_version = ""
             groups.setdefault(
                 (
@@ -15187,10 +15180,7 @@ class MainWindow(QMainWindow):
             groups[
                 (
                     canvas.focus_index(),
-                    int(round(canvas.viewport_origin().x)),
-                    int(round(canvas.viewport_origin().y)),
-                    int(manifest.viewport_width),
-                    int(manifest.viewport_height),
+                    *current_view,
                     False,
                     "",
                 )
@@ -15498,6 +15488,8 @@ class MainWindow(QMainWindow):
         )
 
     def _create_export_options_dialog(self, preset: ExportSelection) -> ExportOptionsDialog:
+        from fdm.ui.digital_slide_export import slide_export_scope
+
         current_document = self.current_document()
         current_documents = (
             [current_document]
@@ -15506,6 +15498,8 @@ class MainWindow(QMainWindow):
         )
         return ExportOptionsDialog(
             preset,
+            current_slide_scope=slide_export_scope(current_documents, self._slide_stores),
+            all_slide_scope=slide_export_scope(self.project.documents, self._slide_stores),
             watermark_count_current=sum(bool(d.watermark and d.watermark.enabled) for d in current_documents if not d.is_digital_slide()),
             watermark_count_all=sum(bool(d.watermark and d.watermark.enabled) for d in self.project.documents if not d.is_digital_slide()),
             allow_all_scope=len(self.project.documents) > 1,
@@ -15608,8 +15602,10 @@ class MainWindow(QMainWindow):
             recent_dir=self._app_settings.recent_export_dir,
         )
         default_name = f"{Path(document.path).stem or document.id}_image.png"
+        from fdm.ui.digital_slide_export import slide_export_scope
         dialog = CurrentImageExportDialog(
             default_dir / default_name,
+            capture_reason=slide_export_scope([document], self._slide_stores).capture_reason,
             digital_slide_viewport=document.is_digital_slide(),
             watermark_available=bool(not document.is_digital_slide() and document.watermark and document.watermark.enabled),
             parent=self,
@@ -15617,6 +15613,16 @@ class MainWindow(QMainWindow):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         output_path = dialog.export_path()
+        render_context = None
+        if document.is_digital_slide():
+            try:
+                render_context = self._export_render_contexts(
+                    [document], ExportImageRenderMode.CURRENT_VIEWPORT,
+                    slide_range=dialog.slide_range_combo.currentData(),
+                )[document.id]
+            except (OSError, RuntimeError, ValueError) as exc:
+                QMessageBox.warning(self, "导出当前图像", str(exc))
+                return
         protected_paths: list[Path] = []
         if document.source_type == "filesystem":
             for token in (document.path, document.absolute_path):
@@ -15737,6 +15743,7 @@ class MainWindow(QMainWindow):
                             include_measurements=False,
                             include_scale=False,
                             render_mode=ExportImageRenderMode.CURRENT_VIEWPORT,
+                            render_context=render_context,
                         )
                         if rendered.width <= 0 or rendered.height <= 0:
                             raise OSError("数字切片当前视窗为空。")
@@ -15783,6 +15790,8 @@ class MainWindow(QMainWindow):
             if dialog.export_mode() == CurrentImageExportMode.RAW_PIXELS
             else "当前显示效果"
         )
+        if document.is_digital_slide():
+            source_label = dialog.slide_range_combo.currentText()
         self.statusBar().showMessage(
             f"已导出当前图像（{source_label}）：{output_path}",
             5000,
@@ -21112,7 +21121,7 @@ class MainWindow(QMainWindow):
         target_document.mark_calibration_saved()
 
         operation_phase("canvas.create")
-        canvas = DigitalSlideCanvas()
+        canvas = DigitalSlideCanvas(expanded_view=True)
         canvas.set_navigation_mode(
             "smooth"
             if self._app_settings.digital_slide_smooth_navigation_enabled
@@ -24021,7 +24030,7 @@ class MainWindow(QMainWindow):
             canvas = self._canvases.get(document.id)
             if not isinstance(canvas, DigitalSlideCanvas):
                 return ()
-            rect = canvas.native_viewport_rect()
+            rect = canvas.work_viewport_rect()
             return (*identity, id(self._slide_stores.get(document.id)), canvas.focus_index(),
                     *(round(value) for value in rect.getRect()))
         image = self._current_document_qimage(document)
@@ -24068,7 +24077,7 @@ class MainWindow(QMainWindow):
                 pts.extend(measurement.polygon_px)
             if pts:
                 canvas = self._canvases.get(document.id)
-                origin = canvas.viewport_origin() if isinstance(canvas, DigitalSlideCanvas) else Point(0, 0)
+                origin = canvas.mounted_image_origin() if isinstance(canvas, DigitalSlideCanvas) else Point(0, 0)
                 xs = [p.x - round(origin.x) for p in pts]
                 ys = [p.y - round(origin.y) for p in pts]
                 pad = max(48, int(max(max(xs) - min(xs), max(ys) - min(ys)) * 1.4))
@@ -24423,13 +24432,13 @@ class MainWindow(QMainWindow):
             store = self._slide_stores.get(document.id)
             if store is None:
                 raise ValueError("数字切片来源尚未挂载。")
-            manifest = store.read_manifest()
+            x, y, width, height = _slide_work_geometry(canvas)
             snapshot = digital_slide_segmentation_snapshot(
                 document,
                 store,
-                origin_px=canvas.viewport_origin(),
-                width=manifest.viewport_width,
-                height=manifest.viewport_height,
+                origin_px=Point(x, y),
+                width=width,
+                height=height,
                 focus_index=canvas.focus_index(),
             )
         else:
@@ -24664,7 +24673,7 @@ class MainWindow(QMainWindow):
                 tool_mode=tool_mode,
                 roi_enabled=roi_enabled,
             )
-            canvas.set_fiber_quick_pending_roi(request_id, pending_crop_box)
+            canvas.set_fiber_quick_pending_roi(request_id, source.to_global_box(pending_crop_box))
         if is_fiber_quick_tool_mode(tool_mode) and self._fiber_quick_geometry_worker is not None:
             self._fiber_quick_geometry_worker.cancel_document(document_id)
         self._ensure_prompt_segmentation_worker()
@@ -24815,12 +24824,13 @@ class MainWindow(QMainWindow):
                 return
             global_polygon = source.to_global_points(result.polygon_px)
             global_rings = source.to_global_rings(result.area_rings_px)
+            global_crop_box = source.to_global_box(result.metadata.get("segmentation_crop_box"))
             source_metadata = self._source_result_metadata(source, result)
             if is_fiber_quick_tool_mode(tool_mode):
                 debug_payload = {
                     "segmentation_roi_round": result.metadata.get("segmentation_roi_round"),
                     "segmentation_used_full_image": result.metadata.get("segmentation_used_full_image"),
-                    "segmentation_crop_box": result.metadata.get("segmentation_crop_box"),
+                    "segmentation_crop_box": global_crop_box,
                     "component_area_px": result.metadata.get("component_area_px"),
                     "segmentation_source": source_metadata,
                 }
@@ -24878,28 +24888,9 @@ class MainWindow(QMainWindow):
             else:
                 small_object_used = bool(result.metadata.get("small_object_enhancement_used"))
                 small_object_reject_reason = str(result.metadata.get("small_object_reject_reason", "") or "").strip()
-                small_object_workspace_box = result.metadata.get(
-                    "small_object_workspace_box"
+                small_object_workspace_box = source.to_global_box(
+                    result.metadata.get("small_object_workspace_box")
                 )
-                if (
-                    isinstance(small_object_workspace_box, (tuple, list))
-                    and len(small_object_workspace_box) == 4
-                ):
-                    try:
-                        local_x0, local_y0, local_x1, local_y1 = (
-                            int(round(float(value)))
-                            for value in small_object_workspace_box
-                        )
-                        origin_x = int(round(source.origin_px.x))
-                        origin_y = int(round(source.origin_px.y))
-                        small_object_workspace_box = (
-                            local_x0 + origin_x,
-                            local_y0 + origin_y,
-                            local_x1 + origin_x,
-                            local_y1 + origin_y,
-                        )
-                    except (TypeError, ValueError):
-                        small_object_workspace_box = None
                 if small_object_used:
                     preview_metadata = dict(result.metadata)
                     preview_metadata["small_object_workspace_box"] = (
@@ -24913,15 +24904,12 @@ class MainWindow(QMainWindow):
                 else:
                     self._hide_small_object_preview()
                 roi_workspace_box = None
-                crop_box = result.metadata.get("segmentation_crop_box")
                 roi_context = result.metadata.get("roi_workspace_context")
                 if (
                     not small_object_used and roi_context is not None
                     and result.metadata.get("segmentation_workspace_reusable", True)
-                    and isinstance(crop_box, (tuple, list)) and len(crop_box) == 4
                 ):
-                    ox, oy = int(round(source.origin_px.x)), int(round(source.origin_px.y))
-                    roi_workspace_box = (int(crop_box[0]) + ox, int(crop_box[1]) + oy, int(crop_box[2]) + ox, int(crop_box[3]) + oy)
+                    roi_workspace_box = global_crop_box
                 apply_result = canvas.apply_magic_segment_result(
                     request_id,
                     result.mask,
@@ -24932,7 +24920,7 @@ class MainWindow(QMainWindow):
                         "segmentation_used_full_image": result.metadata.get(
                             "segmentation_used_full_image"
                         ),
-                        "segmentation_crop_box": result.metadata.get("segmentation_crop_box"),
+                        "segmentation_crop_box": global_crop_box,
                         "component_area_px": result.metadata.get("component_area_px"),
                         "reason": result.metadata.get("reason"),
                         "small_object_enhancement_used": result.metadata.get(
@@ -26460,6 +26448,8 @@ class MainWindow(QMainWindow):
         if not isinstance(canvas, DigitalSlideCanvas) or store is None:
             return None
         width, height = document.image_size
+        if not all(0 <= p.x < width and 0 <= p.y < height for p in (line.start, line.end)):
+            return None
         margin = max(12, int(getattr(self.snap_service, "profile_half_width_px", 2)) + 8)
         min_x = int(math.floor(min(line.start.x, line.end.x))) - margin
         min_y = int(math.floor(min(line.start.y, line.end.y))) - margin
@@ -26469,27 +26459,31 @@ class MainWindow(QMainWindow):
         y = max(0, min(min_y, max(0, height - 1)))
         roi_width = max(1, min(width - x, max_x - x))
         roi_height = max(1, min(height - y, max_y - y))
-        try:
-            manifest = store.read_manifest()
-            metadata = manifest.metadata if isinstance(manifest.metadata, dict) else {}
-            blend_width = int(metadata.get("blend_width", 0) or 0)
-            image = store.render_viewport(
-                x=x,
-                y=y,
-                width=roi_width,
-                height=roi_height,
-                z_index=canvas.focus_index(),
-                blend_width=blend_width,
-            )
-        except Exception:
-            return None
-        if image.isNull():
+        # A cross-field line can span an arbitrarily large slide after panning.
+        # Apply the same raw-crop limit as the professional caliper before allocation.
+        if roi_width * roi_height * 4 > 128 * 1024 * 1024:
             return None
         offset = Point(float(x), float(y))
         local_line = Line(
             start=Point(line.start.x - offset.x, line.start.y - offset.y),
             end=Point(line.end.x - offset.x, line.end.y - offset.y),
         )
+        focus = canvas.focus_index()
+        try:
+            image, coverage = store.render_viewport_with_coverage(
+                x=x,
+                y=y,
+                width=roi_width,
+                height=roi_height,
+                z_index=focus,
+                blend_width=canvas._blend_width(),
+            )
+            if not self.snap_service.profile_is_covered(coverage, local_line):
+                return None
+        except Exception:
+            return None
+        if image.isNull():
+            return None
         return image, local_line, offset
 
     def _translate_digital_slide_snap_result(self, result: SnapResult, original_line: Line, offset: Point) -> SnapResult:
@@ -30235,30 +30229,26 @@ class MainWindow(QMainWindow):
         self,
         documents: list[ImageDocument],
         render_mode: str,
+        *,
+        slide_range: str = SlideExportRange.VISIBLE,
     ) -> dict[str, ExportRenderContext]:
+        from fdm.ui.digital_slide_export import freeze_slide_context
+
         contexts: dict[str, ExportRenderContext] = {}
+        has_images = any(not document.is_digital_slide() for document in documents)
         for document in documents:
             if not document.is_digital_slide():
                 continue
-            if render_mode != ExportImageRenderMode.CURRENT_VIEWPORT:
-                raise ValueError(
-                    "数字切片仅支持导出当前焦层的原始 viewport 像素。"
-                )
+            if not has_images and render_mode != ExportImageRenderMode.CURRENT_VIEWPORT:
+                raise ValueError("数字切片仅支持导出当前焦层的可见区域或单视场。")
             canvas = self._canvases.get(document.id)
             store = self._slide_stores.get(document.id)
             if not isinstance(canvas, DigitalSlideCanvas) or store is None:
-                raise RuntimeError("数字切片尚未挂载，无法冻结导出 viewport。")
-            origin = canvas.viewport_origin()
-            manifest = store.read_manifest()
-            contexts[document.id] = ExportRenderContext(
-                document_id=document.id,
-                render_mode=render_mode,
-                focus_index=int(canvas.focus_index()),
-                origin_x=int(round(origin.x)),
-                origin_y=int(round(origin.y)),
-                viewport_width=int(manifest.viewport_width),
-                viewport_height=int(manifest.viewport_height),
-            )
+                raise RuntimeError("数字切片尚未挂载，无法确定导出范围。")
+            try:
+                contexts[document.id] = freeze_slide_context(document.id, canvas, store, slide_range)
+            except (ValueError, RuntimeError) as exc:
+                raise ValueError(f"{Path(document.path).name}：{exc}") from exc
         return contexts
 
     def _prepare_scale_export(self, selection, documents, contexts):
@@ -30301,48 +30291,27 @@ class MainWindow(QMainWindow):
         if document.is_digital_slide():
             if render_mode != ExportImageRenderMode.CURRENT_VIEWPORT:
                 raise ValueError(
-                    "数字切片仅支持当前焦层原始 viewport 像素导出，不能导出整张切片 PNG。"
+                    "当前渲染方式不能导出整张切片，请选择当前焦层的可见区域或单视场。"
                 )
             canvas = self._canvases.get(document.id)
             store = self._slide_stores.get(document.id)
             if not isinstance(canvas, DigitalSlideCanvas) or store is None:
-                raise RuntimeError("数字切片尚未挂载，无法导出当前 viewport。")
-            # Freeze the complete viewport identity before any rendering work.
-            manifest = store.read_manifest()
-            if render_context is not None:
-                if (
-                    render_context.document_id != document.id
-                    or render_context.render_mode != render_mode
-                ):
-                    raise ValueError("冻结的数字切片 viewport 与当前导出目标不一致。")
-                origin_x = int(render_context.origin_x)
-                origin_y = int(render_context.origin_y)
-                focus_index = int(render_context.focus_index)
-                viewport_width = int(render_context.viewport_width or manifest.viewport_width)
-                viewport_height = int(render_context.viewport_height or manifest.viewport_height)
-            else:
-                origin = canvas.viewport_origin()
-                origin_x = int(round(origin.x))
-                origin_y = int(round(origin.y))
-                focus_index = int(canvas.focus_index())
-                viewport_width = int(manifest.viewport_width)
-                viewport_height = int(manifest.viewport_height)
-            viewport_origin = Point(float(origin_x), float(origin_y))
-            metadata = manifest.metadata if isinstance(manifest.metadata, dict) else {}
-            try:
-                blend_width = int(metadata.get("blend_width", 0) or 0)
-            except (TypeError, ValueError):
-                blend_width = 0
-            source_image = store.render_viewport(
-                x=origin_x,
-                y=origin_y,
-                width=viewport_width,
-                height=viewport_height,
-                z_index=focus_index,
-                blend_width=blend_width,
+                raise RuntimeError("数字切片尚未挂载，无法导出当前焦层。")
+            from fdm.ui.digital_slide_export import (
+                freeze_slide_context,
+                render_slide_pixels,
             )
+
+            if render_context is None:
+                # UI exports always supply the user's frozen range. Preserve
+                # the single-field contract of legacy direct render calls.
+                render_context = freeze_slide_context(document.id, canvas, store, SlideExportRange.FIELD)
+            if render_context.document_id != document.id or render_context.render_mode != render_mode:
+                raise ValueError("冻结的数字切片与当前导出目标不一致。")
+            viewport_origin = Point(float(render_context.origin_x), float(render_context.origin_y))
+            source_image = render_slide_pixels(store, render_context)
             if source_image.isNull():
-                raise RuntimeError("数字切片当前 viewport 渲染为空。")
+                raise RuntimeError("数字切片导出范围内的图像为空。")
         else:
             source_image = self._images.get(document.id, QImage())
             if source_image.isNull():
@@ -30511,7 +30480,17 @@ class MainWindow(QMainWindow):
                 visible_image_rect=visible_construction_rect,
             )
 
+        omitted = 0
         if include_measurements:
+            excluded = professional = results = None
+            if (document.is_digital_slide() and render_context is not None
+                    and render_context.slide_range == SlideExportRange.CAPTURE):
+                from fdm.ui.digital_slide_export import complete_measurements
+
+                excluded, professional, results, omitted = complete_measurements(
+                    document, self._app_settings, image_to_output, render_context,
+                    line_width=line_width, endpoint_radius=endpoint_radius,
+                )
             draw_measurements(
                 painter,
                 document,
@@ -30521,11 +30500,13 @@ class MainWindow(QMainWindow):
                 endpoint_radius=endpoint_radius,
                 show_area_fill=self._show_area_fill,
                 area_geometry_mode=AREA_GEOMETRY_RAW,
+                excluded_measurement_ids=excluded,
             )
             from fdm.ui.professional_rendering import draw_professional_measurements
             export_canvas = self._canvases.get(document.id)
             draw_professional_measurements(
                 painter, document, image_to_output,
+                results=results, visible_definitions=professional,
                 label_decimals=self._app_settings.professional_measurement_label_decimals, settings=self._app_settings,
                 focus_index=(render_context.focus_index if render_context is not None and render_context.focus_index is not None
                              else export_canvas.focus_index() if isinstance(export_canvas, DigitalSlideCanvas) else None),
@@ -30574,7 +30555,7 @@ class MainWindow(QMainWindow):
         painter.end()
         if not image.save(str(output_path)):
             raise OSError(f"无法写入导出文件：{output_path}")
-        return RenderedExport(output_path, image.width(), image.height())
+        return RenderedExport(output_path, image.width(), image.height(), omitted)
 
     def _color_icon(self, color_value: str, *, size: int = 12) -> QIcon:
         pixmap = QPixmap(size, size)

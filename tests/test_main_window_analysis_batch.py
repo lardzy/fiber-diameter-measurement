@@ -278,8 +278,8 @@ class MainWindowAnalysisBatchTests(unittest.TestCase):
             return_value=QMessageBox.StandardButton.Yes,
         ) as question, patch.object(
             store,
-            "render_viewport",
-            wraps=store.render_viewport,
+            "render_complete_viewport",
+            wraps=store.render_complete_viewport,
         ) as render_viewport:
             window._freeze_current_analysis_batch_viewport(dialog)
 
@@ -333,8 +333,8 @@ class MainWindowAnalysisBatchTests(unittest.TestCase):
             return_value=QMessageBox.StandardButton.Cancel,
         ), patch.object(
             store,
-            "render_viewport",
-            wraps=store.render_viewport,
+            "render_complete_viewport",
+            wraps=store.render_complete_viewport,
         ) as render_viewport:
             window._freeze_current_analysis_batch_viewport(dialog)
 
