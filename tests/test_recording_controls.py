@@ -14,6 +14,7 @@ from test_trial_slide_integration import make_slide, use_slide, wait
 from fdm.services.recording import Preferences
 from fdm.ui.recording_controls import draw_pointer
 from fdm.ui.recording_frames import capture_recording_frame
+from fdm.ui.workbench_controls import CommandSearchDialog
 
 
 def run_events(seconds=.15):
@@ -27,8 +28,91 @@ def saved(h):
     controls = h.hub.recorder
     wait(h, lambda: controls.options is None)
     assert controls.last_file is not None and controls.last_file.is_file()
-    assert controls.button.isVisible() or not h.hub._entered
+    assert controls.isHidden()
+    assert controls.start_action.isVisible() == h.hub._entered
+    assert controls.play_action.isVisible() == h.hub._entered
     return controls.last_file
+
+
+def test_search_uses_live_recording_commands_only_in_acquisition(tmp_path, monkeypatch):
+    with workflow.WorkflowHarness(tmp_path / "profile") as h:
+        hub = h.enter()
+        r = hub.recorder
+        r.preferences.directory = str(tmp_path)
+        r._populate()
+        entries = h.window._command_search_entries()
+        assert not any(a in r.menu.actions() for a, _, _ in entries)
+        dialog = CommandSearchDialog(entries, h.window)
+        dialog.search.setText("录制 视频")
+        assert dialog.results.count() == 1
+        dialog._choose()
+        assert dialog.chosen_action is r.start_action
+        with monkeypatch.context() as patch:
+            patch.setattr("fdm.ui.main_window.CommandSearchDialog", lambda *_: dialog)
+            patch.setattr(dialog, "exec", lambda: dialog.DialogCode.Accepted)
+            h.window._open_command_search()
+        run_events()
+        assert r.recording is not None
+        actions = [a for a, _, _ in h.window._command_search_entries()]
+        assert actions.count(r.start_action) == actions.count(r.pause_action) == 1
+        r.start_action.trigger()
+        saved(h)
+        assert h.window._capture_manager.is_preview_active()
+        h.leave()
+        assert not r.start_action.isEnabled() and not r.start_action.isVisible()
+        assert not any(a in r._commands for a, _, _ in h.window._command_search_entries())
+        h.enter()
+        assert r.play_action.isVisible() and r.start_action.isEnabled()
+        h.window._digital_slide_mode = True
+        h.window._sync_digital_slide_mode_ui()
+        assert not any(a.isVisible() for a in r._commands)
+        h.window._digital_slide_mode = False
+        h.window._sync_digital_slide_mode_ui()
+        assert r.start_action.isEnabled() and r.menu.menuAction().isVisible()
+        h.assert_clean()
+
+
+@pytest.mark.parametrize("compact,width", [(False, 1366), (False, 1067), (True, 1366)])
+def test_shortcuts_keep_canvas_and_camera_stable(tmp_path, compact, width):
+    with workflow.WorkflowHarness(tmp_path / "profile", size=(width, 690)) as h:
+        hub = h.enter()
+        page = h.select(2)
+        r = hub.recorder
+        r.preferences.directory = str(tmp_path)
+        if compact:
+            hub.compact_action.trigger()
+        h.window.activateWindow()
+        page.canvas.setFocus()
+        run_events()
+        assert hub.presentation.compact == compact
+        original = page.image_scroll.geometry()
+        controls = hub._inline_tools
+        assert hub.device_status.isVisible() != compact
+        if not compact:
+            assert hub.navigation.width() >= hub.navigation.sizeHint().width()
+        assert not r.start_action.autoRepeat() and not r.pause_action.autoRepeat()
+
+        def press(key):
+            QTest.keyClick(page.canvas, key, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+            run_events(.1)
+            assert page.image_scroll.geometry() == original and controls == hub._inline_tools
+            if not compact:
+                assert hub.navigation.width() >= hub.navigation.sizeHint().width()
+            assert h.window._capture_manager.is_preview_active()
+            h.assert_size()
+
+        press(Qt.Key.Key_R)
+        assert r.isVisible() and r.elapsed.isVisible() and not hub.device_status.isVisible()
+        assert not r.menu.menuAction().isEnabled()
+        press(Qt.Key.Key_P)
+        assert r._paused and r.pause_action.text() == "继续录像"
+        press(Qt.Key.Key_P)
+        assert not r._paused and r.pause_action.text() == "暂停录像"
+        press(Qt.Key.Key_R)
+        saved(h)
+        assert hub.device_status.isVisible() != compact
+        assert r.menu.menuAction().isEnabled()
+        h.assert_clean()
 
 
 def test_menu_settings_choose_once_and_cross_pages(tmp_path, monkeypatch):
@@ -37,6 +121,14 @@ def test_menu_settings_choose_once_and_cross_pages(tmp_path, monkeypatch):
     with workflow.WorkflowHarness(tmp_path / "profile", size=(1280, 720)) as h:
         hub = h.enter()
         r = hub.recorder
+        assert r.isHidden() and hub.device_status.isVisible()
+        more = h.window._command_bar_more_menu.actions()
+        assert more[more.index(h.window.capture_frame_action) + 1] is r.start_action
+        for menu in (h.window._command_bar_more_menu, h.window._experiment_menu,
+                     hub.presentation.switch_button.menu()):
+            assert r.start_action in menu.actions() and r.menu.menuAction() in menu.actions()
+            assert r.folder_action in menu.actions() and not r.folder_action.isEnabled()
+        assert r.start_action.text() == "开始录像" and not r.pause_action.isVisible()
         r._populate()
         controls = {a.text(): a for a in r.menu.actions()}
         assert controls["当前画布"].isChecked()
@@ -47,8 +139,10 @@ def test_menu_settings_choose_once_and_cross_pages(tmp_path, monkeypatch):
         assert len(r.menu.findChildren(QMenu)) == 2
         next(a for a in r.menu.actions() if a.text() == "点击高亮效果").trigger()
         assert Preferences.load(r.path).highlight
-        QTest.mouseClick(r.button, Qt.MouseButton.LeftButton)
+        r.start_action.trigger()
         assert r.recording is not None
+        assert r.isVisible() and not hub.device_status.isVisible()
+        assert r.start_action.text() == "停止录像" and not r.menu.isEnabled()
         recorder = r.recording
         run_events()
         for p in (1, 2, 0):
@@ -57,6 +151,7 @@ def test_menu_settings_choose_once_and_cross_pages(tmp_path, monkeypatch):
             assert not r._waiting and r.recording is recorder and r.stop_button.isVisible()
             assert not r.elapsed.isHidden()
         r.pause_button.click()
+        assert r.pause_action.text() == "继续录像"
         before = recorder.elapsed
         run_events(.12)
         assert recorder.elapsed == before
@@ -70,7 +165,9 @@ def test_menu_settings_choose_once_and_cross_pages(tmp_path, monkeypatch):
             assert f.duration / av.time_base == pytest.approx(recorder.elapsed, abs=.15)
             assert f.streams.video[0].codec_context.name == "h264"
             assert not f.streams.audio
-        r.button.click()
+        assert r.menu.isEnabled() and r.folder_action.isEnabled()
+        assert hub.device_status.isVisible() and r.start_action.text() == "开始录像"
+        r.start_action.trigger()
         run_events()
         hub.capture_button.click()
         assert first != saved(h)
@@ -135,7 +232,7 @@ def test_startup_thread_failure_leaves_controls_available(tmp_path, monkeypatch)
         monkeypatch.setattr("fdm.ui.recording_controls.Recording.start", fail_start)
         r.start()
         assert r.options is r.recording is None and not r._timer.isActive()
-        assert r.button.isVisible() and "thread startup failed" in notices[-1]
+        assert r.isHidden() and r.start_action.isEnabled() and "thread startup failed" in notices[-1]
 
 
 def test_trial_slides_share_file_and_never_take_hidden_camera_frames(tmp_path):

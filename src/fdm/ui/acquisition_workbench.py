@@ -7,7 +7,9 @@ import time
 import weakref
 
 from PySide6.QtCore import QTimer, QSize, QEvent, Qt, Signal
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QTabBar, QPushButton, QLabel, QProgressBar, QMenu
+from PySide6.QtWidgets import (
+    QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton, QStylePainter, QTabBar, QVBoxLayout, QWidget,
+)
 from shiboken6 import isValid
 
 from fdm.ui.icons import themed_icon
@@ -21,6 +23,23 @@ class TrialDefinition:
 
 
 TRIALS = (TrialDefinition("content", "含量试验"), TrialDefinition("diameter", "直径试验"))
+
+
+class _DeviceStatus(QLabel):
+    """Shorten only the device name. Keep the capture state and full tooltip."""
+
+    def paintEvent(self, event):
+        name, separator, state = self.text().rpartition(" · ")
+        rect = self.contentsRect()
+        metrics = self.fontMetrics()
+        if not separator or metrics.horizontalAdvance(self.text()) <= rect.width():
+            super().paintEvent(event)
+            return
+        space = rect.width() - metrics.horizontalAdvance(separator + state)
+        name = metrics.elidedText(name, Qt.TextElideMode.ElideRight, max(0, space))
+        text = name + separator + state if name else state
+        with QStylePainter(self) as painter:
+            painter.drawItemText(rect, self.alignment(), self.palette(), self.isEnabled(), text, self.foregroundRole())
 
 
 class AcquisitionWorkbench(QWidget):
@@ -68,9 +87,8 @@ class AcquisitionWorkbench(QWidget):
             self.navigation.addTab(trial.title)
         row.addWidget(self.navigation)
         row.addStretch()
-        self.device_status = QLabel("采集未启动", self)
+        self.device_status = _DeviceStatus("采集未启动", self)
         self.device_status.setMinimumWidth(88)
-        self.device_status.setMaximumWidth(280)
         row.addWidget(self.device_status)
         self.device_button = QPushButton("设备设置", self)
         self.device_button.clicked.connect(host.show_capture_device_menu)
@@ -78,9 +96,6 @@ class AcquisitionWorkbench(QWidget):
         self.capture_button = QPushButton("开始采集", self)
         self.capture_button.clicked.connect(self.toggle_capture)
         row.addWidget(self.capture_button)
-        from fdm.ui.recording_controls import RecordingControls
-        self.recorder = RecordingControls(self)
-        row.addWidget(self.recorder)
         layout.addLayout(row)
         self.feedback = QLabel(self)
         self.feedback.setObjectName("acquisitionFeedback")
@@ -105,6 +120,11 @@ class AcquisitionWorkbench(QWidget):
         menu = self.trial_panel_menu = QMenu(self)
         from fdm.ui.trial_presentation import TrialPresentation
         self.presentation = TrialPresentation(self)
+        from fdm.ui.recording_controls import RecordingControls
+        self.recorder = RecordingControls(self)
+        row.insertWidget(row.indexOf(self.device_status), self.recorder)
+        self.recorder.install_commands(host._command_bar_more_menu, host._after_snapshot_separator)
+        self.recorder.install_commands(host._experiment_menu, host.trial_material_catalog_action, separate=True)
         self.compact_action = self.presentation.compact_action
         self.fullscreen_action = self.presentation.fullscreen_action
         menu.addAction(self.compact_action)
@@ -253,26 +273,34 @@ class AcquisitionWorkbench(QWidget):
         """Use spare navigation width to give the image pane a full extra row."""
         previous = self._inline_tools
         target = None
+        status_limit = 280
         tools = getattr(page, "view_controls", None)
         image = getattr(page, "image_scroll", None)
         if page is None and self._entered and self._selected == 0:
             tools = getattr(self.host, "_preview_view_controls", None)
             image = getattr(self.host, "_preview_display_stack", None)
         if tools is not None and image is not None:
-            # Device details are also available in the tooltip. Prefer shortening
-            # them over taking a row away from the live image and trial sidebar.
-            reserved = (self.navigation.sizeHint().width() + 150
+            # Status and recording controls share one slot. Keep the breakpoint
+            # identical at rest, during recording and while saving.
+            reserved = (self.navigation.sizeHint().width()
                         + self.device_button.sizeHint().width() + self.capture_button.sizeHint().width()
-                        + self.recorder.sizeHint().width() + 7 * self._navigation_row.spacing() + 16)
-            # Use the same breakpoint on capture and trial pages, avoiding
-            # an image jump when changing tabs on a compact screen.
-            if self.presentation.compact or self.width() >= reserved + max(360, tools.minimumSizeHint().width()):
+                        + 6 * self._navigation_row.spacing() + 16)
+            # Include trial-only controls (such as full screen) in the
+            # preview's budget too, even before the trial pages are built.
+            remaining = self.width() - reserved - max(400, tools.minimumSizeHint().width())
+            if self.presentation.compact or remaining >= self.recorder.status_width:
                 target = tools, image.parentWidget(), self._navigation_row
+                if not self.presentation.compact:
+                    # Shorten status text first without forcing a wider window
+                    # when the two scanner docks subsequently open.
+                    status_limit = min(status_limit, remaining)
             elif page is not None:
                 # On narrow displays the two docks can leave less width than
                 # the toolbar's minimum. Let its row span both docks so only
                 # the image viewport scrolls, never the whole window.
                 target = tools, image.parentWidget(), self.layout()
+        self.device_status.setMaximumWidth(status_limit)
+        self.recorder.setMaximumWidth(status_limit)
         if previous == target:
             return
         self._inline_tools = target
@@ -533,6 +561,7 @@ class AcquisitionWorkbench(QWidget):
     def enter(self, *, auto_start=True, requested_at=None):
         first_entry = not self._entered
         self._entered = True
+        self.recorder.sync_actions()
         if first_entry:
             self._entry_generation += 1
             if self._timing is None or self._page_load is None:
@@ -595,6 +624,7 @@ class AcquisitionWorkbench(QWidget):
         """Invalidate delayed starts when an accepted transition retires this entry."""
         self.recorder.stop()
         self._entered = False
+        self.recorder.sync_actions()
         self._entry_generation += 1
         self._auto_start_after_paint = False
         self.preview_slides.leave()

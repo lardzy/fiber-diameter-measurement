@@ -19,6 +19,8 @@ MODES = ("canvas", "camera", "marked")
 RATES = (0, 15, 25, 30, 60)
 QUALITIES = ("standard", "high", "best")
 OVERLAYS = ("scale", "confirmed", "candidates", "pending", "draft")
+DEFAULT_START = "Ctrl+Shift+R"
+DEFAULT_PAUSE = "Ctrl+Shift+P"
 
 
 def automatic_rate(camera_fps):
@@ -39,6 +41,8 @@ class Preferences:
     microphone: bool = False
     system_audio: bool = False
     overlays: list[str] = field(default_factory=lambda: ["scale", "confirmed"])
+    start_shortcut: str = DEFAULT_START
+    pause_shortcut: str = DEFAULT_PAUSE
 
     @classmethod
     def load(cls, path):

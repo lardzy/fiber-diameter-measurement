@@ -56,6 +56,8 @@ class TrialPresentation(QObject):
         menu = QMenu(self.switch_button)
         menu.addActions(self.window._acquisition_page_actions)
         menu.addSeparator()
+        hub.recorder.install_commands(menu)
+        menu.addSeparator()
         menu.addAction(self.window.measure_workspace_action)
         menu.addAction(self.window.digital_slide_action)
         menu.addSeparator()
@@ -114,13 +116,14 @@ class TrialPresentation(QObject):
             return
         hub, page = self.hub, self.page
         center = self.window._center_stack.parentWidget().layout()
-        regular = (hub.navigation, hub.device_status, hub.device_button)
+        regular = (hub.navigation, hub.device_button)
         short = (self.switch_button, self.records_button, self.panel_button)
         # Retire the old row first. Qt otherwise temporarily adds the widths
         # of both rows and grows the top-level window beyond the screen.
         for widget in (regular if active else short):
             widget.hide()
         self.compact = active
+        hub.recorder.sync_header()
         margins = (6, 0, 6, 0) if active else (8, 2, 8, 2)
         hub._navigation_row.setContentsMargins(*margins)
         hub._navigation_row.setSpacing(3 if active else -1)

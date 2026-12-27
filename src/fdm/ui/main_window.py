@@ -3580,6 +3580,9 @@ class MainWindow(QMainWindow):
         experiment_menu = self.menuBar().addMenu("试验")
         experiment_menu.addActions(self._acquisition_page_actions)
         experiment_menu.addSeparator()
+        # Recording commands are installed when the acquisition workspace is
+        # first opened. Preserve direct access to the three page actions.
+        self._experiment_menu = experiment_menu
         experiment_menu.addAction(self.trial_material_catalog_action)
         experiment_menu.addAction("恢复试验数值…", lambda: self._trial_recovery.scan())
 
@@ -3822,7 +3825,7 @@ class MainWindow(QMainWindow):
         # commands remain available alongside their toolbar shortcuts.
         for _wrapper, _button, action in self._command_bar_optional:
             more_menu.addAction(action)
-        more_menu.addSeparator()
+        self._after_snapshot_separator = more_menu.addSeparator()
         for action in (self.focus_workspace_action, self.review_workspace_action,
                        self.fullscreen_measurement_action, self.reset_workspace_layout_action):
             more_menu.addAction(action)
@@ -6135,12 +6138,23 @@ class MainWindow(QMainWindow):
             self.local_vlm_copilot_action: "AI 副驾驶 多模态 VLM 配方 电镜 比例尺 异常复核",
             self.toggle_copilot_panel_action: "AI 副驾驶 多模态 侧边栏 面板",
         }
+        recorder = self._acquisition_workbench.recorder if self._acquisition_workbench else None
+        if recorder is not None:
+            aliases[recorder.start_action] = "录像 录制 视频 录音 摄像头 相机 数字切片"
+            aliases[recorder.pause_action] = "录像 录制 视频"
         def visit(menu, path):
             for action in menu.actions():
                 if action.isSeparator() or not action.text() or not action.isVisible():
                     continue
-                if action.menu() is not None:
-                    visit(action.menu(), path + [action.text().replace("&", "")])
+                # Use the existing menu without changing its PySide ownership
+                # while traversing shared menu actions.
+                submenu = QMenu.menuInAction(action)
+                if recorder is not None and submenu is recorder.menu:
+                    # Recording options are rebuilt on open for the current
+                    # image source, so their temporary actions cannot be kept.
+                    continue
+                if submenu is not None:
+                    visit(submenu, path + [action.text().replace("&", "")])
                 elif action not in seen and action is not self.command_search_action:
                     seen.add(action)
                     entries.append((action, " › ".join(path), aliases.get(action, "")))
@@ -16429,6 +16443,7 @@ class MainWindow(QMainWindow):
         active = bool(self._digital_slide_mode)
         if self._acquisition_workbench is not None:
             self._acquisition_workbench.preview_slides.button.setVisible(not active)
+            self._acquisition_workbench.recorder.sync_actions()
         if self.digital_slide_action is not None:
             self.digital_slide_action.blockSignals(True)
             self.digital_slide_action.setChecked(active)

@@ -9,12 +9,14 @@ from time import monotonic
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import (
+    QAction,
     QActionGroup,
     QColor,
     QCursor,
     QDesktopServices,
     QIcon,
     QImage,
+    QKeySequence,
     QPainter,
     QPen,
     QPixmap,
@@ -41,6 +43,7 @@ from fdm.services.recording import (
     automatic_rate,
 )
 from fdm.ui.recording_frames import capture_recording_frame
+from fdm.ui.recording_shortcuts import edit_shortcuts, safe_shortcuts
 
 _MODE_NAMES = dict(zip(MODES, ("当前画布", "纯相机画面", "完整画面叠加标记")))
 _QUALITY_NAMES = dict(zip(QUALITIES, ("标准", "高清", "极高")))
@@ -96,6 +99,8 @@ def draw_pointer(frame, position, click=None):
 
 
 class RecordingControls(QFrame):
+    status_width = 120  # Time, pause and stop without the optional details.
+
     def __init__(self, hub):
         super().__init__(hub)
         self.hub = hub
@@ -116,47 +121,81 @@ class RecordingControls(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(2)
-        self.button = QToolButton(self)
-        self.button.setObjectName("startRecording")
-        self.button.setAccessibleName("开始录像")
-        self.button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
-        self.button.clicked.connect(self.start)
-        self.menu = QMenu(self.button)
+        self.start_action = QAction("开始录像", self)
+        self.start_action.setObjectName("toggleRecording")
+        self.start_action.triggered.connect(self._toggle)
+        self.pause_action = QAction("暂停录像", self)
+        self.pause_action.setObjectName("pauseRecording")
+        self.pause_action.triggered.connect(self.pause)
+        for action in (self.start_action, self.pause_action):
+            action.setAutoRepeat(False)
+            hub.addAction(action)
+        self._apply_shortcuts()
+        self.menu = QMenu("录像设置", self)
         self.menu.aboutToShow.connect(self._populate)
-        self.button.setMenu(self.menu)
-        self.button.setIconSize(QSize(17, 17))
-        row.addWidget(self.button)
+        self.play_action = QAction("播放上次录像", self)
+        self.play_action.triggered.connect(lambda: self._open(self.last_file))
+        self.folder_action = QAction("打开录像目录", self)
+        self.folder_action.triggered.connect(lambda: self._open(Path(self.preferences.directory)))
+        self._commands = (self.start_action, self.pause_action, self.menu.menuAction(),
+                          self.play_action, self.folder_action)
+        self._separator = QAction(self, separator=True)
         self.elapsed = QLabel(self)
         self.elapsed.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.elapsed.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         row.addWidget(self.elapsed, 1)
         self.pause_button = QToolButton(self)
-        self.pause_button.clicked.connect(self.pause)
+        self.pause_button.setDefaultAction(self.pause_action)
         self.stop_button = QToolButton(self)
-        self.stop_button.clicked.connect(self.stop)
+        self.stop_button.setDefaultAction(self.start_action)
         for button in (self.pause_button, self.stop_button):
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.setIconSize(QSize(16, 16))
-            button.setStyleSheet("QToolButton { padding: 2px 4px; min-width: 17px; }")
+            button.setStyleSheet("QToolButton { padding: 0; min-width: 26px; max-width: 26px;"
+                                 " min-height: 26px; max-height: 26px; }")
             row.addWidget(button)
         self._refresh()
 
+    def install_commands(self, menu, before=None, *, separate=False):
+        menu.insertActions(before, self._commands)
+        if separate:
+            menu.insertAction(before, self._separator)
+
+    def _toggle(self):
+        if self.options is None:
+            self.start()
+        else:
+            self.stop()
+
+    def _apply_shortcuts(self):
+        start, pause = safe_shortcuts(self.hub.host, self.start_action, self.pause_action,
+                                      self.preferences.start_shortcut, self.preferences.pause_shortcut)
+        self.start_action.setShortcut(QKeySequence(start))
+        self.pause_action.setShortcut(QKeySequence(pause))
+
+    def _edit_shortcuts(self):
+        values = edit_shortcuts(self.hub, self.start_action, self.pause_action)
+        if values is not None:
+            self.preferences.start_shortcut, self.preferences.pause_shortcut = values
+            self._apply_shortcuts()
+            self._save()
+
     def sizeHint(self):
-        return QSize(max(140, self.fontMetrics().horizontalAdvance("● 00:00:00") + 80),
-                     self.button.sizeHint().height())
+        width = self.fontMetrics().horizontalAdvance("● 00:00:00 麦+系统") + 72
+        if not self.hub.presentation.compact:
+            width = max(self.status_width, self.hub.device_status.sizeHint().width())
+        return QSize(width, self.stop_button.sizeHint().height())
 
     def minimumSizeHint(self):
-        return QSize(64, self.button.sizeHint().height())
+        return QSize(64, self.stop_button.sizeHint().height())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._fit()
 
     def _fit(self):
-        style = (Qt.ToolButtonStyle.ToolButtonIconOnly if self.width() < self.fontMetrics().horizontalAdvance(
-            self.button.text()) + 54 else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.button.setToolButtonStyle(style)
         if self.options is not None:
-            self.elapsed.setVisible(self.width() >= 105 or self.recording is None or self._saving)
+            self.elapsed.setVisible(self.width() >= 78 or self.recording is None or self._saving)
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -166,9 +205,8 @@ class RecordingControls(QFrame):
 
     def _icons(self):
         color = self.palette().buttonText().color()
-        self.button.setIcon(_symbol("record", color))
-        self.stop_button.setIcon(_symbol("stop", color))
-        self.pause_button.setIcon(_symbol("resume" if self._paused else "pause", color))
+        self.start_action.setIcon(_symbol("record" if self.options is None else "stop", color))
+        self.pause_action.setIcon(_symbol("resume" if self._paused else "pause", color))
 
     def _slide_canvas(self):
         page = self.hub._current_trial()
@@ -193,6 +231,7 @@ class RecordingControls(QFrame):
             return False
         self.preferences.directory = path
         self._save()
+        self.sync_actions()
         return True
 
     def _set(self, name, value):
@@ -210,8 +249,9 @@ class RecordingControls(QFrame):
         # QMenu.clear() removes actions but keeps owned submenus and all
         # callbacks in those menus alive until the workbench is destroyed.
         for action in menu.actions():
-            if action.menu() is not None:
-                action.menu().deleteLater()
+            submenu = QMenu.menuInAction(action)
+            if submenu is not None:
+                submenu.deleteLater()
         menu.clear()
         prefs = self.preferences
         mode = self._mode()
@@ -255,12 +295,9 @@ class RecordingControls(QFrame):
         radio(menu.addMenu(f"帧率 · {rates[prefs.fps]}"), "fps", rates, prefs.fps)
         menu.addSeparator()
         menu.addAction("选择录像保存目录…", self._choose_directory)
-        if self.last_file is not None:
-            menu.addAction("播放上次录像", lambda: self._open(self.last_file))
-            if self.last_file.parent != Path(prefs.directory):
-                menu.addAction("打开上次录像所在目录", lambda: self._open(self.last_file.parent))
-        if prefs.directory:
-            menu.addAction("打开录像目录", lambda: self._open(Path(prefs.directory)))
+        if self.last_file is not None and self.last_file.parent != Path(prefs.directory):
+            menu.addAction("打开上次录像所在目录", lambda: self._open(self.last_file.parent))
+        menu.addAction("录像快捷键…", self._edit_shortcuts)
 
     def _open(self, path):
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
@@ -273,23 +310,50 @@ class RecordingControls(QFrame):
             bar = self.hub.host.statusBar()
         bar.showMessage(text, 10000)
 
-    def _refresh(self):
+    def sync_actions(self):
+        available = self.hub._entered and not self.hub.host._digital_slide_mode
         ready = self.options is None
         prefs = self.options or self.preferences
         audio = " + ".join(_AUDIO[source] for source in prefs.sources)
-        short = "双声源" if len(prefs.sources) == 2 else audio
-        self.button.setVisible(ready)
-        self.button.setText("录像" + (" · " + short if short else ""))
-        self.button.setToolTip("开始录像 · " + (audio or "无声") + "\n下拉选择录制范围、声音、画质和目录")
-        self.elapsed.setVisible(not ready)
-        self._fit()
-        self.pause_button.setVisible(not ready and self.recording is not None and not self._saving)
-        self.stop_button.setVisible(not ready and not self._saving)
-        for button, title in ((self.pause_button, "继续录像" if self._paused else "暂停录像"),
-                              (self.stop_button, "停止并保存录像" if self.recording else "取消启动录像")):
-            button.setToolTip(title)
-            button.setAccessibleName(title)
+        if ready:
+            title = "开始录像" + (" · " + audio if audio else "")
+        elif self._saving:
+            title = "正在保存录像…"
+        else:
+            title = "停止录像" if self.recording is not None else "取消启动录像"
+        self.start_action.setText(title)
+        self.start_action.setToolTip("停止并保存录像" if self.recording is not None else title)
+        self.start_action.setVisible(available)
+        self.start_action.setEnabled(available and not self._saving)
+        self.pause_action.setText("继续录像" if self._paused else "暂停录像")
+        self.pause_action.setVisible(available and self.recording is not None and not self._saving)
+        self.menu.menuAction().setVisible(available)
+        self.menu.setEnabled(ready)
+        self.folder_action.setVisible(available)
+        self.folder_action.setEnabled(bool(prefs.directory))
+        self.play_action.setVisible(available and self.last_file is not None)
+        self._separator.setVisible(available)
+
+    def sync_header(self):
+        # Hide before showing the replacement to avoid a transient extra
+        # minimum width, especially while entering or exiting compact mode.
+        if self.options is None:
+            self.hide()
+            self.hub.device_status.setVisible(not self.hub.presentation.compact)
+        else:
+            self.hub.device_status.hide()
+            self.updateGeometry()
+            self.show()
+
+    def _refresh(self):
+        self.sync_actions()
+        self.pause_button.setVisible(self.pause_action.isVisible())
+        self.stop_button.setVisible(self.options is not None and not self._saving)
+        self.pause_button.setAccessibleName(self.pause_action.text())
+        self.stop_button.setAccessibleName(self.start_action.text())
         self._icons()
+        self.sync_header()
+        self._fit()
         self._next_meter = 0.
         self._time()
 
@@ -315,15 +379,27 @@ class RecordingControls(QFrame):
             for source, level in peaks.items()
         )
         self.elapsed.setToolTip(f"{state} · {clock} · {_MODE_NAMES[self.options.mode]}\n"
-                                f"{audio or '无声'} · {self.recording.codec}")
-        if self.elapsed.isHidden():
-            self.stop_button.setToolTip("停止并保存录像 · " + self.elapsed.toolTip())
+                                f"{audio or '无声'} · {self.recording.codec}\n{self.hub.device_status.text()}")
+        self.stop_button.setToolTip("停止并保存录像 · " + self.elapsed.toolTip()
+                                    if self.elapsed.isHidden() else self.start_action.toolTip())
+        shown = clock if seconds >= 3600 else clock[3:]
         if self._paused or self._waiting:
-            self.elapsed.setText(state)
+            detail = state
+            color = "#d28a17"
         else:
-            symbol = "●" if not audio else "♫"
-            shown = clock if seconds >= 3600 else clock[3:]
-            self.elapsed.setText(f'<span style="color:#e24149">{symbol}</span> {shown}')
+            detail = "麦+系统" if len(peaks) == 2 else "".join(_AUDIO[key] for key in peaks)
+            color = "#e24149"
+        width = self.elapsed.contentsRect().width()
+        measure = self.elapsed.fontMetrics().horizontalAdvance
+        if detail and measure(f"● {shown} {detail}") <= width:
+            shown += " " + detail
+        dot = f'<span style="color:{color}">●</span>'
+        if measure("● " + shown) <= width:
+            self.elapsed.setText(f"{dot} {shown}")
+        elif measure(shown) <= width:
+            self.elapsed.setText(shown)
+        else:
+            self.elapsed.setText(dot)
         warning = self.recording.warning
         if not warning and self.recording.skipped > 2 * self.recording.fps:
             warning = "录像编码速度不足，部分帧已跳过。可降低下次录像的帧率。"
@@ -501,7 +577,6 @@ class RecordingControls(QFrame):
         writer = self.recording
         self.recording = self.options = None
         self._paused = self._waiting = self._saving = self._missing_scale = False
-        self._refresh()
         message = self._reason
         if writer:
             if writer.error:
@@ -510,7 +585,9 @@ class RecordingControls(QFrame):
                 self.last_file = writer.paths[-1]
                 if writer.warning:
                     message += writer.warning
-                message += "已保存录像 " + self.last_file.name + "　可从录像菜单播放或打开目录。"
+                menu = "左上角试验切换菜单" if self.hub.presentation.compact else "「更多」菜单"
+                message += f"已保存录像 {self.last_file.name}　可从{menu}播放或打开目录。"
+        self._refresh()
         if message:
             self._notice(message)
 
