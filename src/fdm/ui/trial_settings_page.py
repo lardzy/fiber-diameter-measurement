@@ -336,7 +336,7 @@ class TrialSettingsPage(QWidget):
         self.total_target.setValue(1500)
         self.total_target.setSuffix(" 根")
         goals.addRow("含量试验总根数", self.total_target)
-        self._note(storage, "统一用于所有已有及以后新建的含量试验。按每位操作者的经／纬方向分别累计实测＋补计，达到后提醒，仍可继续。类别的实测和计数目标在纤维类别库中设置。")
+        self._note(storage, "适用于所有含量试验。每位操作者按经向、纬向分别累计实测和补计根数。首次达到目标时弹窗提醒，点击“确认”后可继续。各类别的实测和补计目标在纤维类别库中设置。")
         _, interaction = self._group(storage, "测量交互")
         self._combo(interaction, "input_mode", "交互模式", (("混合：候选点选与手工绘制", "mixed"),
             ("仅手工测量", "manual"), ("仅候选点选", "candidate")))

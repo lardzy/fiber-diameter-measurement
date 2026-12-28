@@ -69,8 +69,9 @@ class QuantityTargetDialog(QDialog):
         self.setWindowTitle("数量目标")
         self.resize(450, 460)
         layout = QVBoxLayout(self)
-        note = QLabel("达到目标时提示一次，可以继续测量。每类填 0 可恢复类别参数或试验默认目标。"
-                      "目标是试验配置；默认值不代表标准强制要求。", self)
+        instruction = ("首次达到目标时，请核对根数并点击“确认”后继续。每类填 0 可恢复类别参数或试验默认目标。"
+                       if session.workspace_options["mode"] == "content" else "达到目标时提示一次，可以继续测量。")
+        note = QLabel(instruction + "默认值仅供参考，请按试验要求设置。", self)
         note.setWordWrap(True)
         layout.addWidget(note)
         self.enable_new = QCheckBox("启用按试验类型的数量目标", self)

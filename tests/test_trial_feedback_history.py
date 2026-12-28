@@ -1,4 +1,4 @@
-"""History and target changes cannot leave obsolete viewport feedback visible."""
+"""History and target changes cannot leave obsolete trial reminders visible."""
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -58,7 +58,8 @@ def history_click(page, text):
 
 def test_real_undo_redo_buttons_refresh_value_and_do_not_replay_goal(page):
     first, second = accept(page, 19), accept(page, 21)
-    assert page.measurement_feedback.feedback.code == "target_reached"
+    assert page._quantity_dialog.isVisible()
+    page._quantity_dialog.confirm_button.click()
     seen = set(page._reminder_tracker._seen)
     history_click(page, "撤销")
     assert not page.measurement_feedback.isVisible()
@@ -76,6 +77,7 @@ def test_real_undo_redo_buttons_refresh_value_and_do_not_replay_goal(page):
     assert set(page.session.measurements) == {first.id, second.id}
     assert page.latest_value.text() == "21.000 μm"
     assert not page.measurement_feedback.isVisible()
+    assert page._quantity_dialog is None
     assert page._reminder_tracker._seen == seen
 
 
@@ -103,8 +105,10 @@ def record_action(panel, action):
 
 def test_delete_selected_record_removes_old_goal_and_last_value(page):
     first, second = accept(page, 19), accept(page, 21)
+    page._quantity_dialog.confirm_button.click()
     record_action(select_current_record(page, second), "delete")
     assert not page.measurement_feedback.isVisible()
+    assert page._quantity_dialog is None
     assert page.latest_value.text() == "19.000 μm"
     record_action(select_current_record(page, first), "delete")
     assert not page.controller.current_records
@@ -140,14 +144,15 @@ def test_rejection_labels_retained_value_without_claiming_it_is_current_result(p
 
 
 @pytest.mark.parametrize("change", ["decrease_count", "increase_count", "target", "rename"])
-def test_changed_goal_snapshot_dismisses_card_without_forgetting_delivery(page, change):
+def test_changed_goal_snapshot_reconciles_pending_confirmation(page, change):
     page._count_material("wool", 3)
-    assert page.measurement_feedback.feedback.code == "target_reached"
+    dialog = page._quantity_dialog
+    assert dialog.isVisible()
     seen = set(page._reminder_tracker._seen)
-    if change == "decrease_count":
-        page._count_material("wool", -1)
-    elif change == "increase_count":
-        page._count_material("wool", 1)
+    if change in ("decrease_count", "increase_count"):
+        # An external reconciliation can change progress while UI input is blocked.
+        page.session.adjust_count("wool", -1 if change == "decrease_count" else 1)
+        page._changed()
     elif change == "target":
         shared_target(page, 7)
     else:
@@ -155,16 +160,26 @@ def test_changed_goal_snapshot_dismisses_card_without_forgetting_delivery(page, 
         page._changed()
     assert not page.measurement_feedback.isVisible()
     assert seen <= page._reminder_tracker._seen
+    if change in ("increase_count", "rename"):
+        assert page._quantity_dialog is dialog and dialog.isVisible()
+        item, = page._reminder_feedback_crossings
+        if change == "rename":
+            assert item.operator_name == "新姓名"
+        else:
+            assert item.count == 4
+        dialog.confirm_button.click()
+    assert page._quantity_dialog is None
+    assert not page.controller.quantity_confirmation_pending
     if change == "decrease_count":
         page._count_material("wool", 1)
-        assert not page.measurement_feedback.isVisible()
+        assert page._quantity_dialog is None
 
 
 def test_unrelated_state_refresh_does_not_dismiss_current_goal(page):
     page._count_material("wool", 3)
-    feedback = page.measurement_feedback.feedback
+    dialog = page._quantity_dialog
     page.controller.statusChanged.emit("视场稳定，可以测量")
     page.session.set_weights(70, 30)
     page._changed()
-    assert page.measurement_feedback.feedback is feedback
-    assert page.measurement_feedback.isVisible()
+    assert page._quantity_dialog is dialog and dialog.isVisible()
+    dialog.confirm_button.click()

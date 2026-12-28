@@ -244,6 +244,7 @@ class LiveExperimentController(QObject):
         # A modal sample change holds unfinished measurements. Accepted records
         # can still receive completion from the asynchronous evidence writer.
         self.hold_measurement_results = False
+        self._quantity_confirmation_at: float | None = None
         self.ai_triage_enabled = False
         self.hide_folded_artifacts = True
         self._material_prototype_banks: dict[tuple[str, str], object] = {}
@@ -657,6 +658,7 @@ class LiveExperimentController(QObject):
     def start(self, point: tuple[float, float], *, token=None):
         if self._closed:
             raise RuntimeError("试验工作区已关闭。")
+        self._require_quantity_confirmed()
         if self.has_range_decisions:
             raise ValueError("请先处理本条越限测量。")
         if (self.state != "ready" or self.presented is None
@@ -704,6 +706,7 @@ class LiveExperimentController(QObject):
     def finish(self, point, material_id, *, method="assisted"):
         if self._closed:
             raise RuntimeError("试验工作区已关闭。")
+        self._require_quantity_confirmed()
         if self.has_range_decisions:
             raise ValueError("请先处理本条越限测量。")
         if self.draft is None:
@@ -790,6 +793,7 @@ class LiveExperimentController(QObject):
 
     def reclassify_latest(self, material_id):
         """Post-selection follows the latest gesture identity, never an older result."""
+        self._require_quantity_confirmed()
         if self.has_range_decisions:
             raise ValueError("请在越限确认窗口处理本条类别。")
         material = self.session.material(material_id)
@@ -1020,6 +1024,35 @@ class LiveExperimentController(QObject):
         # two stable decisions are still required before accepting new gestures.
         self.present_preview_frame(item.frame)
 
+    @property
+    def quantity_confirmation_pending(self) -> bool:
+        return self._quantity_confirmation_at is not None
+
+    def _require_quantity_confirmed(self):
+        if self.quantity_confirmation_pending:
+            raise ValueError("请先确认数量提醒。")
+
+    def set_quantity_confirmation_pending(self, pending: bool):
+        """Pause between ledger transactions, keeping motion and evidence checks live."""
+        if pending == self.quantity_confirmation_pending:
+            return
+        if pending:
+            self._quantity_confirmation_at = time.perf_counter()
+            return
+
+        # Time reading the prompt is not a verification timeout. A changed
+        # field still invalidates work, and the latest frame must still pass.
+        paused = time.perf_counter() - self._quantity_confirmation_at
+        self._quantity_confirmation_at = None
+        for intent, _ in self._jobs:
+            if intent.submission_barrier_at is not None:
+                intent.submission_barrier_at += paused
+        if self._confirmation is not None:
+            self._confirmation["started"] += paused
+        self._request_poll()
+        if self._range_batches:
+            self._advance_range_decisions()
+
     def poll(self):
         if self._closed or self._polling:
             return
@@ -1067,7 +1100,9 @@ class LiveExperimentController(QObject):
         # Candidate eligibility follows the existing field, never a second pixel comparison.
         self._update_candidate_state()
         deadline = time.perf_counter() + 0.004
-        while self._jobs and self._jobs[0][1].done() and time.perf_counter() < deadline:
+        # An acceptance can synchronously open the quantity dialog via changed.
+        while (not self.quantity_confirmation_pending and self._jobs
+               and self._jobs[0][1].done() and time.perf_counter() < deadline):
             intent, future = self._jobs[0]
             if self._valid(intent) and self.presented and self.presented.frame.live:
                 # Every publication must cover the currently displayed frame.
@@ -1371,7 +1406,7 @@ class LiveExperimentController(QObject):
             self._advancing_range_decisions = False
 
     def _drain_range_decisions(self):
-        while self._range_batches:
+        while self._range_batches and not self.quantity_confirmation_pending:
             batch = self._range_batches[0]
             for decision in batch["decisions"]:
                 if decision.resolved:
@@ -1445,6 +1480,7 @@ class LiveExperimentController(QObject):
         return True
 
     def resolve_range_decision(self, action="keep", *, material_id=None, remember=False, intent_id=None):
+        self._require_quantity_confirmed()
         decision = self.pending_range_decision
         if decision is None or (intent_id is not None and intent_id != decision.intent.id):
             raise ValueError("待确认项已变化，本次操作未应用。")
@@ -1531,7 +1567,7 @@ class LiveExperimentController(QObject):
 
     def _poll_confirmation(self):
         request = self._confirmation
-        if request is None:
+        if request is None or self.quantity_confirmation_pending:
             return
         valid = all(self._valid(intent) for intent, _ in request["intents"])
         if request["kind"] == "automatic":
@@ -2250,7 +2286,8 @@ class LiveExperimentController(QObject):
             self.candidateStateChanged.emit()
 
     def _advance_candidate_queue(self):
-        if self._confirmation is not None or self.has_range_decisions or not self._candidate_queue:
+        if (self.quantity_confirmation_pending or self._confirmation is not None
+                or self.has_range_decisions or not self._candidate_queue):
             return
         request = self._candidate_queue.popleft()
         if request["context"] is not self._automatic_context:
@@ -2260,6 +2297,7 @@ class LiveExperimentController(QObject):
                                  candidates=request["candidates"])
 
     def accept_candidates(self, selections: list[tuple[int, str]], *, confirmed_out_of_range=(), _queue=False):
+        self._require_quantity_confirmed()
         if self.has_range_decisions:
             raise ValueError("请先处理本条越限测量。")
         if self._confirmation is not None and (not _queue or self._confirmation["kind"] != "automatic"):

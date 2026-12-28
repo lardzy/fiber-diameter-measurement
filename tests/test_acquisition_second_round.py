@@ -156,21 +156,23 @@ def test_goal_notice_progress_and_undo_are_separate_from_status(harness):
         record = page.session.add_measurement(20, "wool")
         page.controller.recordAccepted.emit(record)
         page.controller.changed.emit()
-    assert page.measurement_feedback.feedback.code == "target_reached"
+    assert page._quantity_dialog.isVisible()
     assert "已计入" in page.statusBar().currentMessage()
     assert "未通过" not in page.statusBar().currentMessage()
     page._refresh_summary()
     assert page.material_rows["wool"]["measured_count"].text() == "✓ 2/2"
     page.controller.statusChanged.emit("画面采集中")
-    assert page.measurement_feedback.isVisible()
+    assert page._quantity_dialog.isVisible()
     before = page.session.revision
-    page.measurement_feedback.dismiss()
+    page._quantity_dialog.confirm_button.click()
     assert page.session.revision == before
     page._history_action("undo")
     page._history_action("redo")
+    assert page._quantity_dialog is None
     assert not page.measurement_feedback.isVisible()
     for index in (2, 0, 1):
         harness.select(index)
+    assert page._quantity_dialog is None
     assert not page.measurement_feedback.isVisible()
 
 

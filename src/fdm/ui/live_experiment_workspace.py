@@ -405,6 +405,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         self._last_preview_pressure_at = -math.inf
         self._pending_display_id = None
         self._range_dialog = None
+        self._quantity_dialog = None
+        self._reminder_feedback_crossings = ()
         self._statistics_pool = None
         self._statistics_job = None
         # Preview never waits for field detection. The controller still checks
@@ -732,6 +734,10 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
 
     def _confirm_trial_navigation(self):
         controller = self.controller
+        if self._quantity_dialog is not None:
+            self._quantity_dialog.raise_()
+            self._quantity_dialog.activateWindow()
+            return False
         if controller.has_range_decisions:
             self._show_pending_range_choice()
             return False
@@ -1282,6 +1288,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             self._guard(self._materials)
 
     def _manual_ready(self):
+        if self._quantity_dialog is not None:
+            return False
         if self.mode.currentIndex() == 0 and self.material.currentData() is None:
             self.controller.cancel_draft()
             self._refresh_measurement_readiness()
@@ -1300,6 +1308,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             self._measurement_guard(lambda: self.controller.start(point, token=token))
 
     def _manual_finish(self, point):
+        if self._quantity_dialog is not None:
+            return
         draft = self.controller.draft
         if draft is not None and tuple(point) != tuple(draft[1]):
             if self.controller.motion_draft_waiting_for_frame():
@@ -1324,7 +1334,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             self._measurement_guard(lambda: self.controller.start(point))
 
     def _release(self, point):
-        if self.gesture.currentIndex() == 1 and self.controller.draft:
+        if self._quantity_dialog is None and self.gesture.currentIndex() == 1 and self.controller.draft:
             self._measurement_guard(lambda: self.controller.finish(point, self.material.currentData(), method=self.measure_mode.currentData()))
         self.canvas.update()
 
@@ -1735,7 +1745,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
             self.count_palette = None
 
     def _count_material(self, material_id, delta):
-        if self.mode.currentIndex() != 0:
+        if self.mode.currentIndex() != 0 or self._quantity_dialog is not None:
             return
         context = self.slides.count_context() if self.slides else None
         event = self.session.adjust_count(material_id, delta, field_id=self.controller.field_id)
@@ -2359,7 +2369,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         """A field refresh never rejects an already verified result."""
         decision = self.controller.pending_range_decision
         dialog = self._range_dialog
-        if decision is None:
+        if decision is None or self._quantity_dialog is not None:
             if dialog is not None:
                 self._range_dialog = None
                 dialog.finish()
@@ -2451,6 +2461,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         dialog.exec()
 
     def _history_action(self, action):
+        if self._quantity_dialog is not None:
+            return
         if self._statistics_job is not None:
             raise ValueError("组距重算尚未结束，未改动撤销历史；请等待或取消后再撤销／重做。")
         controller = self.controller
@@ -2525,7 +2537,7 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
         return self.session.measurements.get(table.model().ids[index.row()]) if index.isValid() else None
 
     def _record_action(self, action, key):
-        if self._closed or id(self.host.project) != self.project_identity:
+        if self._closed or self._quantity_dialog is not None or id(self.host.project) != self.project_identity:
             return
         if self.embedded:
             hub = getattr(self.host, "_acquisition_workbench", None)
@@ -2624,7 +2636,19 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
 
     def _check_reminders(self, announce=True):
         notice = self._reminder_tracker.update(self.session)
-        displayed = getattr(self, "_reminder_feedback_crossings", ())
+        if hasattr(self, "quantity_targets"):
+            self.quantity_targets.refresh()
+        displayed = self._reminder_feedback_crossings
+        if self.session.workspace_options["mode"] == "content":
+            crossings = notice.crossings if notice and announce and self.isVisible() and not self._closed else ()
+            if displayed:
+                from fdm.live_experiment.reminders import all_reminder_progress
+                current = {item.key: item for item in all_reminder_progress(self.session) if item.reached}
+                crossings = tuple(current[item.key] for item in displayed if item.key in current) + crossings
+            if crossings != displayed:
+                self._set_quantity_notice(crossings)
+            return
+
         feedback = self.measurement_feedback.feedback
         if feedback is not None and feedback.code == "target_reached" and displayed:
             from fdm.live_experiment.reminders import all_reminder_progress
@@ -2634,14 +2658,57 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
                 # Dismiss obsolete text without clearing the tracker's seen
                 # set, so undo/redo cannot replay an acknowledged target.
                 self.measurement_feedback.dismiss()
-        if hasattr(self, "quantity_targets"):
-            self.quantity_targets.refresh()
         if notice and announce and self.isVisible():
             from fdm.live_experiment.feedback import MeasurementFeedback
             self._reminder_feedback_crossings = notice.crossings
             self.measurement_feedback.show_feedback(MeasurementFeedback(
                 code="target_reached", severity="success", message=notice.text + "。可以继续测量，或进入报告页复核。",
                 **self.controller.feedback_context()))
+
+    def _set_quantity_notice(self, crossings):
+        """Keep the acknowledgement independent of camera/slide canvas visibility."""
+        from fdm.ui.trial_quantity_dialog import TrialQuantityDialog
+
+        dialog = self._quantity_dialog
+        if not crossings:
+            if dialog is not None:
+                dialog.retire()
+                self._quantity_confirmed()
+            return
+        if dialog is None:
+            self.measurement_feedback.dismiss()
+            dialog = self._quantity_dialog = TrialQuantityDialog(self.window())
+            dialog.confirmed.connect(self._quantity_confirmed)
+            self.controller.set_quantity_confirmation_pending(True)
+            self._bare_ctrl_pending = False
+            self.canvas.cancel_pointer_gesture(cancel_draft=False, reason="quantity_target")
+            for panel in self.count_palette_windows():
+                panel.cancel_press()
+        self._reminder_feedback_crossings = crossings
+        dialog.update_notice(crossings)
+        if not dialog.isVisible():
+            dialog.show()
+            dialog.raise_()
+            dialog.activateWindow()
+        self._refresh_count_palette()
+
+    def _quantity_confirmed(self):
+        self._quantity_dialog = None
+        self._reminder_feedback_crossings = ()
+        error = None
+        try:
+            self.controller.set_quantity_confirmation_pending(False)
+        except (ValueError, RuntimeError, OSError) as exc:
+            # A remembered range choice may have resumed and failed to save.
+            # The controller keeps that result pinned for an explicit retry.
+            error = str(exc)
+        self._sync_range_dialog()
+        if error:
+            if self._range_dialog is not None:
+                self._range_dialog.error.setText(error)
+            else:
+                self.statusBar().showMessage(error, 10000)
+        self._refresh_count_palette()
 
     def _measurement_feedback_received(self, feedback):
         if self._closed or not self.isVisible():
@@ -2734,6 +2801,8 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
 
     def _finish_content_trial(self):
         controller = self.controller
+        if self._quantity_dialog is not None:
+            return
         if controller.has_range_decisions:
             self._show_pending_range_choice()
             return
@@ -2996,6 +3065,10 @@ class LiveExperimentWorkspace(TrialAssistanceMixin, QWidget):
 
     def prepare_close(self):
         """Quiesce producers and editors without discarding the visible page."""
+        if self._quantity_dialog is not None:
+            self._quantity_dialog.raise_()
+            self._quantity_dialog.activateWindow()
+            return False
         if self.controller.has_range_decisions:
             self._show_pending_range_choice()
             return False

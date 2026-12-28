@@ -137,7 +137,7 @@ class MaterialParameterEditor(QWidget):
             editor.setMinimumWidth(0)
             editor.setAccessibleName(title)
             editor.setPlaceholderText(placeholder)
-            editor.setToolTip("填写正整数；达到时提醒，可以继续。实测和补计分别统计，补计不含实测。")
+            editor.setToolTip("填写正整数。含量试验中，实测和补计分别统计，首次达到目标时需点击“确认”后继续。")
             editor.textChanged.connect(self._changed)
             self.form.addRow(title, editor)
             setattr(self, key, editor)

@@ -42,6 +42,7 @@ def fingerprints():
     from validate_workflow_redesign import source_fingerprints
     result = source_fingerprints()
     for name in ("src/fdm/ui/acquisition_layout.py", "src/fdm/ui/quantity_targets.py",
+                 "src/fdm/ui/trial_quantity_dialog.py",
                  "src/fdm/ui/measurement_feedback_overlay.py", "src/fdm/live_experiment/feedback.py",
                  "src/fdm/live_experiment/reminders.py", "src/fdm/live_experiment/models.py"):
         result[name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
@@ -62,7 +63,9 @@ def main(args):
     from PySide6.QtGui import QImage
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QPushButton, QScrollArea
+    from fdm.live_experiment import default_materials
     from fdm.live_experiment.reminders import ReminderPolicy
+    from fdm.live_experiment.trial_defaults import save_content_total_target_default
     from validate_workflow_redesign import WorkflowHarness, dimensions, settle
 
     physical = dimensions(args.size)
@@ -144,7 +147,7 @@ def main(args):
                        "image": rect(image, window), "sidebar": rect(sidebar, window),
                        "navigation": rect(harness.hub.navigation, window)}
                 if page is not None:
-                    for name in ("workflow_tabs", "sample", "save_button", "live_state_label", "view_controls"):
+                    for name in ("workflow_tabs", "sample_summary", "save_button", "live_state_label", "view_controls"):
                         row[name] = rect(getattr(page, name), window)
                     row["readiness_visible"] = page.readiness_label.isVisible()
                     row["state"] = page.controller.state
@@ -182,6 +185,12 @@ def main(args):
                     item["feedback_visible"] = page.measurement_feedback.isVisible()
                     item["latest_value"] = page.latest_value.text()
                     item["measurement_outcome"] = page.measurement_outcome.text()
+                    if page._quantity_dialog is not None:
+                        dialog = page._quantity_dialog
+                        assert dialog.isVisible() and dialog.isModal()
+                        dialog_path = output / f"{name}-confirmation.png"
+                        assert dialog.grab().save(str(dialog_path))
+                        item["confirmation"] = str(dialog_path)
                 if overlay:
                     card = page.measurement_feedback
                     assert card.isVisible() and card.parentWidget() is page.image_scroll.viewport()
@@ -210,6 +219,7 @@ def main(args):
                 page._refresh_summary()
                 return record
 
+            save_content_total_target_default(4)
             harness.enter()
             harness.select(0)
             harness.hub._sidebar_width = args.sidebar_width
@@ -238,6 +248,8 @@ def main(args):
                 page.ruler_choice.setCurrentIndex(1)
                 page.ruler_choice.activated.emit(1)
                 page.session.rename_operator("视觉测试员")
+                if mode == "content":
+                    page.session.set_materials(default_materials())
                 page._refresh_operators()
                 page._refresh_measurement_readiness()
                 page._changed()
@@ -247,7 +259,7 @@ def main(args):
                 page._refresh_summary()
                 settle()
                 initial = snapshot(f"{mode}-operation", page)
-                fixed = ("image", "workflow_tabs", "sample", "save_button", "sidebar")
+                fixed = ("image", "workflow_tabs", "sample_summary", "save_button", "sidebar")
                 motion_samples = []
                 mark(f"{mode}-100-field-status-changes")
                 for step in range(args.motion_cycles):
@@ -273,32 +285,46 @@ def main(args):
                 page.controller._reject("no_complete_crossing")
                 snapshot(f"{mode}-invalid-measurement", page, overlay=True)
                 assert page.session.to_dict() == before
-                assert "本次未通过" in page.measurement_outcome.text()
+                assert page.measurement_outcome.text() == "上一条有效值"
+                assert "本次测量未通过" in page.measurement_outcome.toolTip()
                 assert "no_complete_crossing" not in page.measurement_feedback.message_label.text()
                 delivered = []
-                page.canvas.pointPressed.connect(delivered.append)
-                page.canvas.pointPressed.disconnect(page._press)
+                def record_press(point, token):
+                    delivered.append(point)
+
+                page.input_mode.setCurrentIndex(page.input_mode.findData("manual"))
+                page.gesture.setCurrentIndex(0)
+                for _ in range(12):
+                    harness.backend.tick()
+                    QTest.qWait(35)
+                page.canvas.manualGestureStarted.connect(record_press)
+                page.canvas.manualGestureStarted.disconnect(page._manual_start)
                 try:
                     QTest.mouseClick(page.canvas, Qt.MouseButton.LeftButton, pos=page.canvas.rect().center())
                 finally:
-                    page.canvas.pointPressed.connect(page._press)
-                    page.canvas.pointPressed.disconnect(delivered.append)
+                    page.canvas.manualGestureStarted.connect(page._manual_start)
+                    page.canvas.manualGestureStarted.disconnect(record_press)
                 assert delivered and not page.measurement_feedback.isVisible()
 
                 publish_fixture(page, 20)
-                assert page.measurement_feedback.feedback.code == "target_reached"
-                assert "2 / 2" in page.quantity_targets.progress.text()
+                if mode == "content":
+                    assert page._quantity_dialog.isVisible()
+                    assert page.material_rows["wool"]["measured_count"].text() == "✓ 2/2"
+                else:
+                    assert page.measurement_feedback.feedback.code == "target_reached"
+                total_target = 4 if mode == "content" else 2
+                assert f"2 / {total_target}" in page.quantity_targets.progress.text()
                 scroll = page.workflow_tabs.currentWidget()
                 if isinstance(scroll, QScrollArea):
                     scroll.ensureWidgetVisible(page.quantity_targets, 0, 8)
-                snapshot(f"{mode}-quantity-target", page, overlay=True)
-
-                # Do not pre-dismiss the target card: exercising the visible
-                # undo button must invalidate obsolete feedback on its own.
+                snapshot(f"{mode}-quantity-target", page, overlay=mode == "diameter")
+                if mode == "content":
+                    page._quantity_dialog.confirm_button.click()
                 seen = set(page._reminder_tracker._seen)
 
                 def click_history(text):
-                    button = next(button for button in page.findChildren(QPushButton) if button.text() == text)
+                    button = next(button for button in page.trial_sidebar.findChildren(QPushButton)
+                                  if button.accessibleName() == text)
                     assert button.isVisible() and button.isEnabled()
                     QTest.mouseClick(button, Qt.MouseButton.LeftButton)
                     settle()
@@ -307,19 +333,20 @@ def main(args):
                 assert not page.measurement_feedback.isVisible()
                 assert page.latest_value.text() == "123.456 μm"
                 assert page.measurement_outcome.text() == "最近有效测量"
-                assert "1 / 2" in page.quantity_targets.progress.text()
+                assert f"1 / {total_target}" in page.quantity_targets.progress.text()
                 snapshot(f"{mode}-target-undo", page)
                 click_history("撤销")
                 assert not page.session.measurements
                 assert page.latest_value.text() == "— μm" and not page.measurement_outcome.text()
                 assert not page.measurement_feedback.isVisible()
-                assert "0 / 2" in page.quantity_targets.progress.text()
+                assert f"0 / {total_target}" in page.quantity_targets.progress.text()
                 snapshot(f"{mode}-target-undo-empty", page)
                 click_history("重做")
                 click_history("重做")
                 assert len(page.session.measurements) == 2
                 assert page.latest_value.text() == "20.000 μm"
-                assert "2 / 2" in page.quantity_targets.progress.text()
+                assert f"2 / {total_target}" in page.quantity_targets.progress.text()
+                assert page._quantity_dialog is None
                 assert not page.measurement_feedback.isVisible()
                 assert page._reminder_tracker._seen == seen
                 snapshot(f"{mode}-target-redo", page)
@@ -327,11 +354,14 @@ def main(args):
                 page._configure(reminder_policy=ReminderPolicy(content_measured_target=3,
                     content_total_target=4, diameter_measured_target=3))
                 publish_fixture(page, 22)
-                assert page.measurement_feedback.isVisible()
-                assert page.measurement_feedback.feedback.code == "target_reached"
+                if mode == "content":
+                    assert page._quantity_dialog.isVisible()
+                else:
+                    assert page.measurement_feedback.feedback.code == "target_reached"
                 page._configure(reminder_policy=ReminderPolicy(content_measured_target=4,
                     content_total_target=4, diameter_measured_target=4))
                 assert not page.measurement_feedback.isVisible()
+                assert page._quantity_dialog is None
                 assert "3 / 4" in page.quantity_targets.progress.text()
                 snapshot(f"{mode}-target-changed", page)
                 report["feedback_history"][mode] = {"real_undo_button": True,
@@ -350,19 +380,20 @@ def main(args):
                         settle()
 
                     click_count("add")
-                    assert page.measurement_feedback.isVisible()
-                    assert page.measurement_feedback.feedback.code == "target_reached"
+                    assert page._quantity_dialog.isVisible()
                     assert "4 / 4" in page.quantity_targets.progress.text().splitlines()[-1]
-                    snapshot("content-extra-target", page, overlay=True)
+                    snapshot("content-extra-target", page)
+                    page._quantity_dialog.confirm_button.click()
                     click_count("subtract")
                     assert not page.measurement_feedback.isVisible()
                     assert "3 / 4" in page.quantity_targets.progress.text().splitlines()[-1]
                     snapshot("content-extra-reduced", page)
                     click_count("add")
+                    assert page._quantity_dialog is None
                     assert not page.measurement_feedback.isVisible()
                     click_count("subtract")
                     report["feedback_history"][mode].update(real_count_buttons=True,
-                        reduced_count_dismisses_obsolete_card=True,
+                        explicit_quantity_confirmation=True,
                         repeated_count_threshold_does_not_replay=True)
                 for tab, title in ((1, "records"), (2, "report")):
                     page.workflow_tabs.setCurrentIndex(tab)
@@ -378,7 +409,8 @@ def main(args):
             snapshot("realtime-return")
             assert not harness.slot_errors, harness.slot_errors
             assert not harness.modal_messages, harness.modal_messages
-            assert not harness.observer.unexpected(), harness.observer.unexpected()
+            unexpected = [row for row in harness.observer.unexpected() if row["class"] != "TrialQuantityDialog"]
+            assert not unexpected, unexpected
             report["show_events"] = harness.observer.events
             report["slot_errors"] = harness.slot_errors
             report["modal_messages"] = harness.modal_messages
