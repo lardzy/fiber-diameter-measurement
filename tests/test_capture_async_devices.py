@@ -2,6 +2,7 @@
 from threading import Event, get_ident
 from time import monotonic
 
+import pytest
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
@@ -249,9 +250,152 @@ def test_failed_cancelled_open_cleanup_retains_lease_and_allows_explicit_retry()
     wait(lambda: manager.current_capture_state() == "faulted")
     assert manager.is_stopping() and backend.active
     assert not manager.start_preview_async()
+    # Repeated cancellation and a device refresh cannot replace a failed
+    # release with a busy state when there is no longer a worker to finish it.
+    manager.cancel_pending_operations()
+    manager.refresh_devices_async()
+    wait(lambda: not manager.device_operations_pending())
+    assert manager.current_capture_state() == "faulted"
+    assert manager.current_capture_stage() == "stop"
+    assert len(attempts) == 1
     manager.request_stop_preview()
     wait(lambda: not manager.is_stopping())
     assert len(attempts) == 2 and not backend.active
+
+
+@pytest.mark.parametrize("action", ["close_window", "close_all", "reset"])
+def test_unreleased_open_blocks_project_disposal_until_retry(monkeypatch, tmp_path, action):
+    from PySide6.QtWidgets import QMessageBox
+
+    from fdm.ui.main_window import ImageLoadRequest, MainWindow
+
+    camera = ControlledBackend()
+    camera.open_gate.clear()
+    monkeypatch.setattr("fdm.services.capture.available_capture_backends", lambda: [camera])
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: None)
+    window = MainWindow()
+    window.show()
+    manager = window._capture_manager
+    project = window.project
+    source = str(tmp_path / "sample.png")
+    image = QImage(64, 48, QImage.Format.Format_RGB32)
+    image.fill(0xFF123456)
+    assert image.save(source)
+    window._add_loaded_document(ImageLoadRequest(path=source), image)
+    window._mark_project_saved()
+    stop = camera.stop_preview
+
+    def fail_release():
+        raise RuntimeError("camera still busy")
+
+    try:
+        window._activate_acquisition_workspace()
+        hub = window._acquisition_workbench
+        wait(camera.opening.is_set)
+        monkeypatch.setattr(camera, "stop_preview", fail_release)
+        window._activate_measure_workspace()
+        camera.open_gate.set()
+        wait(lambda: manager.current_capture_state() == "faulted")
+        assert camera.active and not manager.is_preview_active()
+        if action == "close_window":
+            assert not window.close()
+        elif action == "close_all":
+            window.close_all_documents()
+        else:
+            with pytest.raises(RuntimeError, match="采集设备"):
+                window._reset_workspace()
+        wait(lambda: not manager.device_operations_pending())
+        assert window.isVisible() and window.project is project and len(project.documents) == 1
+        assert manager.is_stopping() and manager.current_capture_state() == "faulted"
+        window._activate_acquisition_workspace()
+        wait(lambda: hub.capture_button.isVisible() and not hub._auto_start_after_paint)
+        assert hub.capture_button.text() == "重试停止" and hub.capture_button.isEnabled()
+        assert "camera still busy" in hub.feedback.text()
+        monkeypatch.setattr(camera, "stop_preview", stop)
+        hub.capture_button.click()
+        wait(lambda: not manager.is_stopping())
+        assert not camera.active and not manager.is_starting()
+        assert [stage for stage, _ in camera.calls].count("open") == 1
+        assert "camera still busy" not in hub.feedback.text()
+        if action != "close_window":
+            window.close_all_documents()
+            assert window.project is not project and not window.project.documents
+        assert window.close()
+    finally:
+        camera.open_gate.set()
+        monkeypatch.setattr(camera, "stop_preview", stop)
+        if camera.active or manager.is_starting():
+            manager.request_stop_preview()
+            wait(lambda: not manager.device_operations_pending())
+        if window.isVisible():
+            window.close()
+
+
+def test_transition_cancels_inflight_open_before_retiring_other_resources(monkeypatch):
+    from unittest.mock import patch
+
+    from fdm.ui.main_window import MainWindow, TransitionIntent
+
+    camera = ControlledBackend()
+    camera.open_gate.clear()
+    monkeypatch.setattr("fdm.services.capture.available_capture_backends", lambda: [camera])
+    window = MainWindow()
+    manager = window._capture_manager
+    try:
+        window.start_live_preview()
+        wait(camera.opening.is_set)
+        with patch.object(window._slide_motion, "shutdown") as motion, patch.object(
+            window, "_shutdown_background_threads",
+        ) as threads:
+            result = window._prepare_transition(TransitionIntent.OPEN_PROJECT)
+            assert not result.completed and manager.is_stopping()
+            motion.assert_not_called()
+            threads.assert_not_called()
+        camera.open_gate.set()
+        wait(lambda: not manager.device_operations_pending())
+        assert not manager.is_starting() and not camera.active
+        assert window._capture_start_context is None
+        assert [stage for stage, _ in camera.calls] == ["enumerate", "open", "stop"]
+        assert window._prepare_transition(TransitionIntent.OPEN_PROJECT).completed
+    finally:
+        camera.open_gate.set()
+        manager.request_stop_preview()
+        wait(lambda: not manager.device_operations_pending())
+        window.close()
+
+
+def test_close_while_returning_to_capture_retires_the_deferred_restart(monkeypatch):
+    from fdm.ui.main_window import MainWindow
+
+    camera = ControlledBackend()
+    camera.open_gate.clear()
+    monkeypatch.setattr("fdm.services.capture.available_capture_backends", lambda: [camera])
+    window = MainWindow()
+    window.show()
+    manager = window._capture_manager
+    try:
+        window._activate_acquisition_workspace()
+        wait(camera.opening.is_set)
+        hub = window._acquisition_workbench
+        window._activate_measure_workspace()
+        window._activate_acquisition_workspace()
+        wait(lambda: hub._restart_pending)
+        assert not window.close()
+        assert not hub._restart_pending and manager.is_stopping()
+        camera.open_gate.set()
+        wait(lambda: not manager.device_operations_pending())
+        QApplication.processEvents()
+        assert not camera.active and not manager.has_preview_session()
+        assert [stage for stage, _ in camera.calls] == ["enumerate", "open", "stop"]
+        assert window.close()
+    finally:
+        camera.open_gate.set()
+        if window.isVisible():
+            window._activate_measure_workspace()
+            manager.request_stop_preview()
+            wait(lambda: not manager.device_operations_pending())
+            window.close()
 
 
 def test_main_window_uses_known_listing_and_resumes_digital_slide_after_open(monkeypatch):

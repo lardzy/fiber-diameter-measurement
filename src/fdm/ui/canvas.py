@@ -1153,6 +1153,7 @@ class DocumentCanvas(QWidget):
         self._annotation_handoff_id: str | None = None
         self._annotation_preview_revision = 0
         self._hovered_measurement_annotation_id = None
+        self._over_measurement_label = False
         self._overlay_tool_kind = OverlayAnnotationKind.TEXT
         self._construction_tool_kind = "point"
         self._construction_session: _ConstructionCommandSession | None = None
@@ -1412,6 +1413,7 @@ class DocumentCanvas(QWidget):
         if normalized_kind is None:
             return False
         self.finish_text_edit()
+        self._set_annotation_hover(None)
         self._set_hovered_line_endpoint(None)
         if self._roi_capture is not None:
             self._clear_roi_capture(restore_tool=True)
@@ -1528,6 +1530,7 @@ class DocumentCanvas(QWidget):
     def set_document(self, document: ImageDocument, image: QImage) -> None:
         if self._document is not document:
             self.finish_text_edit()
+            self._set_annotation_hover(None)
         self.clear_analysis_highlight()
         self._zoom_transition.reset()
         professional = getattr(self, "_professional_controller", None)
@@ -1590,6 +1593,7 @@ class DocumentCanvas(QWidget):
 
     def clear_document(self) -> None:
         self.finish_text_edit(commit=False)
+        self._set_annotation_hover(None)
         self.clear_analysis_highlight()
         self._zoom_transition.reset()
         professional = getattr(self, "_professional_controller", None)
@@ -1686,6 +1690,7 @@ class DocumentCanvas(QWidget):
     def set_read_only(self, read_only: bool) -> None:
         if read_only and not self._read_only:
             self.finish_text_edit()
+            self._set_annotation_hover(None)
         self._read_only = read_only
         if read_only:
             self._label_menu_press = None
@@ -1742,6 +1747,7 @@ class DocumentCanvas(QWidget):
         if mode != self._tool_mode:
             self._zoom_transition.cancel()
             self._cancel_measurement_label_gesture()
+            self._set_annotation_hover(None)
         if self._roi_capture is not None:
             self._clear_roi_capture(restore_tool=False)
         next_overlay_kind = (
@@ -1820,6 +1826,7 @@ class DocumentCanvas(QWidget):
         if mode not in {"all", "selected", "hidden"} or mode == self._screen_label_mode:
             return
         self._label_menu_press = None
+        self._set_annotation_hover(None)
         self._zoom_transition.reset()
         self._screen_label_mode = mode
         self._refresh_screen_passive_settings()
@@ -4613,6 +4620,7 @@ class DocumentCanvas(QWidget):
 
     def begin_scale_anchor_pick(self) -> None:
         self.finish_text_edit()
+        self._set_annotation_hover(None)
         self._scale_anchor_pick_active = True
         self._scale_anchor_preview_point = None
         self._set_hovered_line_endpoint(None)
@@ -4806,6 +4814,7 @@ class DocumentCanvas(QWidget):
         elif pressed and self._can_activate_temporary_grab():
             self._temporary_grab_active = True
         if self._temporary_grab_active:
+            self._set_annotation_hover(None)
             self._set_hovered_line_endpoint(None)
             self._set_active_snap_candidate(None)
         self._update_cursor()
@@ -4842,6 +4851,23 @@ class DocumentCanvas(QWidget):
             if rect.adjusted(-2, -2, 2, 2).contains(position):
                 return measurement, rect
         return None
+
+    def _pixel_pointer_event_allowed(self, position: QPointF) -> bool:
+        """Virtual canvases can permit labels but disallow editing underlying pixels."""
+        return True
+
+    def _measurement_label_drag_hit(self, position: QPointF):
+        hit = self._measurement_annotation_hit(position)
+        if hit is None or not self._pixel_pointer_event_allowed(position):
+            return hit
+        point = self.widget_to_image(position)
+        # A short line's label can cover its own endpoint. Let the normal
+        # selection path resolve that endpoint and any objects above it.
+        if self._point_in_image(point) and (
+            self._hit_test_selected_endpoint(point) or self._hit_test_endpoint(point)
+        ):
+            return None
+        return hit
 
     def _refresh_measurement_annotation_preview(self) -> None:
         self._annotation_preview_revision += 1
@@ -4903,7 +4929,10 @@ class DocumentCanvas(QWidget):
             return False
         if event.button() not in {Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton}:
             return False
-        hit = self._measurement_annotation_hit(event.position())
+        if event.button() == Qt.MouseButton.RightButton:
+            hit = self._measurement_annotation_hit(event.position())
+        else:
+            hit = self._measurement_label_drag_hit(event.position())
         if hit is None:
             return False
         measurement, rect = hit
@@ -4997,21 +5026,32 @@ class DocumentCanvas(QWidget):
         if selected is not None and selected.measurement_kind == "area":
             self._draw_selected_measurement_active_layer_uncached(painter, context)
 
+    def _set_annotation_hover(self, identity: str | None, *, over_label: bool = False) -> None:
+        # The records table and geometry share hover highlighting. Only an
+        # actual draggable label should show the open hand.
+        if over_label != self._over_measurement_label:
+            self._over_measurement_label = over_label
+            self._update_cursor()
+        if identity != self._hovered_measurement_annotation_id:
+            self._hovered_measurement_annotation_id = identity
+            if self._document is not None:
+                self.measurementAnnotationHoverChanged.emit(self._document.id, identity)
+            self.update()
+
     def _measurement_annotation_mouse_move(self, event) -> bool:
         drag = self._annotation_drag
         if drag is None:
-            hit = self._measurement_annotation_hit(event.position()) if self._measurement_annotation_input_enabled() and not self._panning else None
+            if not self._measurement_annotation_input_enabled() or self._panning or self._has_pointer_edit_operation():
+                self._set_annotation_hover(None)
+                return False
+            hit = self._measurement_label_drag_hit(event.position())
             identity = hit[0].id if hit is not None else None
-            if identity is None and self._measurement_annotation_input_enabled() and not self._panning:
+            if identity is None:
                 geometry_hit = self._hit_test_measurement(self.widget_to_image(event.position()))
                 measurement = self._document.get_measurement(geometry_hit) if self._document is not None and geometry_hit else None
                 if measurement is not None and effective_measurement_layout(self._settings, measurement) is not None:
                     identity = measurement.id
-            if identity != self._hovered_measurement_annotation_id:
-                self._hovered_measurement_annotation_id = identity
-                self.measurementAnnotationHoverChanged.emit(self._document.id, identity)
-                self._update_cursor()
-                self.update()
+            self._set_annotation_hover(identity, over_label=hit is not None)
             return False
         delta = event.position() - drag["press"]
         if not drag["moved"] and math.hypot(delta.x(), delta.y()) < 3:
@@ -5401,7 +5441,7 @@ class DocumentCanvas(QWidget):
         self._cancel_measurement_label_gesture()
         self._annotation_handoff_id = None
         screen_layer_cache.discard_group((id(self), "annotation-drag-static"))
-        self._hovered_measurement_annotation_id = None
+        self._set_annotation_hover(None)
         self._end_canvas_pan()
         self._hovered_line_endpoint = None
         self._hovered_construction_id = None
@@ -5422,6 +5462,7 @@ class DocumentCanvas(QWidget):
         super().hideEvent(event)
 
     def leaveEvent(self, event: QEvent) -> None:
+        self._set_annotation_hover(None)
         self._set_hovered_line_endpoint(None)
         self._hovered_construction_id = None
         self._hovered_construction_handle = None
@@ -5457,6 +5498,7 @@ class DocumentCanvas(QWidget):
         accumulator so sub-pixel mouse movement is never lost.
         """
 
+        self._set_annotation_hover(None)
         self._set_hovered_line_endpoint(None)
         self._set_active_snap_candidate(None)
         self._panning = True
@@ -10570,6 +10612,8 @@ class DocumentCanvas(QWidget):
             if widget_point is not None
             else self.image_to_widget(image_point)
         )
+        if not self._pixel_pointer_event_allowed(resolved_widget_point):
+            return None
         # Keep hover feedback aligned with mousePressEvent's object routing.
         # Overlays and selected area handles take precedence over line handles.
         if (
@@ -12231,8 +12275,6 @@ class DocumentCanvas(QWidget):
             cursor_shape = Qt.CursorShape.SizeAllCursor
         elif self._panning:
             cursor_shape = Qt.CursorShape.ClosedHandCursor
-        elif self._hovered_measurement_annotation_id is not None:
-            cursor_shape = Qt.CursorShape.OpenHandCursor
         elif self._roi_capture is not None:
             cursor_shape = Qt.CursorShape.CrossCursor
         elif self._scale_anchor_pick_active:
@@ -12256,6 +12298,8 @@ class DocumentCanvas(QWidget):
             cursor_shape = Qt.CursorShape.SizeAllCursor
         elif self._tool_mode in {"manual", "construction"}:
             cursor_shape = Qt.CursorShape.CrossCursor
+        elif self._over_measurement_label:
+            cursor_shape = Qt.CursorShape.OpenHandCursor
         elif self._tool_mode == "select":
             cursor_shape = (
                 Qt.CursorShape.PointingHandCursor

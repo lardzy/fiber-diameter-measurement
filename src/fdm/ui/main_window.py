@@ -614,6 +614,9 @@ except ModuleNotFoundError as exc:
         def is_stopping(self):
             return False
 
+        def has_preview_session(self):
+            return False
+
         def current_capture_state(self):
             return "stopped"
 
@@ -15888,6 +15891,21 @@ class MainWindow(QMainWindow):
         self._capture_after_stop = None
         self._capture_manager.cancel_pending_operations()
 
+    def _release_capture_for_transition(self) -> bool:
+        """Never retire a project while a driver still owns its preview target."""
+        manager = self._capture_manager
+        if (manager.is_starting() or manager.is_stopping()
+                or getattr(self, "_capture_start_context", None) is not None):
+            if self._acquisition_workbench is not None:
+                self._acquisition_workbench.cancel_capture_restart()
+            self._cancel_pending_capture_start(reason="transition")
+        if manager.has_preview_session():
+            manager.request_stop_preview()
+            if manager.has_preview_session():
+                return False
+        self._preview_active = False
+        return True
+
     def _capture_start_is_current(self, context) -> bool:
         if context is not getattr(self, "_capture_start_context", None):
             return False
@@ -21576,6 +21594,12 @@ class MainWindow(QMainWindow):
             if whole_project and not confirmed:
                 self._resume_live_experiment_after_cancel()
         if whole_project and confirmed:
+            # An open cancelled before its first frame has no active preview.
+            # Keep trial pages available until the driver confirms release.
+            if self._capture_manager.is_starting() and not self._release_capture_for_transition():
+                self._resume_live_experiment_after_cancel()
+                self.statusBar().showMessage("正在停止采集设备，设备释放后请重试。", 6000)
+                return False
             hub = getattr(self, "_acquisition_workbench", None)
             if hub is not None:
                 hub.retire_entry()
@@ -25489,6 +25513,9 @@ class MainWindow(QMainWindow):
     def _reset_workspace(self) -> None:
         if self.project_save_coordinator.busy:
             raise RuntimeError("项目正在后台保存，暂不能释放工作区资源。")
+        if ((self._capture_manager.is_starting() or self._capture_manager.is_stopping())
+                and not self._release_capture_for_transition()):
+            raise RuntimeError("采集设备尚未释放，工作区重置已阻止。")
         if not self._close_live_experiment(preserve_snapshot=True):
             raise RuntimeError("实时试验正在保存原图，工作区暂不能释放。")
         if self._acquisition_workbench is not None:
@@ -25521,8 +25548,8 @@ class MainWindow(QMainWindow):
         self._navigator_center_timer.stop()
         self._pending_navigator_center = None
         self.stop_live_preview()
-        if self._capture_manager.is_preview_active():
-            raise RuntimeError("相机 backend 仍在运行，工作区重置已阻止。")
+        if self._capture_manager.has_preview_session():
+            raise RuntimeError("采集设备尚未释放，工作区重置已阻止。")
         self._close_document_slide_stores()
         self._hide_small_object_preview()
         self._clear_prompt_segmentation_cache()
@@ -25936,6 +25963,10 @@ class MainWindow(QMainWindow):
             return
         self._records_controller.source_model.refresh_measurements(measurement_ids)
         self._refresh_object_inspector()
+        # A professional result may follow the edited line directly, via a
+        # snapped point, or through a construction that references it.
+        if any(feature.source_ref or feature.point_refs for feature in document.professional_features):
+            self.professional_workspace.refresh()
         self._schedule_statistics_refresh()
         self._update_action_states()
         self._show_pending_history_budget_notice()
@@ -30910,17 +30941,13 @@ class MainWindow(QMainWindow):
                     reason="图像分析任务未能在时限内退出，转换已阻止。",
                     task_results=tuple(task_results),
                 )
-            if self._capture_manager.is_preview_active():
-                self._capture_manager.request_stop_preview()
-                if self._capture_manager.is_preview_active() or self._capture_manager.is_stopping():
-                    return TransitionResult(
-                        intent=intent,
-                        completed=False,
-                        reason="正在停止采集设备，界面仍可操作；设备释放后请重试。",
-                        task_results=tuple(task_results),
-                    )
-            else:
-                self._preview_active = False
+            if not self._release_capture_for_transition():
+                return TransitionResult(
+                    intent=intent,
+                    completed=False,
+                    reason="正在停止采集设备，界面仍可操作；设备释放后请重试。",
+                    task_results=tuple(task_results),
+                )
             motion_result = self._slide_motion.shutdown(f"transition:{intent.value}")
             if not motion_result.closed:
                 return TransitionResult(

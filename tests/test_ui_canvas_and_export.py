@@ -42,7 +42,6 @@ from fdm.settings import (
     ScaleOverlayStyle,
 )
 from fdm.services.area_inference import AreaInstanceResult
-from fdm.services.capture import CaptureStopResult
 from fdm.services.digital_slide_cache import DigitalSlideSessionCache
 from fdm.services.digital_slide_store import DigitalSlideManifest, DigitalSlideStore, DigitalSlideTile
 from fdm.services.export_service import ExportImageRenderMode, ExportScope, ExportSelection
@@ -105,32 +104,33 @@ else:
     OverlayToolSplitButton = object  # type: ignore[assignment]
 
 
-class RecordingPainter:
-    def __init__(self) -> None:
-        self.pen = None
-        self.brush = None
-        self.calls: list[tuple[str, object, object, int]] = []
+def _paint_area_paths(document, measurement, *, selected: bool, show_fill: bool, dpr: int):
+    # Use a real paint device for the screen proxy, transforms and pixel checks.
+    image = QImage(128 * dpr, 128 * dpr, QImage.Format.Format_ARGB32)
+    image.setDevicePixelRatio(dpr)
+    image.fill(Qt.GlobalColor.transparent)
+    paths = []
 
-    def setPen(self, pen) -> None:
-        self.pen = pen
+    class RecordingPainter(QPainter):
+        def drawPath(self, path) -> None:
+            paths.append((self.pen(), self.brush(), path))
+            super().drawPath(path)
 
-    def setBrush(self, brush) -> None:
-        self.brush = brush
-
-    def setFont(self, _font) -> None:
-        return
-
-    def fillRect(self, _rect, _color) -> None:
-        return
-
-    def drawText(self, *_args) -> None:
-        return
-
-    def drawPath(self, path) -> None:
-        self.calls.append(("path", self.pen, self.brush, path.elementCount()))
-
-    def drawPolygon(self, polygon) -> None:
-        self.calls.append(("polygon", self.pen, self.brush, polygon.size()))
+    with RecordingPainter(image) as painter:
+        draw_area_measurement(
+            painter,
+            document,
+            measurement,
+            lambda point: QPointF(point.x, point.y),
+            AppSettings(),
+            line_width=2.0,
+            endpoint_radius=4.0,
+            selected=selected,
+            show_fill=show_fill,
+            show_handles=False,
+            show_label=False,
+        )
+    return image, paths
 
 
 class ScaleOverlayRecordingPainter:
@@ -430,39 +430,43 @@ class CanvasAndExportTests(unittest.TestCase):
             window.close()
 
     def test_transition_blocks_on_capture_or_motion_release_failure(self) -> None:
-        window = MainWindow()
+        from test_capture_async_devices import ControlledBackend, wait
+
+        camera = ControlledBackend()
+        with patch("fdm.services.capture.available_capture_backends", return_value=[camera]):
+            window = MainWindow()
+        manager = window._capture_manager
         try:
-            with patch.object(window._capture_manager, "is_preview_active", return_value=True), patch.object(
-                window._capture_manager,
-                "stop_preview",
-                return_value=CaptureStopResult(False, True, 7, "backend still running"),
-            ), patch.object(window._slide_motion, "shutdown") as motion_shutdown, patch.object(
-                window,
-                "_shutdown_background_threads",
+            hub = window._open_acquisition_workbench(trial_index=0, auto_start=False)
+            hub.request_start()
+            wait(lambda: manager.current_capture_state() == "streaming")
+            with patch.object(window._slide_motion, "shutdown") as motion_shutdown, patch.object(
+                window, "_shutdown_background_threads",
             ) as shutdown_threads:
-                capture_failed = window._prepare_transition(TransitionIntent.RESET_WORKSPACE)
-
-            self.assertFalse(capture_failed.completed)
-            self.assertIn("backend still running", capture_failed.reason)
-            motion_shutdown.assert_not_called()
-            shutdown_threads.assert_not_called()
-
-            with patch.object(window._capture_manager, "is_preview_active", return_value=False), patch.object(
-                window._slide_motion,
-                "shutdown",
-                return_value=MotionShutdownResult(
-                    reason="test",
-                    closed=False,
-                    was_enabled=True,
-                    error="port busy",
-                ),
-            ), patch.object(window, "_shutdown_background_threads") as shutdown_threads:
+                with patch.object(camera, "stop_preview", side_effect=RuntimeError("backend still running")):
+                    capture_failed = window._prepare_transition(TransitionIntent.RESET_WORKSPACE)
+                    self.assertFalse(capture_failed.completed)
+                    self.assertIn("停止采集设备", capture_failed.reason)
+                    wait(lambda: manager.current_capture_state() == "faulted")
+                    self.assertIn("backend still running", hub.feedback.text())
+                    self.assertTrue(manager.is_preview_active() and camera.active)
+                retry = window._prepare_transition(TransitionIntent.RESET_WORKSPACE)
+                self.assertFalse(retry.completed)
+                wait(lambda: not manager.is_preview_active())
+                self.assertFalse(camera.active)
+                motion_shutdown.assert_not_called()
+                shutdown_threads.assert_not_called()
+                motion_shutdown.return_value = MotionShutdownResult(
+                    reason="test", closed=False, was_enabled=True, error="port busy",
+                )
                 motion_failed = window._prepare_transition(TransitionIntent.RESET_WORKSPACE)
 
             self.assertFalse(motion_failed.completed)
             self.assertIn("port busy", motion_failed.reason)
             shutdown_threads.assert_not_called()
         finally:
+            manager.request_stop_preview()
+            wait(lambda: not manager.device_operations_pending())
             window.close()
 
     def test_transition_reports_digital_slide_writer_timeout(self) -> None:
@@ -1612,24 +1616,36 @@ class CanvasAndExportTests(unittest.TestCase):
         window.close()
 
     def test_start_live_preview_applies_native_resolution_before_backend_start(self) -> None:
-        window = MainWindow()
-        observed_sizes: list[tuple[int, int]] = []
-        device = type("Device", (), {"backend_key": "microview", "id": "microview:0", "name": "Microview #1"})()
+        from test_capture_async_devices import ControlledBackend, wait
 
-        window._capture_devices = [device]
-        window._refresh_capture_devices = lambda: None  # type: ignore[method-assign]
-        window._capture_manager.preview_kind = lambda: "native_embed"  # type: ignore[method-assign]
-        window._capture_manager.preview_resolution = lambda: (768, 576)  # type: ignore[method-assign]
-        window._capture_manager.selected_device = lambda: device  # type: ignore[method-assign]
-        window._capture_manager.start_preview = (  # type: ignore[method-assign]
-            lambda *, preview_target=None: observed_sizes.append(preview_target.native_preview_size()) or True
-        )
+        class Microview(ControlledBackend):
+            backend_key = "microview"
+            lifecycle_in_worker = False  # The native host belongs to the Qt thread.
 
-        window.start_live_preview()
+            def preview_resolution(self, device):
+                return (768, 576)
 
-        self.assertEqual(observed_sizes, [(768, 576)])
-        self.assertIsNotNone(window._microview_preview_host)
-        self.assertEqual(window._microview_preview_host.native_preview_size(), (768, 576))
+            def start_preview(self, device, *, preview_target, **kwargs):
+                observed_sizes.append(preview_target.native_preview_size())
+                super().start_preview(device, **kwargs)
+
+        for kind in ("native_embed", "frame_stream"):
+            with self.subTest(kind=kind):
+                observed_sizes = []
+                camera = Microview()
+                camera.preview_kind = lambda device, kind=kind: kind
+                with patch("fdm.services.capture.available_capture_backends", return_value=[camera]):
+                    window = MainWindow()
+                try:
+                    window._microview_preview_host.set_preview_resolution(320, 240)
+                    window.start_live_preview()
+                    wait(window._capture_manager.is_preview_active)
+                    self.assertTrue(window._preview_active)
+                    self.assertEqual(observed_sizes, [(768, 576)])
+                    self.assertEqual(window._microview_preview_host.native_preview_size(), (768, 576))
+                finally:
+                    window.stop_live_preview()
+                    window.close()
 
     def test_microview_capture_keeps_active_session(self) -> None:
         from test_live_snapshot import start_stream
@@ -3107,6 +3123,13 @@ class CanvasAndExportTests(unittest.TestCase):
             calls: list[tuple[str, int, str]] = []
             window._digital_slide_mode = True
             window._slide_motion.move = lambda axis, step, direction, label="": calls.append((axis, step, direction))  # type: ignore[method-assign]
+            # Motion must remain disabled until the preview is actually running.
+            window._begin_digital_slide_jog(AXIS_X, DIR_POS)
+            window._end_digital_slide_jog()
+            self.assertEqual(calls, [])
+            from test_live_snapshot import start_stream
+            start_stream(window)
+            self.assertTrue(window._preview_active)
             window._begin_digital_slide_jog(AXIS_X, DIR_POS)
             window._end_digital_slide_jog()
             window._begin_digital_slide_jog(AXIS_Y, DIR_NEG)
@@ -5033,7 +5056,7 @@ class CanvasAndExportTests(unittest.TestCase):
             action_texts = window._measurement_tool_strip.primaryModeLabels()
             self.assertEqual(
                 action_texts,
-                ["浏览", "手动线段", "多边形面积", "计数", "标准魔棒", "标定", "自由点", "文字"],
+                ["浏览", "手动线段", "多边形面积", "计数", "标准魔棒", "标定", "自由点", "专业测量", "文字"],
             )
             self.assertEqual(
                 [action.text() for action in window._manual_tool_menu.actions() if not action.isSeparator()],
@@ -5041,7 +5064,10 @@ class CanvasAndExportTests(unittest.TestCase):
             )
             self.assertEqual(
                 [action.text() for action in window._area_tool_menu.actions() if not action.isSeparator()],
-                ["多边形面积", "自由形状面积", "面积自动识别..."],
+                [
+                    "多边形面积", "自由形状面积", "面积自动识别…",
+                    "通用粘连截面分割与少样本分类…", "离线引擎增强分割（μSAM / SAM3）…",
+                ],
             )
             self.assertEqual(
                 [action.text() for action in window._magic_tool_menu.actions() if not action.isSeparator()],
@@ -5065,6 +5091,7 @@ class CanvasAndExportTests(unittest.TestCase):
                     MagicSegmentToolMode.REFERENCE,
                     MagicSegmentToolMode.FIBER_QUICK,
                     "calibration",
+                    "professional",
                 ]
             ]
             self.assertTrue(all(not action.icon().isNull() for action in visible_actions))
@@ -5340,6 +5367,8 @@ class CanvasAndExportTests(unittest.TestCase):
                     window.scale_edit_action,
                     window.fit_action,
                     window.digital_slide_native_fit_action,
+                    window.digital_slide_brightness_action,
+                    window.digital_slide_loupe_action,
                     window.actual_size_action,
                     window.fullscreen_measurement_action,
                     window.digital_slide_smooth_navigation_action,
@@ -5348,6 +5377,7 @@ class CanvasAndExportTests(unittest.TestCase):
                     window.toggle_project_panel_action,
                     window.toggle_inspector_panel_action,
                     window.toggle_results_panel_action,
+                    window.toggle_copilot_panel_action,
                     window.reset_workspace_layout_action,
                     window.focus_workspace_action,
                     window.review_workspace_action,
@@ -9842,8 +9872,10 @@ class CanvasAndExportTests(unittest.TestCase):
             self.assertEqual(self._group_titles_in_tab(dialog, 1), ["默认视图", "位置与长度", "样式"])
             self.assertEqual(
                 self._group_titles_in_tab(dialog, 2),
-                ["景深合成默认参数", "魔棒分割", "快速测径", "离线分割引擎（高级）"],
+                ["景深合成默认参数", "魔棒分割", "快速测径", "智能测量模型目录（默认项目内）", "离线分割引擎（高级）"],
             )
+            self.assertTrue(dialog._tabs.widget(2).isAncestorOf(dialog._ai_models_dir_edit))
+            self.assertTrue(dialog._tabs.widget(5).isAncestorOf(dialog._area_weights_dir_edit))
             self.assertEqual(
                 self._group_titles_in_tab(dialog, 4),
                 ["采集参数配置", "采集与预览", "运动控制", "高级采集", "浏览与快捷键"],
@@ -10357,31 +10389,20 @@ class CanvasAndExportTests(unittest.TestCase):
             ],
         )
         measurement.recalculate(None)
-        painter = RecordingPainter()
-
-        draw_area_measurement(
-            painter,
-            document,
-            measurement,
-            lambda point: QPointF(point.x, point.y),
-            AppSettings(),
-            line_width=2.0,
-            endpoint_radius=4.0,
-            selected=False,
-            show_fill=True,
-            show_handles=False,
-        )
-
-        self.assertEqual([call[0] for call in painter.calls], ["path", "path"])
-        self.assertEqual(painter.calls[0][1].color().name().lower(), "#0b0b0b")
-        self.assertEqual(painter.calls[0][2].alpha(), 80)
-        self.assertEqual(
-            painter.calls[1][1].color().name().lower(),
-            QColor(AppSettings().default_measurement_color).name().lower(),
-        )
-        self.assertEqual(painter.calls[1][2], Qt.BrushStyle.NoBrush)
-        self.assertGreater(painter.calls[0][3], 8)
-        self.assertEqual(painter.calls[0][3], painter.calls[1][3])
+        for dpr in (1, 2):
+            with self.subTest(dpr=dpr):
+                image, paths = _paint_area_paths(document, measurement, selected=False, show_fill=True, dpr=dpr)
+                self.assertEqual(len(paths), 2)
+                (outer_pen, fill, outer_path), (color_pen, brush, color_path) = paths
+                self.assertEqual(outer_pen.color().name(), "#0b0b0b")
+                self.assertEqual(fill.color().alpha(), 80)
+                self.assertEqual(color_pen.color().name(), QColor(AppSettings().default_measurement_color).name())
+                self.assertEqual(brush.style(), Qt.BrushStyle.NoBrush)
+                self.assertGreater(outer_path.elementCount(), 8)
+                self.assertEqual(outer_path, color_path)
+                self.assertEqual(image.pixelColor(32 * dpr, 32 * dpr).alpha(), 80)
+                self.assertEqual(image.pixelColor(48 * dpr, 48 * dpr).alpha(), 0)
+                self.assertEqual(image.pixelColor(42 * dpr, 48 * dpr).alpha(), 255)
 
     def test_unselected_magic_segment_area_draws_with_simplified_display_geometry(self) -> None:
         document, _, _canvas = self._create_canvas_document()
@@ -10430,35 +10451,17 @@ class CanvasAndExportTests(unittest.TestCase):
         )
         measurement.recalculate(None)
 
-        unselected_painter = RecordingPainter()
-        draw_area_measurement(
-            unselected_painter,
-            document,
-            measurement,
-            lambda point: QPointF(point.x, point.y),
-            AppSettings(),
-            line_width=2.0,
-            endpoint_radius=4.0,
-            selected=False,
-            show_fill=False,
-            show_handles=False,
-        )
-        selected_painter = RecordingPainter()
-        draw_area_measurement(
-            selected_painter,
-            document,
-            measurement,
-            lambda point: QPointF(point.x, point.y),
-            AppSettings(),
-            line_width=2.0,
-            endpoint_radius=4.0,
-            selected=True,
-            show_fill=False,
-            show_handles=False,
-        )
-
-        self.assertLess(unselected_painter.calls[0][3], len(dense_ring))
-        self.assertEqual(selected_painter.calls[0][3], len(dense_ring) + 1)
+        for dpr in (1, 2):
+            with self.subTest(dpr=dpr):
+                preview, simplified = _paint_area_paths(document, measurement, selected=False, show_fill=False, dpr=dpr)
+                editing, exact = _paint_area_paths(document, measurement, selected=True, show_fill=False, dpr=dpr)
+                self.assertEqual(len(simplified), 2)
+                self.assertEqual(len(exact), 2)
+                self.assertLess(simplified[0][2].elementCount(), len(dense_ring))
+                self.assertEqual(exact[0][2].elementCount(), len(dense_ring) + 1)
+                for image in (preview, editing):
+                    self.assertEqual(image.pixelColor(20 * dpr, 50 * dpr).alpha(), 255)
+                    self.assertEqual(image.pixelColor(50 * dpr, 50 * dpr).alpha(), 0)
 
     def test_dragging_area_vertex_preserves_magic_rings_and_clears_exact_area(self) -> None:
         document, _image, canvas = self._create_canvas_document()

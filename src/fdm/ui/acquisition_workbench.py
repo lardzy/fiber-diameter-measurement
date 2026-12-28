@@ -620,21 +620,25 @@ class AcquisitionWorkbench(QWidget):
             return False
         return self.suspend_trial("已离开采集与试验")
 
+    def cancel_capture_restart(self):
+        """Cancel deferred page starts without disposing a still-visible trial."""
+        self._auto_start_after_paint = False
+        self._want_capture = False
+        self._restart_pending = False
+
     def retire_entry(self):
         """Invalidate delayed starts when an accepted transition retires this entry."""
         self.recorder.stop()
         self._entered = False
         self.recorder.sync_actions()
         self._entry_generation += 1
-        self._auto_start_after_paint = False
+        self.cancel_capture_restart()
         self.preview_slides.leave()
         self._cancel_page_load()
         self._cancel_external_presentation()
         cancel_start = getattr(self.host, "_cancel_pending_capture_start", None)
         if cancel_start is not None:
             cancel_start(reason="acquisition workspace left")
-        self._want_capture = False
-        self._restart_pending = False
         self.records.suspend()
         self._present_trial_sidebar(None)
 
@@ -753,9 +757,16 @@ class AcquisitionWorkbench(QWidget):
     def request_start(self):
         if self.camera_suspended_for_slide():
             return
+        manager = self.host._capture_manager
+        if (manager.is_stopping() and manager.current_capture_state() == "faulted"
+                and manager.current_capture_stage() == "stop"):
+            # Returning to this page must not hide the failed release or
+            # schedule another open behind an explicit retry of the stop.
+            self.cancel_capture_restart()
+            self.refresh_capture_state()
+            return
         self._want_capture = True
         self._error_message = ""
-        manager = self.host._capture_manager
         if manager.is_stopping():
             self._restart_pending = True
             self.feedback.setText("正在释放上一采集会话，完成后自动连接…")
@@ -832,6 +843,9 @@ class AcquisitionWorkbench(QWidget):
             self._want_capture = False
             self._restart_pending = False
             self.show_error(state.message or "设备连接失败，请检查设备后重试。")
+        elif state.state == "stopping" and state.stage == "stop":
+            self._error_message = ""
+            self.feedback.setText(state.message)
         elif state.state == "streaming":
             self._error_message = ""
             self.feedback.hide()

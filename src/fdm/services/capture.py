@@ -214,7 +214,6 @@ class CaptureSessionManager(QObject):
         self._refresh_request = None
         self._opening_capture = None
         self._opening_job = None
-        self._opening_releasing = False
         self._open_release_retry = None
         self._opening_started_at = None
         self._first_frame_started_at = None
@@ -281,6 +280,10 @@ class CaptureSessionManager(QObject):
     def is_starting(self):
         return self._opening_capture is not None
 
+    def has_preview_session(self) -> bool:
+        """An unpublished open can still own the driver until stop succeeds."""
+        return self.is_preview_active() or self.is_starting() or self.is_stopping()
+
     def device_operations_pending(self):
         return self._device_jobs.busy
 
@@ -295,7 +298,7 @@ class CaptureSessionManager(QObject):
 
     @Slot(int, str)
     def _on_device_stage(self, generation, stage):
-        if generation != self._preview_generation:
+        if generation != self._preview_generation or self._stopping:
             return
         self._notify_capture_state("starting", "等待第一帧" if stage == "first_frame" else "正在连接设备", stage)
 
@@ -304,8 +307,10 @@ class CaptureSessionManager(QObject):
         self._device_jobs.cancel()
         self._refresh_request = None
         self._preview_start_callback = None
-        if self._opening_capture is not None:
-            running = self._device_jobs.is_running(self._opening_job) or self._opening_releasing
+        # Once cancellation starts, only its release callback may retire the
+        # opening capture. In particular, preserve a failed stop for retry.
+        if self._opening_capture is not None and not self._stopping:
+            running = self._device_jobs.is_running(self._opening_job)
             self._stopping = True
             self._preview_generation += 1
             self._reset_preview_frames(None)
@@ -327,7 +332,7 @@ class CaptureSessionManager(QObject):
                    "callbacks": [on_done] if on_done is not None else [],
                    "epoch": self._device_jobs.epoch, "started": perf_counter()}
         self._refresh_request = request
-        if not self.is_preview_active():
+        if not self.has_preview_session():
             self._notify_capture_state("starting", "正在查找采集设备", "enumerate")
 
         def received(backend, devices, error, stale):
@@ -348,7 +353,7 @@ class CaptureSessionManager(QObject):
             if not any(item.id == self._selected_device_id for item in self._devices):
                 self._selected_device_id = self._devices[0].id if self._devices else ""
             self.devicesChanged.emit(self.devices())
-            if not self.is_preview_active() and not self.is_starting():
+            if not self.has_preview_session():
                 if self._devices:
                     self._notify_capture_state("stopped", "设备列表已更新", "enumerate_complete")
                 else:
@@ -368,7 +373,7 @@ class CaptureSessionManager(QObject):
         for backend in self._backends:
             # Enumerating OpenCV reopens devices. Never probe a backend that
             # already owns a preview; its current listing stays usable.
-            if self.is_preview_active() and not backend.enumerate_while_active:
+            if self.has_preview_session() and not backend.enumerate_while_active:
                 devices = [item for item in self._devices if item.backend_key == backend.backend_key]
                 self._device_jobs.submit("enumerate_cached_" + backend.backend_key,
                     lambda devices=devices: devices,
@@ -430,7 +435,6 @@ class CaptureSessionManager(QObject):
             if self._opening_capture is opening:
                 self._opening_capture = None
                 self._opening_job = None
-            self._opening_releasing = False
             self._open_release_retry = None
             self._stopping = False
             if not self.is_preview_active():
@@ -442,7 +446,6 @@ class CaptureSessionManager(QObject):
                 # Keep the serial lease until cleanup confirms this particular
                 # open has released its device. A newer request cannot overlap.
                 self._stopping = True
-                self._opening_releasing = True
                 self._device_jobs.submit("release_cancelled_open", backend.stop_preview, released,
                     worker=backend.lifecycle_in_worker, always=True, first=True)
                 if not stale and error is not None:

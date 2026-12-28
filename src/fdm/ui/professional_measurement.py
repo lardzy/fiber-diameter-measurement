@@ -337,6 +337,8 @@ class ProfessionalWorkspace(QObject):
         self._refit_timer.timeout.connect(self._run_caliper)
         self._refreshing = False
         self._bound_document = None
+        self._overlay_signature = None
+        self._overlay_selection = None
         self._selected_ids = ()
         self._workers = []
         self._legacy_viewports = []
@@ -551,6 +553,8 @@ class ProfessionalWorkspace(QObject):
             if document is not self._bound_document:
                 self.cancel()
                 self._bound_document = document
+                self._overlay_signature = None
+                self._overlay_selection = None
                 self._selected_ids = ()
             if document is None:
                 self.panel.calibration_info.setText("请打开图像或数字切片。")
@@ -588,13 +592,28 @@ class ProfessionalWorkspace(QObject):
                     else:
                         self.panel.details.clear()
                 if controller:
-                    controller.canvas.update()
+                    self._sync_overlay(controller, document)
             else:
                 self.panel.details.clear()
             self._update_result_buttons(self.selected_ids(document))
             table.blockSignals(False)
         finally:
             self._refreshing = False
+
+    def _sync_overlay(self, controller, document):
+        # Ordinary edits already invalidate their own bounds. Compare cached
+        # results because unrelated lines can move without changing dimensions.
+        # The frozen definitions also cover label edits, which never refit.
+        signature = None
+        if document.professional_measurements:
+            signature = (document.professional_geometry_revision, tuple(document.professional_measurements),
+                         controller.results())
+        selected = document.selected_professional_id
+        changed = signature != self._overlay_signature or selected != self._overlay_selection
+        self._overlay_signature = signature
+        self._overlay_selection = selected
+        if changed or controller.key or controller.has_pending_operation():
+            controller.canvas.update()
 
     def selected_ids(self, document):
         if document is None or not document.selected_professional_id:
@@ -607,8 +626,14 @@ class ProfessionalWorkspace(QObject):
 
     def inspector_targets(self, document):
         identities = self.selected_ids(document)
-        controller = self.controller() if identities else None
+        # Selecting an ordinary object clears the professional handles without
+        # rebuilding the professional panel. Erase them at selection time.
+        controller = self.controller() if identities or self._overlay_selection else None
         if controller is None or controller.canvas._document is not document:
+            return (), ""
+        if not identities:
+            if document is not None and document is self._bound_document:
+                self._sync_overlay(controller, document)
             return (), ""
         results = controller.results()
         targets = []
@@ -641,8 +666,8 @@ class ProfessionalWorkspace(QObject):
             if self._preview is None and self._job is None:
                 self.panel.details.clear()
             controller = self.controller()
-            if controller:
-                controller.canvas.update()
+            if controller and document is not None:
+                self._sync_overlay(controller, document)
             self.window._refresh_object_inspector()
             return
         item = table.currentItem()
@@ -664,7 +689,7 @@ class ProfessionalWorkspace(QObject):
         result = controller.results().get(identity)
         if result:
             self.panel.details.setPlainText(measurement_details_text(document, definition, result))
-        controller.canvas.update()
+        self._sync_overlay(controller, document)
         # Rebuilding the table on a click destroys Qt's Ctrl/Shift selection anchor.
         if selected is None:
             self.refresh()
