@@ -2963,6 +2963,8 @@ class MainWindow(QMainWindow):
             lambda: self.open_settings_dialog(initial_page="screenshot")
         )
 
+        self.digital_slide_alignment_action = QAction("校正视场错位…", self)
+        self.digital_slide_alignment_action.triggered.connect(lambda: self.open_slide_alignment())
         self.digital_slide_compression_action = QAction("压缩副本...", self)
         self.digital_slide_compression_action.triggered.connect(self.open_digital_slide_compression_dialog)
         self.digital_slide_clear_render_cache_action = QAction(
@@ -3577,6 +3579,7 @@ class MainWindow(QMainWindow):
         screenshot_menu.addAction(self.screenshot_preferences_action)
         tool_menu.addSeparator()
         digital_slide_tools_menu = tool_menu.addMenu("数字切片工具")
+        digital_slide_tools_menu.addAction(self.digital_slide_alignment_action)
         digital_slide_tools_menu.addAction(self.digital_slide_compression_action)
         digital_slide_tools_menu.addAction(
             self.digital_slide_clear_render_cache_action
@@ -14276,6 +14279,8 @@ class MainWindow(QMainWindow):
             parts = []
             if isinstance(canvas, DigitalSlideCanvas):
                 visible = canvas.visible_slide_pixel_rect()
+                if canvas.estimated_field_layout():
+                    parts.append("校正副本 · 含估算位置")
                 parts.append(f"视场: X={int(visible.x())}, Y={int(visible.y())}, {canvas.focus_label()}")
                 parts.append(f"移动: {canvas.navigation_mode_label()}")
             parts.append(f"数字化切片: {width_px} x {height_px} px")
@@ -19218,9 +19223,12 @@ class MainWindow(QMainWindow):
             )
         )
         view_button = box.addButton("查看切片", QMessageBox.ButtonRole.AcceptRole)
+        align = box.addButton("校正视场错位…", QMessageBox.ButtonRole.ActionRole) if status == "ready" else None
         box.addButton("关闭", QMessageBox.ButtonRole.RejectRole)
         box.exec()
-        if box.clickedButton() == view_button:
+        if align is not None and box.clickedButton() == align:
+            self.open_slide_alignment(path)
+        elif box.clickedButton() == view_button:
             if self._activate_measure_workspace():
                 self._focus_digital_slide_path(path)
 
@@ -22012,6 +22020,22 @@ class MainWindow(QMainWindow):
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
         self._apply_settings_dialog(dialog, close_after=True)
+
+    def open_slide_alignment(self, source: Path | None = None) -> None:
+        from fdm.ui.digital_slide_alignment import SlideAlignmentDialog
+
+        document = self.current_document()
+        if source is None and document is not None and document.is_digital_slide():
+            candidate = self._resolved_document_path(document)
+            if candidate.suffix.lower() == DIGITAL_SLIDE_SUFFIX:
+                source = candidate
+        dialog = SlideAlignmentDialog(self, source=source)
+        try:
+            if (dialog.exec() == dialog.DialogCode.Accepted and dialog.completed_path
+                    and self._prepare_document_open()):
+                self._open_image_requests([(str(dialog.completed_path), None)], context_label="打开校正副本")
+        finally:
+            dialog.deleteLater()
 
     def open_digital_slide_compression_dialog(self) -> None:
         source_path: Path | None = None

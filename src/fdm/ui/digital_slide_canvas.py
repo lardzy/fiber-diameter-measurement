@@ -745,6 +745,13 @@ class DigitalSlideCanvas(DocumentCanvas):
     def pixel_work_unavailable_reason(self) -> str:
         return self._pixel_work_reason
 
+    def estimated_field_layout(self) -> bool:
+        alignment = self._slide_manifest.metadata.get("field_alignment") if self._slide_manifest else None
+        return isinstance(alignment, dict) and bool(alignment.get("estimated"))
+
+    def has_corrected_layout(self) -> bool:
+        return bool(self._slide_manifest and self._slide_manifest.metadata.get("field_alignment"))
+
     def presentation_state(self) -> DigitalSlidePresentationState:
         frame = self._current_presentation_frame()
         if frame is None:
@@ -2482,24 +2489,26 @@ class DigitalSlideCanvas(DocumentCanvas):
             return Point(rect.x(), rect.y())
         return self.viewport_origin()
 
+    def native_work_area_covered(self) -> bool:
+        """Check actual decoded coverage without allocating a full-size mask."""
+        frame = self._current_presentation_frame()
+        if frame is None or not frame.pixel_exact:
+            return False
+        missing = QRegion(self.work_viewport_rect().toRect())
+        for rect in frame.coverage_rects:
+            missing -= QRegion(QRectF(*rect).toRect())
+            if missing.isEmpty():
+                return True
+        return False
+
     def _centerline_source(self, *points: Point) -> tuple[QImage, Point] | None:
         # During movement _image can still be the previous field's paint-only
         # handoff, even when vector input is available on a low-resolution tile.
         if not self.pixel_work_enabled() or self._native_frame_key != self._native_request_key():
             return None
-        if self._expanded_view:
-            # A seed trace can follow a fibre anywhere in its source image.
-            # Check coverage without allocating a second, full-size mask.
-            frame = self._current_presentation_frame()
-            if frame is None or not frame.pixel_exact:
-                return None
-            missing = QRegion(self.work_viewport_rect().toRect())
-            for rect in frame.coverage_rects:
-                missing -= QRegion(QRectF(*rect).toRect())
-                if missing.isEmpty():
-                    break
-            if not missing.isEmpty():
-                return None
+        # A seed trace can follow a fibre anywhere in its source image.
+        if (self._expanded_view or self.has_corrected_layout()) and not self.native_work_area_covered():
+            return None
         return super()._centerline_source(*points)
 
     def navigation_mode(self) -> str:
@@ -3806,7 +3815,8 @@ class DigitalSlideCanvas(DocumentCanvas):
 
     def _pixel_pointer_event_allowed(self, position: QPointF) -> bool:
         if self._pixel_work_enabled:
-            if not self._expanded_view or self._temporary_grab_active or self._text_editor is not None:
+            if ((not self._expanded_view and not self.has_corrected_layout())
+                    or self._temporary_grab_active or self._text_editor is not None):
                 return True
             point = self.widget_to_image(position)
             if not self._content_rect().contains(position):
@@ -3826,7 +3836,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         if now - self._last_vector_input_notice_at < 1.0:
             return
         self._last_vector_input_notice_at = now
-        if self._expanded_view and self._pixel_work_enabled:
+        if (self._expanded_view or self.has_corrected_layout()) and self._pixel_work_enabled:
             self.browseNoticeRequested.emit("请在当前焦层有图像的区域内取点。")
             return
         reason = (

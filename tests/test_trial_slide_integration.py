@@ -88,6 +88,35 @@ def click(canvas, xy):
     QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=canvas.image_to_widget(Point(*xy)).toPoint())
 
 
+@pytest.mark.parametrize("trial", [1, 2], indirect=True)
+def test_corrected_slide_rejects_gap_clicks_but_keeps_manual_measurements(trial, tmp_path):
+    h, page = trial
+    path = make_slide(tmp_path/"corrected.fdmslide", metadata={"field_alignment": {"estimated": True}})
+    with DigitalSlideStore(path) as store:
+        manifest = store.read_manifest()
+        manifest.width += 20
+        store._connection().execute("UPDATE tiles SET x=x+20 WHERE x>=400")
+        store.write_manifest(manifest)
+    c = use_slide(h, page, path)
+    page.slides.set_ruler(CalibrationSnapshot(.5, .5))
+    c.center_on_image_point(Point(410, 480))
+    wait(h, c.frame_current)
+    page._refresh_assistance_state()
+    assert c.field_has_gap() and not page.analyze_button.isEnabled()
+    click(c, (410, 480))
+    assert not page.controller.draft
+    click(c, (445, 480))
+    assert page.controller.draft
+    click(c, (410, 480))
+    assert page.controller.draft and not page.session.measurements
+    click(c, (475, 480))
+    wait(h, lambda: len(page.session.measurements) == 1)
+    assert next(iter(page.session.measurements.values())).diameter_um == pytest.approx(15, abs=.6)
+    c.center_on_image_point(Point(620, 480))
+    wait(h, c.frame_current)
+    assert not c.field_has_gap()
+
+
 def test_slide_navigation_keeps_trial_preparation_and_sidebar_stable(trial, tmp_path):
     h, page = trial
     c = use_slide(h, page, make_slide(tmp_path/"navigation.fdmslide"))

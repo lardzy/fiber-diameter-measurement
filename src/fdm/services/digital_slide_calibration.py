@@ -126,6 +126,10 @@ class DigitalSlideCalibrationSession:
         try:
             store.open_read_only()
             manifest = store.read_manifest()
+            if manifest.metadata.get("field_alignment"):
+                raise DigitalSlideCalibrationSourceError(
+                    "校正副本的视场位置已调整。请使用原始采集切片标定步距。"
+                )
             dsx = manifest.metadata.get("dsx")
             if isinstance(dsx, dict) and dsx.get("tile_role") == "derived_rendered_chunks":
                 raise DigitalSlideCalibrationSourceError(

@@ -3097,6 +3097,10 @@ class SettingsDialog(QDialog):
         self._digital_slide_overlap_spin.setRange(0, 90)
         self._digital_slide_overlap_spin.setSuffix(" %")
         self._digital_slide_overlap_spin.setValue(settings.digital_slide_overlap_percent)
+        self._digital_slide_overlap_spin.setToolTip(
+            "按视场重叠自动摆放时使用。实际拍摄重叠取决于物镜和 X、Y 电机步距，"
+            "修改百分比不会改变电机行程。可在「工具 → 数字切片工具 → 校正视场错位」分析试拍结果。"
+        )
         self._digital_slide_blend_width_spin = NoWheelSpinBox()
         self._digital_slide_blend_width_spin.setRange(0, 10000)
         self._digital_slide_blend_width_spin.setSuffix(" px")
@@ -3108,7 +3112,7 @@ class SettingsDialog(QDialog):
         capture_form.addRow("采集最大宽度", self._digital_slide_capture_width_combo)
         capture_form.addRow("默认存储格式", self._digital_slide_capture_codec_combo)
         capture_form.addRow("JPEG 质量", quality_row)
-        capture_form.addRow("视场重叠", self._digital_slide_overlap_spin)
+        capture_form.addRow("拼图重叠率（不改变电机步距）", self._digital_slide_overlap_spin)
         capture_form.addRow("重叠融合宽度", self._digital_slide_blend_width_spin)
         self._sync_digital_slide_capture_quality_visibility()
 

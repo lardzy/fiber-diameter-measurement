@@ -588,6 +588,33 @@ class DigitalSlideStore:
         )
         conn.commit()
 
+    def _relocate_staged_fields(
+        self,
+        manifest: DigitalSlideManifest,
+        positions: Mapping[int, tuple[int, int]],
+        check_cancel: Callable[[], None],
+    ) -> None:
+        """Move complete stacks in a private copy. Keep every encoded tile intact."""
+        conn = self._connection()
+        if not positions or len(positions) != self.tile_count():
+            raise ValueError("校正布局与图块数不一致。")
+        with conn:
+            def updates() -> Iterator[tuple[int, int, int]]:
+                for tile_id, (x, y) in positions.items():
+                    check_cancel()
+                    yield x, y, tile_id
+
+            result = conn.executemany("UPDATE tiles SET x = ?, y = ? WHERE id = ?", updates())
+            if result.rowcount != len(positions):
+                raise ValueError("部分视场无法定位。")
+            conn.execute("DELETE FROM focus_overviews")
+            original = json.loads(conn.execute("SELECT value FROM metadata WHERE key='manifest'").fetchone()[0])
+            original.update(manifest.to_dict())
+            conn.execute("UPDATE metadata SET value = ? WHERE key = 'manifest'",
+                         (json.dumps(original, ensure_ascii=False, allow_nan=False),))
+        self._image_cache.clear()
+        self._image_cache_bytes = 0
+
     def read_manifest(self) -> DigitalSlideManifest:
         conn = self._connection()
         self._initialize_schema()
@@ -1061,6 +1088,22 @@ class DigitalSlideStore:
         self, *, x: int, y: int, width: int, height: int, z_index: int, blend_width: int,
         cancellation_requested: Callable[[], bool] | None = None,
     ) -> tuple[QImage, list[QRect]]:
+        tiles = self.read_tiles_for_viewport(
+            x=x, y=y, width=width, height=height, z_index=z_index,
+            cancellation_requested=cancellation_requested,
+        )
+        return self.compose_viewport(
+            tiles, x=x, y=y, width=width, height=height, blend_width=blend_width,
+            cancellation_requested=cancellation_requested,
+        )
+
+    @staticmethod
+    def compose_viewport(
+        tiles: list[tuple[DigitalSlideTile, QImage]], *,
+        x: int, y: int, width: int, height: int, blend_width: int,
+        cancellation_requested: Callable[[], bool] | None = None,
+    ) -> tuple[QImage, list[QRect]]:
+        """Use the same native-pixel composition for stored and proposed layouts."""
         output = QImage(max(1, int(width)), max(1, int(height)), QImage.Format.Format_RGB32)
         output.fill(QColor("#101820"))
         painter = QPainter(output)
@@ -1083,14 +1126,7 @@ class DigitalSlideStore:
                 ),
             )
 
-        for tile, image in self.read_tiles_for_viewport(
-            x=x,
-            y=y,
-            width=width,
-            height=height,
-            z_index=z_index,
-            cancellation_requested=cancellation_requested,
-        ):
+        for tile, image in tiles:
             if cancellation_requested is not None and cancellation_requested():
                 break
             source_left = max(0, int(x) - tile.x)

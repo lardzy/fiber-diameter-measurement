@@ -405,7 +405,8 @@ class TrialAssistanceMixin:
         prepared = bool(controller.calibration and controller.calibration.isotropic
             and self.session.active_operator_id in self.session.operators and self.material.count())
         slide = self.slides.canvas if getattr(self, "slides", None) else None
-        ready = slide is None or slide.frame_current()
+        gap = slide is not None and slide.field_has_gap()
+        ready = slide is None or (not gap and slide.frame_current())
         controller.configure_automatic(active=self.isVisible() and ready and bool(
             frame and (frame.live or slide is not None)), prepared=prepared)
         context = controller._automatic_context
@@ -416,13 +417,15 @@ class TrialAssistanceMixin:
         from fdm.ui.optical_diagnostics import flat_field_status_text
         optical_status = flat_field_status_text((context or {}).get("diagnostics", {}))
         key = (running, available, pending, controller.candidate_overlay_ready,
-               bool(frame), controller.state, bool(controller.calibration), ready,
+               bool(frame), controller.state, bool(controller.calibration), ready, gap,
                self.controller.effective_evidence_options["mode"], optical_status)
         if key != self._assistance_state_key:
             self._assistance_state_key = key
             self.analyze_button.setText("分析中…" if running else "刷新候选" if controller.candidates else "全图分析")
             self.analyze_button.setEnabled(bool(ready and frame and controller.calibration and controller.state == "ready"))
             self.analyze_button.setToolTip("重新分析固定源帧，替换未接受候选；已接受记录保留。" + (f" 正在核验 {pending} 条，刷新将在核验后执行。" if pending else "") + ("\n" + optical_status if optical_status else ""))
+            if gap:
+                self.analyze_button.setToolTip("此处有未采集区域，请移至完整视场后再做全图分析。")
             self.candidate_display_button.setText(f"候选 {available}")
             self.workflow_tabs.setTabText(1, f"审核 {available}" if available else "审核")
             mode = self.controller.effective_evidence_options["mode"]
@@ -455,6 +458,9 @@ class TrialAssistanceMixin:
 
     def _analyze_candidates(self):
         if self.slides and self.slides.canvas:
+            if self.slides.canvas.field_has_gap():
+                self.slides.notice("此处有未采集区域，请移至完整视场后再做全图分析。")
+                return
             self.slides.canvas.ensure_frame()
         self.controller.analyze(self.algorithm.currentData())
         self._refresh_assistance_state()

@@ -182,6 +182,12 @@ class TrialSlideCanvas(DigitalSlideCanvas):
                 and frame.metadata.get("slide_field_id") == self.controller.field_id
                 and (*frame.metadata["slide_origin"], frame.metadata["focus_index"]) == self._native_request_key())
 
+    def field_has_gap(self):
+        return self.has_corrected_layout() and self.ready() and not self.native_work_area_covered()
+
+    def _gap_at(self, position):
+        return self.has_corrected_layout() and not self.vector_measurement_available(self.widget_to_image(position))
+
     def field_info(self):
         x, y, z = self._native_request_key()
         key = (self.source_id, x, y, z)
@@ -366,6 +372,9 @@ class TrialSlideCanvas(DigitalSlideCanvas):
         if not self.ready():
             self.owner.notice("请等待当前焦层的单视场原图就绪。")
             return
+        if self._gap_at(event.position()):
+            self.owner.notice("该处没有采集图像，请在有图像的区域内取点。")
+            return
         if not self.owner.ensure_calibration():
             return
         try:
@@ -396,7 +405,11 @@ class TrialSlideCanvas(DigitalSlideCanvas):
             self.setCursor(Qt.CursorShape.CrossCursor)
             event.accept()
             return
-        if event.button() == Qt.MouseButton.RightButton or self.ready():
+        if (event.button() == Qt.MouseButton.LeftButton and self.ready()
+                and self._gap_at(event.position())):
+            self.input.cancel_pointer_gesture(cancel_draft=False)
+            self.owner.notice("该处没有采集图像，请在有图像的区域内取点。")
+        elif event.button() == Qt.MouseButton.RightButton or self.ready():
             self.input.mouseReleaseEvent(event)
         else:
             self.input.cancel_pointer_gesture(cancel_draft=False)
