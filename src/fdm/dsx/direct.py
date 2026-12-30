@@ -723,7 +723,9 @@ class DirectController(OpticalSession, SessionJournal):
         with dest.open("xb") as f:
             tifffile.imwrite(f, image, photometric="rgb", metadata=None)
         info["sha256"] = hashlib.sha256(dest.read_bytes()).hexdigest()
-        dest.with_suffix(".json").write_text(json.dumps(info, indent=2, ensure_ascii=False), encoding="utf8")
+        dest.with_suffix(".json").write_text(
+            json.dumps(info, indent=2, ensure_ascii=False, allow_nan=False), encoding="utf8",
+        )
         self._log("snapshot", {"name": dest.name, **info})
         return str(dest)
 
@@ -781,7 +783,7 @@ class DirectController(OpticalSession, SessionJournal):
         z = text_um(self._confirmed_origin(expected_position, session)[2])
         data = {"schema": "dsx10-tf.observation/1", "z_um": z}
         tmp = self.run / "observation.tmp"
-        tmp.write_text(json.dumps(data), encoding="utf8")
+        tmp.write_text(json.dumps(data, allow_nan=False), encoding="utf8")
         tmp.replace(self._focus_file)
         self._update(saved_z=z)
         self._log("observation_saved", data)
@@ -980,19 +982,22 @@ class DirectController(OpticalSession, SessionJournal):
         dest = root / ("DSX-report-" + _stamp() + ".zip")
         self._log("report", self.state)
         with zipfile.ZipFile(dest, "x", zipfile.ZIP_DEFLATED) as out:
+            def write_json(name, data):
+                out.writestr(name, json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False))
+
             with self._log_lock:
                 out.write(self.run / "events.jsonl", "events.jsonl")
             if (self.run / "session.json").is_file():
                 out.write(self.run / "session.json", "session.json")
-            out.writestr("status.json", json.dumps(self.state, ensure_ascii=False, indent=2))
+            write_json("status.json", self.state)
             if self._include_device_report:
                 self._append_previous(out)
                 if self._last_station:
-                    out.writestr("motion/preflight.json", json.dumps(self._last_station, ensure_ascii=False, indent=2))
+                    write_json("motion/preflight.json", self._last_station)
                 report = collect_inputs(out)
-                out.writestr("motion/manifest.json", json.dumps(report, ensure_ascii=False, indent=2))
+                write_json("motion/manifest.json", report)
             if self._last_scan and (self._last_scan / "scan.sqlite").is_file():
                 with ScanSession(self._last_scan, read_only=True) as session:
-                    out.writestr("scan.json", json.dumps(session.manifest, ensure_ascii=False, indent=2))
-                    out.writestr("audit.json", json.dumps(session.audit(), ensure_ascii=False, indent=2))
+                    write_json("scan.json", session.manifest)
+                    write_json("audit.json", session.audit())
         return str(dest)

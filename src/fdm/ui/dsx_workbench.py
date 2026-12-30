@@ -26,6 +26,7 @@ from fdm.dsx.plan import Position, ScanPlan, text_um
 from fdm.dsx.processing import export_fdmslide, register_session
 from fdm.dsx.session import ScanSession, file_sha256, json_text
 from fdm.dsx.stitching import render_layer
+from fdm.models import diagnostic_json
 
 
 class _Cancelled(Exception):
@@ -165,8 +166,10 @@ class _WorkbenchWorker(QObject):
                         del images
                         self.check()
                         z_um = text_um(plan.focus_position_um(z))
-                        description = json.dumps({'z_index': z, 'target_z_um': z_um, 'source': session.manifest['source'],
-                                                  'fixed_xy_layout': 'export.json', 'origin_xy_px': layer.origin_xy_px}, ensure_ascii=False)
+                        description = json.dumps({
+                            'z_index': z, 'target_z_um': z_um, 'source': session.manifest['source'],
+                            'fixed_xy_layout': 'export.json', 'origin_xy_px': layer.origin_xy_px,
+                        }, ensure_ascii=False, allow_nan=False)
                         image_writer.write(layer.image, photometric='rgb' if layer.image.ndim == 3 else 'minisblack',
                                            metadata=None, description=description)
                         coverage_writer.write(layer.coverage.astype(np.uint8), metadata=None, description=description)
@@ -743,7 +746,7 @@ class DsxWorkbench(QDialog):
                 self._show_frame(result['preview'], result['frame'])
                 self.statusLabel.setText('已校验并显示所选原始焦层。')
         elif op == 'audit':
-            self.details.setPlainText(json.dumps(result['audit'], ensure_ascii=False, indent=2))
+            self.details.setPlainText(diagnostic_json(result['audit'], indent=2))
             self.statusLabel.setText('完整性校验通过。' if result['audit']['complete_data'] else '校验发现缺层、损坏或未确认文件，详情见下方。')
         elif op == 'stitch':
             report = result['report']
@@ -751,9 +754,9 @@ class DsxWorkbench(QDialog):
             self._render_preview()
             missing = len(report['unregistered_tiles'])
             self.statusLabel.setText(f'已导出 {len(report["layers"])} 个焦层；{missing} 个点位仅保留坐标先验。{result["path"]}')
-            self.details.setPlainText(json.dumps({'source': report['source'], 'output': result['path'],
+            self.details.setPlainText(diagnostic_json({'source': report['source'], 'output': result['path'],
                 'unregistered_tiles': report['unregistered_tiles'], 'stage_mapping_verified': report['registration']['stage_mapping_verified'],
-                'note': '预览为拼接结果；原始焦层仍保留在会话中。覆盖区域不等于配准已成功。'}, ensure_ascii=False, indent=2))
+                'note': '预览为拼接结果；原始焦层仍保留在会话中。覆盖区域不等于配准已成功。'}, indent=2))
         elif op == 'slide':
             self.statusLabel.setText('完整焦层 FDM 数字切片已导出：' + result['path'])
             self.details.setPlainText('原始数据保留在 .dsxscan 会话中。数字切片为固定 XY 配准后的逐层拼接结果。')
@@ -772,8 +775,8 @@ class DsxWorkbench(QDialog):
                            f'尺寸 {summary["image_width"]} × {summary["image_height"]}；'
                            f'标定身份：{summary["calibration_id"]}。\n'
                            '位置来自记录，运动完成/新帧未验证。请核对以下摘要和计划后，明确确认导入。\n\n')
-            self.importSummary.setPlainText(description + json.dumps(
-                {'summary': summary, 'plan': result['plan']}, ensure_ascii=False, indent=2))
+            details = diagnostic_json({'summary': summary, 'plan': result['plan']}, indent=2)
+            self.importSummary.setPlainText(description + details)
             self.statusLabel.setText('预检通过，尚未导入。请核对摘要并勾选确认。')
             self.tabs.setCurrentWidget(self.importPage)
         elif op == 'catalog_import':
@@ -801,7 +804,7 @@ class DsxWorkbench(QDialog):
     def _show_frame(self, image, frame):
         self._preview = image
         self._render_preview()
-        self.details.setPlainText(json.dumps(frame['metadata'], ensure_ascii=False, indent=2) if frame else '没有可显示的焦层。')
+        self.details.setPlainText(diagnostic_json(frame['metadata'], indent=2) if frame else '没有可显示的焦层。')
 
     def _render_preview(self):
         if self._preview is None:

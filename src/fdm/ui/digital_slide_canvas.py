@@ -18,7 +18,7 @@ from PySide6.QtGui import (
     QRegion,
     QWheelEvent,
 )
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QStackedWidget, QWidget
 from shiboken6 import isValid as is_qobject_valid
 
 from fdm.geometry import Point
@@ -56,6 +56,7 @@ _BROWSE_VIEW_VERSION = 1
 _VIEW_MARGIN = 20.0
 _PIXEL_WORK_EPSILON = 1.0e-9
 _NATIVE_VIEWPORT_INDICATOR_MS = 1200
+_MIN_INITIAL_FIT_EDGE = 120
 _BOUNDARY_PULSE_MS = 800
 _BOUNDARY_NOTICE_MS = 1500
 _NAVIGATION_SETTLE_MS = 75
@@ -252,6 +253,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         self._initial_fit_pending = False
         self._initial_fit_done = False
         self._initial_fit_attempts = 0
+        self._opening_fit_center: Point | None = None
         self._preparing_show = False
         self._navigation_mode = "smooth"
         self._shift_navigation_enabled = False
@@ -420,6 +422,7 @@ class DigitalSlideCanvas(DocumentCanvas):
             )
         self._initial_fit_done = False
         self._initial_fit_pending = False
+        self._opening_fit_center = None
         self._invalidate_viewport_buffer()
         if defer_rendering:
             # Preserve focus/origin for save and export, but a never-viewed
@@ -571,6 +574,10 @@ class DigitalSlideCanvas(DocumentCanvas):
     def hideEvent(self, event) -> None:
         """Cancel navigation/buffer work when another document tab takes over."""
 
+        # A batch can switch tabs before the first paint. Such a page still
+        # needs its first real layout when it becomes the active tab again.
+        if not isinstance(self.parentWidget(), QStackedWidget):
+            self._opening_fit_center = None
         self._displayed_raster = None
         self._brightness_cache.clear()
         self._clear_boundary_feedback()
@@ -1178,21 +1185,7 @@ class DigitalSlideCanvas(DocumentCanvas):
                     browsing = False
                 elif requested <= previous_zoom and was_browsing:
                     browsing = True
-        professional = getattr(self, "_professional_controller", None)
-        if (
-            browsing
-            and not was_browsing
-            and (
-                self._text_editor is not None
-                or self._has_pointer_edit_operation()
-                or self.has_pending_path_drawing()
-                or self.has_magic_segment_session()
-                or self.has_reference_instance_session()
-                or self.has_fiber_quick_session()
-                or (self.expanded_view_enabled() and professional is not None
-                    and professional.has_pending_operation())
-            )
-        ):
+        if browsing and not was_browsing and self._has_pending_view_edit():
             self.browseNoticeRequested.emit(
                 "当前正在绘制或编辑，请先完成或取消操作后再缩小到大范围浏览。"
             )
@@ -1206,6 +1199,7 @@ class DigitalSlideCanvas(DocumentCanvas):
             self._painted_layers = ()
         previous_key = self._native_request_key()
         if self.expanded_view_enabled():
+            self._opening_fit_center = None
             self._expanded_large_area = browsing
             if zoom_changed:
                 # An explicit scale choice supersedes a queued first fit.
@@ -1245,6 +1239,19 @@ class DigitalSlideCanvas(DocumentCanvas):
         )
         self.update()
         return True
+
+    def _has_pending_view_edit(self) -> bool:
+        professional = getattr(self, "_professional_controller", None)
+        return (
+            self._text_editor is not None
+            or self._has_pointer_edit_operation()
+            or self.has_pending_path_drawing()
+            or self.has_magic_segment_session()
+            or self.has_reference_instance_session()
+            or self.has_fiber_quick_session()
+            or (self.expanded_view_enabled() and professional is not None
+                and professional.has_pending_operation())
+        )
 
     def _show_native_viewport_indicator(self) -> None:
         self._native_viewport_indicator_visible = True
@@ -2748,6 +2755,7 @@ class DigitalSlideCanvas(DocumentCanvas):
     def move_viewport_by(self, dx: float, dy: float, *, throttled: bool = False) -> None:
         if self._slide_manifest is None or (not dx and not dy):
             return
+        self._opening_fit_center = None
         previous_source = self._source_view_rect()
         previous_handoff = self._capture_navigation_transition()
         transition_was_active = bool(
@@ -3372,6 +3380,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         return target if not target.isEmpty() else full_target
 
     def paintEvent(self, event) -> None:
+        self._opening_fit_center = None
         super().paintEvent(event)
         if self._slide_manifest is None:
             return
@@ -3438,12 +3447,20 @@ class DigitalSlideCanvas(DocumentCanvas):
     def _sync_resized_view(self) -> None:
         if self._slide_manifest is None:
             return
-        if self.expanded_view_enabled() and (
-            getattr(self, "_deferred_slide_document", None) is not None or self._initial_fit_pending
-        ):
-            # showEvent (or the queued first fit) owns the first real layout.
-            # A hidden tab can still have the default QWidget geometry.
-            return
+        if self.expanded_view_enabled():
+            if getattr(self, "_deferred_slide_document", None) is not None:
+                return
+            if self._initial_fit_pending:
+                # A tab can be shown at 0 × 0 and receive wheel input before
+                # the queued fit. Use the first real visible size immediately.
+                if self.isVisible() and min(self.width(), self.height()) >= _MIN_INITIAL_FIT_EDGE:
+                    self._apply_initial_fit()
+                return
+        if self._opening_fit_center is not None:
+            center, self._opening_fit_center = self._opening_fit_center, None
+            if self._zoom_mode is CanvasZoomMode.NATIVE_FIELD_FIT and not self._has_pending_view_edit():
+                self._fit_opening_field(center)
+                return
         if self._zoom_mode is CanvasZoomMode.FIT:
             self.fit_to_view()
             return
@@ -3688,6 +3705,7 @@ class DigitalSlideCanvas(DocumentCanvas):
         return candidate
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        self._opening_fit_center = None
         position = event.position()
         if event.button() == Qt.MouseButton.LeftButton and not self._pixel_pointer_event_allowed(position):
             # Labels can sit in FIT padding or outside the mounted pixels.
@@ -3939,11 +3957,14 @@ class DigitalSlideCanvas(DocumentCanvas):
             return
         if self.expanded_view_enabled() and not self.isVisible() and not self._preparing_show:
             return
-        if (self.width() < 120 or self.height() < 120) and self._initial_fit_attempts < 6:
+        if min(self.width(), self.height()) < _MIN_INITIAL_FIT_EDGE and self._initial_fit_attempts < 6:
             self._initial_fit_attempts += 1
             QTimer.singleShot(50, self, self._apply_initial_fit)
             return
-        target_center = self._browse_center
+        self._fit_opening_field(self._browse_center)
+
+    def _fit_opening_field(self, target_center: Point) -> None:
+        self._browse_center = target_center
         layout = self._content_rect()
         self.fit_native_viewport()
         # The first viewport notification can relayout a status row. Finish
@@ -3952,6 +3973,11 @@ class DigitalSlideCanvas(DocumentCanvas):
                 and layout != self._content_rect()):
             self._browse_center = target_center
             self.fit_native_viewport()
+        # Switching from the welcome page to tabs can also resize the docks
+        # in a posted LayoutRequest. Keep the unclamped anchor until the first
+        # paint only. Later layout changes must preserve scale and editability.
+        if self.expanded_view_enabled() and self._zoom_mode is CanvasZoomMode.NATIVE_FIELD_FIT:
+            self._opening_fit_center = target_center
 
     def _zoom_current_viewport(self, event: QWheelEvent) -> None:
         if self._image is None:

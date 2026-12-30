@@ -1555,6 +1555,7 @@ class ImageProcessingSourceContext:
     derivation_prefix: tuple[ImageOperationSpec, ...] = ()
     source_signature: tuple[object, ...] = ()
     roi_snapshot: ProcessingRoiSnapshot | None = None
+    viewport_origin: tuple[int, int] = (0, 0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -7590,8 +7591,9 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "高度图", "高度数据保留原始计数，请使用显示调整或原始导出。")
             return None
         derivation_prefix: tuple[ImageOperationSpec, ...] = ()
-        frozen_slide_viewport = False
-        if document.is_digital_slide():
+        viewport_origin = (0, 0)
+        frozen_slide_viewport = document.is_digital_slide()
+        if frozen_slide_viewport:
             canvas = self._canvases.get(document.id)
             store = self._slide_stores.get(document.id)
             if not isinstance(canvas, DigitalSlideCanvas) or store is None:
@@ -7644,7 +7646,7 @@ class MainWindow(QMainWindow):
                     implementation_version="1",
                 ),
             )
-            frozen_slide_viewport = True
+            viewport_origin = (x, y)
         else:
             plane = self._rasters.get(document.id)
             if plane is None:
@@ -7695,6 +7697,7 @@ class MainWindow(QMainWindow):
                 derivation_prefix=derivation_prefix,
                 source_signature=signature,
                 roi_snapshot=roi_snapshot,
+                viewport_origin=viewport_origin,
             ),
             roi_mask,
             roi_summary,
@@ -21284,6 +21287,15 @@ class MainWindow(QMainWindow):
         )
         operation_phase("document.refresh_ui")
         self._update_ui_for_current_document()
+        if canvas.isVisible() and self._center_stack.currentWidget() is self.tab_widget:
+            # The welcome page can be narrower than the tab controls. Propagate
+            # the new minimum through both containers before the first paint,
+            # even when several tabs open without an intervening event loop.
+            minimum = self._center_stack.minimumSizeHint()
+            if self._center_stack.width() < minimum.width() or self._center_stack.height() < minimum.height():
+                self._center_stack.parentWidget().updateGeometry()
+                self.centralWidget().updateGeometry()
+                self.layout().activate()
         operation_phase("document.ready")
         if interaction_path != source_path:
             self.statusBar().showMessage(
@@ -24078,36 +24090,50 @@ class MainWindow(QMainWindow):
             canvas = self._canvases.get(document.id)
             if not isinstance(canvas, DigitalSlideCanvas):
                 return ()
-            rect = canvas.work_viewport_rect()
             return (*identity, id(self._slide_stores.get(document.id)), canvas.focus_index(),
-                    *(round(value) for value in rect.getRect()))
+                    *_slide_work_geometry(canvas))
         image = self._current_document_qimage(document)
         return (*identity, id(self._rasters.get(document.id)), image.cacheKey() if image is not None else None)
 
     def _current_document_qimage(
         self, document: ImageDocument | None, *, freeze_slide: bool = False,
     ) -> QImage | None:
+        return self._document_image_with_origin(document, freeze_slide=freeze_slide)[0]
+
+    def _document_image_with_origin(
+        self, document: ImageDocument | None, *, freeze_slide: bool,
+    ) -> tuple[QImage | None, tuple[int, int]]:
+        """Keep the crop origin paired with the pixels that were actually read."""
         if document is None:
-            return None
+            return None, (0, 0)
         if freeze_slide and document.is_digital_slide():
             if self.current_document() is not document:
-                return None
+                return None, (0, 0)
             source = self._create_processing_source_context()
-            return raster_plane_to_qimage(source[0].plane) if source is not None else None
+            if source is None:
+                return None, (0, 0)
+            # A pan or overview can leave the previous native frame mounted.
+            # Its origin does not describe the newly frozen work viewport.
+            return raster_plane_to_qimage(source[0].plane), source[0].viewport_origin
         image = self._images.get(document.id)
         if image is not None and not image.isNull():
-            return image
+            return image, (0, 0)
         canvas = self._canvases.get(document.id) or self.current_canvas()
         grabbed = getattr(canvas, "_image", None) if canvas is not None else None
         if isinstance(grabbed, QImage) and not grabbed.isNull():
-            return grabbed
-        return None
+            if isinstance(canvas, DigitalSlideCanvas):
+                origin = canvas.mounted_image_origin()
+                return grabbed, (round(origin.x), round(origin.y))
+            return grabbed, (0, 0)
+        return None, (0, 0)
 
     def _extract_measurement_crop_and_triage(
         self,
         document: ImageDocument,
         image: QImage | None,
         measurement: Measurement,
+        *,
+        image_origin: tuple[int, int],
     ) -> tuple[QImage | None, dict[str, object], str]:
         triage: dict[str, object] = {}
         payload = getattr(measurement, "debug_payload", None)
@@ -24124,10 +24150,9 @@ class MainWindow(QMainWindow):
             if measurement.polygon_px:
                 pts.extend(measurement.polygon_px)
             if pts:
-                canvas = self._canvases.get(document.id)
-                origin = canvas.mounted_image_origin() if isinstance(canvas, DigitalSlideCanvas) else Point(0, 0)
-                xs = [p.x - round(origin.x) for p in pts]
-                ys = [p.y - round(origin.y) for p in pts]
+                origin_x, origin_y = image_origin
+                xs = [p.x - origin_x for p in pts]
+                ys = [p.y - origin_y for p in pts]
                 pad = max(48, int(max(max(xs) - min(xs), max(ys) - min(ys)) * 1.4))
                 x0 = max(0, int(min(xs)) - pad)
                 y0 = max(0, int(min(ys)) - pad)
@@ -24163,7 +24188,7 @@ class MainWindow(QMainWindow):
         if document is None:
             panel.set_workspace_context(CopilotWorkspaceContext())
             return
-        image = self._current_document_qimage(document, freeze_slide=freeze_slide)
+        image, origin = self._document_image_with_origin(document, freeze_slide=freeze_slide)
         cal = document.calibration
         if cal is not None:
             cal_summary = f"已标定 {cal.pixels_per_unit:.2f} px/{cal.unit}"
@@ -24181,7 +24206,7 @@ class MainWindow(QMainWindow):
         sel_label = ""
         if selected is not None:
             sel_crop, sel_triage, sel_label = self._extract_measurement_crop_and_triage(
-                document, image, selected
+                document, image, selected, image_origin=origin
             )
 
         panel.set_workspace_context(
@@ -24242,10 +24267,12 @@ class MainWindow(QMainWindow):
         measurement = document.get_measurement(measurement_id)
         if measurement is None:
             return
-        image = self._current_document_qimage(document, freeze_slide=True)
+        image, origin = self._document_image_with_origin(document, freeze_slide=True)
         if image is None:
             return
-        crop, triage, label = self._extract_measurement_crop_and_triage(document, image, measurement)
+        crop, triage, label = self._extract_measurement_crop_and_triage(
+            document, image, measurement, image_origin=origin,
+        )
         if document.is_digital_slide() and crop is None:
             self.statusBar().showMessage("请先定位到该测量所在的切片视场，再执行复核。", 5000)
             return

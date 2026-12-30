@@ -73,7 +73,7 @@ def _slide_identity(path: Path, cancel: Event | None) -> str:
         )
         for row in rows:
             _check_cancel(cancel)
-            digest.update(json.dumps(row[:-1], separators=(",", ":")).encode("ascii"))
+            digest.update(json.dumps(row[:-1], separators=(",", ":"), allow_nan=False).encode("ascii"))
             digest.update(len(row[-1]).to_bytes(8, "big"))
             digest.update(row[-1])
     except sqlite3.Error as exc:

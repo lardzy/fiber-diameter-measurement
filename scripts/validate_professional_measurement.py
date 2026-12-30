@@ -318,7 +318,10 @@ def main() -> int:
                 report["source_changed_during_run"] = True
             report["passed"] = bool(report["passed"] and not report["failures"])
             (output / "result.json").write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)+"\n", encoding="utf-8")
-    print(json.dumps(dict(passed=report["passed"], performance=report["performance"], failures=report["failures"], output=str(output)), ensure_ascii=False))
+    print(json.dumps({
+        "passed": report["passed"], "performance": report["performance"],
+        "failures": report["failures"], "output": str(output),
+    }, ensure_ascii=False, allow_nan=False))
     return 0 if report["passed"] and (not args.require_performance or report["performance"].get("passed")) else 1
 
 

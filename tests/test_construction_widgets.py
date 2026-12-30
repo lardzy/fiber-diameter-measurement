@@ -502,16 +502,19 @@ def test_switching_canvas_republishes_document_local_command_state(
     first_canvas.set_document(first_document, image)
     second_canvas.set_document(second_document, image)
 
+    class CommandHost:
+        receive = MainWindow._on_canvas_construction_command_changed
+        _construction_tool_kind = "parallel_array"
+
+        def current_document(self):
+            return self.active_document
+
     context = ConstructionContextWidget()
-    host = SimpleNamespace(
-        _construction_context_widget=context,
-        _construction_tool_kind="parallel_array",
-        active_document=first_document,
-    )
-    host.current_document = MethodType(lambda self: self.active_document, host)
-    receive = MethodType(MainWindow._on_canvas_construction_command_changed, host)
-    first_canvas.constructionCommandChanged.connect(receive)
-    second_canvas.constructionCommandChanged.connect(receive)
+    host = CommandHost()
+    host._construction_context_widget = context
+    host.active_document = first_document
+    first_canvas.constructionCommandChanged.connect(host.receive)
+    second_canvas.constructionCommandChanged.connect(host.receive)
 
     first_canvas.set_construction_parameter("distance", 12.0)
     first_canvas.set_construction_parameter("count", 3)

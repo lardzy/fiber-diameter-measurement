@@ -260,7 +260,7 @@ class EvidenceResources:
                 self._instance_lock = _FileLock(self.directory / "instance.lock")
                 owner = {"app": _APP, "instance": self.instance, "pid": os.getpid(),
                          "directory_identity": _identity(_ordinary(self.directory, directory=True))}
-                (self.directory / "owner.json").write_text(json.dumps(owner), encoding="utf-8")
+                (self.directory / "owner.json").write_text(json.dumps(owner, allow_nan=False), encoding="utf-8")
             folder = self.directory / key
             folder.mkdir(exist_ok=True)
             _ordinary(folder, directory=True)
@@ -283,7 +283,7 @@ class EvidenceResources:
                 journal = self.directory / "files.jsonl"
                 with journal.open("a", encoding="utf-8") as stream:
                     for claim in claims:
-                        stream.write(json.dumps(claim) + "\n")
+                        stream.write(json.dumps(claim, allow_nan=False) + "\n")
                     stream.flush()
                     os.fsync(stream.fileno())
             with self._lock:

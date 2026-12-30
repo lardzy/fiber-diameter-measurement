@@ -467,6 +467,80 @@ class BackgroundTaskControllerTests(unittest.TestCase):
             self.assertTrue(host.loaded_callback_threads)
             self.assertTrue(all(thread is app.thread() for thread in host.loaded_callback_threads))
 
+    def test_queued_image_events_keep_their_batch_after_worker_deletion(self) -> None:
+        from threading import Thread
+        from PySide6.QtCore import QCoreApplication, QEvent
+        from fdm.ui.thread_task_manager import ManagedTaskHandle
+
+        app = _app()
+        host = _BackgroundHost()
+        manager = ThreadTaskManager(parent=app)
+        controller = BackgroundTaskController(host, manager)
+        request = ImageLoadRequest(path="old.png")
+        workers = []
+
+        def start(name, *, worker_factory, connect_signals):
+            worker = worker_factory()
+            workers.append(worker)
+            connect_signals(worker)
+            return ManagedTaskHandle(name, QThread(), worker)
+
+        with patch.object(manager, "start_one_shot", start):
+            controller.start_batch_image_load([request], context_label="旧批次", skipped_count=0)
+            worker = workers[0]
+
+            def publish():
+                worker.progress.emit(1, 1, request.path)
+                worker.loaded.emit(request, QImage(16, 16, QImage.Format.Format_RGB32))
+                worker.finished.emit(False, 1, 0, 0)
+
+            thread = Thread(target=publish)
+            thread.start()
+            thread.join(2)
+            self.assertFalse(thread.is_alive())
+            # Dispose only the sender before the GUI consumes its queued events.
+            worker.deleteLater()
+            QCoreApplication.sendPostedEvents(worker, QEvent.Type.DeferredDelete)
+            controller.start_batch_image_load(
+                [ImageLoadRequest(path="new.png")], context_label="新批次", skipped_count=0,
+            )
+            app.processEvents()
+            self.assertEqual(host.loaded, [])
+            self.assertEqual(host.summaries, [])
+            self.assertEqual(controller.load_state.context_label, "新批次")
+            self.assertEqual(host.progresses[-1].label, "")
+            workers[-1].finished.emit(True, 0, 0, 0)
+            self.assertTrue(host.summaries[0].cancelled)
+
+    def test_progress_dialog_can_cancel_while_image_worker_is_blocked(self) -> None:
+        from threading import Event
+        from PySide6.QtWidgets import QProgressDialog
+        from fdm.ui.thread_task_manager import TASK_IMAGE_LOAD
+
+        host = _BackgroundHost()
+        manager = ThreadTaskManager(parent=_app())
+        controller = BackgroundTaskController(host, manager)
+        entered, release = Event(), Event()
+        progress = QProgressDialog()
+
+        def read(_path):
+            entered.set()
+            release.wait(3)
+
+        with patch.object(host, "_create_progress_dialog", return_value=progress), \
+                patch("fdm.ui.image_loader.read_raster_file", read):
+            controller.start_batch_image_load([ImageLoadRequest("busy.png")], context_label="打开", skipped_count=0)
+            try:
+                self.assertTrue(entered.wait(2))
+                token = manager.worker(TASK_IMAGE_LOAD).cancellation_token
+                progress.canceled.emit()
+                self.assertTrue(token.is_cancelled)
+            finally:
+                release.set()
+            _spin_until(lambda: controller.load_state is None and not controller.is_image_loading())
+        self.assertTrue(host.summaries[0].cancelled)
+        self.assertEqual(host.loaded, [])
+
     def test_area_inference_controller_applies_success_and_reports_failure(self) -> None:
         document = ImageDocument(id=new_id("image"), path="/tmp/area-controller.png", image_size=(80, 60))
         document.initialize_runtime_state()

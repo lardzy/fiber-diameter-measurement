@@ -31,7 +31,7 @@ def preview_server_name():
 
 
 def _send_header(socket, fields):
-    socket.write(json.dumps(fields, ensure_ascii=False).encode("utf-8") + b"\n")
+    socket.write(json.dumps(fields, ensure_ascii=False, allow_nan=False).encode("utf-8") + b"\n")
 
 
 class _Sender(QObject):

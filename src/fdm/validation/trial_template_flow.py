@@ -23,6 +23,8 @@ import traceback
 from types import SimpleNamespace
 from uuid import uuid4
 
+from fdm.atomic_io import atomic_write_json
+
 
 CUSTOM_REPORTS = ("特种毛(报出)", "麻棉(报出)", "分组加权统计", "织物纤维含量报告")
 
@@ -279,7 +281,7 @@ class ExcelProbe:
         self.sequence += 1
         request = self.output / f"request-{self.sequence}.json"
         result = self.output / f"result-{self.sequence}.json"
-        request.write_text(json.dumps(dict(operation=operation, result=str(result), **values), ensure_ascii=False), encoding="utf-8")
+        atomic_write_json(request, dict(operation=operation, result=str(result), **values), indent=None)
         try:
             completed = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-STA",
                 "-ExecutionPolicy", "Bypass", "-File", str(self.script), "-RequestPath", str(request)],
@@ -288,8 +290,7 @@ class ExcelProbe:
             cleanup = self._cleanup_owned_timeout(request)
             timeout = {"operation": operation, "request": str(request), "seconds": exc.timeout,
                        "stages": str(request) + ".stages.jsonl", "cleanup": cleanup}
-            (self.output / f"timeout-{self.sequence}.json").write_text(
-                json.dumps(timeout, ensure_ascii=False, indent=2), encoding="utf-8")
+            atomic_write_json(self.output / f"timeout-{self.sequence}.json", timeout)
             for stream in ("stdout", "stderr"):
                 value = getattr(exc, stream, None)
                 if value:
@@ -600,7 +601,7 @@ def run_phase(root, phase):
             report["cleanup_failures"] = cleanup_failures(report)
             if report["cleanup_failures"]:
                 report["passed"] = False
-            (phase_output / "result.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+            atomic_write_json(phase_output / "result.json", report)
     return 0 if report["passed"] else 1
 
 
@@ -635,7 +636,7 @@ def main(argv=None):
     # not read it merely because an older application seeded this path.
     (profile / "templates" / "sheet.xlt").write_bytes(b"obsolete personal template fixture")
     config = {"owner_token": uuid4().hex, "source_template": str(source), "source_sha256": sha256(source)}
-    (root / "validation-owner.json").write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(root / "validation-owner.json", config)
     summary = {"passed": False, "created_utc": datetime.now(timezone.utc).isoformat(), "application": identity,
                "installed_validation": bool(identity["frozen"] and identity["installed_registry_match"]),
                "source_only": not identity["frozen"], "phases": []}
@@ -662,16 +663,16 @@ def main(argv=None):
                 break
             if phase == "select":
                 config["previous_excel_identities"] = phase_result.get("excel_identities", [])
-                (root / "validation-owner.json").write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+                atomic_write_json(root / "validation-owner.json", config)
         summary["passed"] = len(summary["phases"]) == 2 and all(item["result"].get("passed") for item in summary["phases"])
     except Exception as exc:
         summary["error"] = str(exc)
     finally:
         summary["original_template_unchanged"] = sha256(source) == config["source_sha256"]
         summary["passed"] = summary["passed"] and summary["original_template_unchanged"]
-        (root / "result.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        atomic_write_json(root / "result.json", summary)
     print(json.dumps({"passed": summary["passed"], "report": str(root / "result.json"),
-                      "installed_validation": summary["installed_validation"]}, ensure_ascii=False))
+                      "installed_validation": summary["installed_validation"]}, ensure_ascii=False, allow_nan=False))
     return 0 if summary["passed"] else 1
 
 

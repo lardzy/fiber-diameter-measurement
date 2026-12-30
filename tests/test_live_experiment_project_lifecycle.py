@@ -7,6 +7,10 @@ from fdm.live_experiment import ExperimentSession
 from fdm.ui.main_window import MainWindow
 
 
+def _idle_capture_manager():
+    return SimpleNamespace(is_starting=lambda: False, is_stopping=lambda: False)
+
+
 def test_last_document_does_not_drop_experiment_only_project():
     project = ProjectState.empty()
     project.live_experiments.append(ExperimentSession())
@@ -19,6 +23,7 @@ def test_last_document_does_not_drop_experiment_only_project():
 def test_project_transition_stops_live_producer_before_save_confirmation():
     events = []
     host = SimpleNamespace(project=ProjectState.empty(),
+        _capture_manager=_idle_capture_manager(),
         _prepare_live_experiment_close=lambda: events.append('stop') or True,
         _close_live_experiment=lambda **_: events.append('dispose') or True,
         _resume_live_experiment_after_cancel=lambda: events.append('resume'),
@@ -40,6 +45,7 @@ def test_reset_workspace_does_not_drop_pending_live_evidence():
     project = ProjectState.empty()
     coordinator = SimpleNamespace(busy=False, reset=Mock())
     host = SimpleNamespace(project=project, project_save_coordinator=coordinator,
+                           _capture_manager=_idle_capture_manager(),
                            _close_live_experiment=lambda **_: False)
     with pytest.raises(RuntimeError, match='实时试验'):
         MainWindow._reset_workspace(host)

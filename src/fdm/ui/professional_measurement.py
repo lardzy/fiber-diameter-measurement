@@ -123,12 +123,14 @@ def source_identity(canvas):
     document = canvas._document
     manifest = getattr(canvas, "_slide_manifest", None)
     if manifest is None:
-        return json.dumps({"image": document.id}, sort_keys=True)
+        return json.dumps({"image": document.id}, sort_keys=True, allow_nan=False)
     # Manifest metadata includes registration/blending revision when present.
-    return json.dumps({"image": document.id, "focus": canvas.focus_index(),
-                       "manifest": manifest.to_dict(),
-                       "source_revision": document.professional_source_revision,
-                       "source_pending": document.professional_source_revision_pending}, sort_keys=True, default=str)
+    return json.dumps({
+        "image": document.id, "focus": canvas.focus_index(),
+        "manifest": manifest.to_dict(),
+        "source_revision": document.professional_source_revision,
+        "source_pending": document.professional_source_revision_pending,
+    }, sort_keys=True, default=str, allow_nan=False)
 
 
 class ProfessionalPanel(QWidget):
@@ -1218,13 +1220,22 @@ def export_professional_results(document, results, path: Path):
     rows = []
     for index, definition in enumerate(document.professional_measurements, 1):
         result = results[definition.id]
+        try:
+            calibration = json.dumps(
+                document.calibration.to_dict() if document.calibration else {}, ensure_ascii=False, allow_nan=False,
+            )
+            parameters = json.dumps(definition.parameters, ensure_ascii=False, allow_nan=False)
+            quality = json.dumps(result.quality, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"专业测量 P{index} 的标定、参数或质量数据无效，请核对后再导出。") from exc
         for metric in result.metrics if result.valid else (None,):
+            if metric is not None and not math.isfinite(metric.value):
+                raise ValueError(f"专业测量 P{index} 的{metric.label}数值无效，请核对后再导出。")
             rows.append({"编号": f"P{index}", "测量ID": definition.id, "图像ID": document.id,
                 "焦层": definition.focus_index, "类型": definition.kind, "指标": metric.label if metric else "",
                 "数值": metric.value if metric else None, "单位": metric.unit if metric else "", "状态": result.status,
                 "原因": result.reason, "来源特征": ";".join(definition.feature_ids),
-                "标定": json.dumps(document.calibration.to_dict() if document.calibration else {}, ensure_ascii=False),
-                "参数": json.dumps(definition.parameters, ensure_ascii=False), "质量": json.dumps(result.quality, ensure_ascii=False)})
+                "标定": calibration, "参数": parameters, "质量": quality})
     if path.suffix.lower() == ".xlsx":
         import pandas as pd
         pd.DataFrame(rows).to_excel(path, index=False)

@@ -256,7 +256,9 @@ class CoordinateContract:
 
     @property
     def fingerprint(self) -> str:
-        encoded = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        encoded = json.dumps(
+            self.to_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+        ).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()
 
     def encode_position(self, position: Position) -> EncodedPosition:

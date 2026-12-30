@@ -228,6 +228,15 @@ def _json_safe_debug_payload(value: object) -> dict[str, object]:
     return normalized if isinstance(normalized, dict) else {}
 
 
+def diagnostic_json(value: object, *, indent: int | None = None) -> str:
+    """Format read-only diagnostics without modifying the underlying data."""
+    try:
+        return json.dumps(value, ensure_ascii=False, indent=indent, allow_nan=False, default=str)
+    except (TypeError, ValueError):
+        # Preserve the structure even if a device sent a non-finite sample.
+        return json.dumps(_json_safe_debug_value(value), ensure_ascii=False, indent=indent, allow_nan=False)
+
+
 def project_assets_root(project_path: str | Path) -> Path:
     return Path(project_path).with_suffix(".assets")
 

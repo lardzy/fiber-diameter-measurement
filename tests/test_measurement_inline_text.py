@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication
 from fdm.geometry import Point
 from fdm.models import OverlayAnnotationKind, OverlayTextAnchorAlignment, OverlayTextSizeSpace
 from fdm.project_io import ProjectIO
-from fdm.services.digital_slide_store import DigitalSlideManifest, DigitalSlideStore
+from fdm.services.digital_slide_store import DigitalSlideManifest, DigitalSlideStore, DigitalSlideTile
 from fdm.ui.main_window import MainWindow
 from fdm.ui.rendering import annotation_rect, resolve_overlay_text_layout
 
@@ -200,6 +200,11 @@ def test_slide_field_uses_global_anchor_and_keeps_overview_read_only(window, tmp
     store = DigitalSlideStore.create(path, DigitalSlideManifest(
         version=1, width=1200, height=900, viewport_width=200, viewport_height=150, focus_levels=[0],
     ))
+    tile = QImage(200, 150, QImage.Format.Format_RGB32)
+    tile.fill(QColor("#887f87"))
+    for y in range(0, 900, tile.height()):
+        for x in range(0, 1200, tile.width()):
+            store.write_tile(DigitalSlideTile(z_index=0, x=x, y=y, width=200, height=150), tile)
     store.close()
     window._add_digital_slide_document_from_path(path, document=None)
     canvas, doc = window.current_canvas(), window.current_document()
@@ -211,6 +216,7 @@ def test_slide_field_uses_global_anchor_and_keeps_overview_read_only(window, tmp
     window.set_tool_mode("overlay", overlay_kind=OverlayAnnotationKind.TEXT)
     pos = canvas.rect().center()
     expected = canvas.widget_to_image(pos)
+    assert canvas.vector_measurement_available(expected)
     editor = click_text(canvas, pos)
     assert editor.original.anchor_px == expected
     editor.setPlainText("切片")

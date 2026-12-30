@@ -71,6 +71,25 @@ def test_invalid_and_missing_metrics_retain_explanation():
                           2, decimals=0) == "无有效指标"
 
 
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+def test_export_rejects_non_finite_data_before_replacing_existing_file(tmp_path, value, suffix):
+    document = ImageDocument("image", "", (160, 120))
+    definition = MeasurementDefinition("dimension", document.id, "distance", ("feature",))
+    document.professional_measurements.append(definition)
+    metric = MeasurementMetric("distance", "距离", 12.5, "µm")
+    result = MeasurementResult(definition.id, "ready", metrics=(metric,))
+    output = tmp_path / ("专业测量" + suffix)
+    output.write_bytes(b"original")
+    for invalid in (
+        replace(result, quality={"fit": {"rms": value}}),
+        replace(result, metrics=(replace(metric, value=value),)),
+    ):
+        with pytest.raises(ValueError, match="专业测量 P1"):
+            export_professional_results(document, {definition.id: invalid}, output)
+        assert output.read_bytes() == b"original"
+
+
 @pytest.mark.parametrize("leader_style", ["single", "dual"])
 def test_precision_refreshes_hits_without_moving_labels_or_changing_results(mounted_window, monkeypatch, tmp_path, leader_style):
     window, document, workspace, plane = mounted_window()

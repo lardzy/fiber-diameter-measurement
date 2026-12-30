@@ -30,6 +30,7 @@ def main() -> int:
     from PySide6.QtCore import QPointF, QRectF, Qt
     from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter, QPen
     from PySide6.QtWidgets import QApplication
+    from fdm.atomic_io import atomic_write_json
     from fdm.geometry import Line, Point
     from fdm.measurement_annotation import MeasurementAnnotationLayout
     from fdm.metrology import MeasurementDefinition, MeasurementFeature
@@ -170,8 +171,11 @@ def main() -> int:
     for relative in ("scripts/validate_dual_dimensions.py", "src/fdm/measurement_annotation.py", "src/fdm/ui/measurement_annotation_layout.py", "src/fdm/ui/rendering.py", "src/fdm/ui/professional_rendering.py"):
         report["source_sha256"][relative] = hashlib.sha256((root / relative).read_bytes()).hexdigest()
     report["passed"] = True
-    (output / "manifest.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps({"output": str(output), "images": len(report["images"]), "endpoint_checks": len(report["checks"]), "passed": True}, ensure_ascii=False))
+    atomic_write_json(output / "manifest.json", report)
+    print(json.dumps({
+        "output": str(output), "images": len(report["images"]),
+        "endpoint_checks": len(report["checks"]), "passed": True,
+    }, ensure_ascii=False, allow_nan=False))
     return 0
 
 

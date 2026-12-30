@@ -139,7 +139,7 @@ def test_copilot_late_result_cannot_bind_to_new_image(copilot_window, tmp_path, 
 
 
 def test_copilot_slide_card_requires_same_focus_and_viewport(copilot_window, tmp_path, monkeypatch):
-    from test_digital_slide_browse_renderer import _create_coordinate_slide
+    from test_digital_slide_browse_renderer import _create_coordinate_slide, _wait_for
     from fdm.ui import local_vlm_copilot_panel as ui
 
     path = tmp_path / "slide.fdmslide"
@@ -149,8 +149,12 @@ def test_copilot_slide_card_requires_same_focus_and_viewport(copilot_window, tmp
     window.open_local_vlm_copilot()
     canvas = window.current_canvas()
     panel = window._copilot_panel
+    # Keep the work region at one native field as the new dock is laid out.
+    canvas.set_view_zoom(20)
     canvas.set_focus_index(0)
     canvas.center_on_image_point(Point(150, 120))
+    _wait_for(QApplication.instance(), canvas.native_work_area_covered)
+    assert canvas.work_viewport_rect().getRect() == (100, 80, 100, 80)
     panel.trigger_metadata_parse()
     assert panel.wait_for_idle(15000)
     assert panel.last_metadata() is not None
@@ -188,6 +192,51 @@ def test_copilot_slide_card_requires_same_focus_and_viewport(copilot_window, tmp
     window.review_measurement_in_copilot(measurement.id)
     assert panel.wait_for_idle(15000)
     assert len(reviewed) == 1
+
+
+def test_slide_review_uses_frozen_pixels_and_origin_together(copilot_window, tmp_path, monkeypatch):
+    from test_digital_slide_browse_renderer import _create_coordinate_slide, _wait_for
+
+    path = tmp_path / "pan.fdmslide"
+    _create_coordinate_slide(path).close()
+    window = copilot_window
+    window._add_digital_slide_document_from_path(path, document=None)
+    window.open_local_vlm_copilot()
+    doc, canvas, panel = window.current_document(), window.current_canvas(), window._copilot_panel
+    canvas.set_view_zoom(20)
+    canvas.set_focus_index(0)
+    canvas.center_on_image_point(Point(180, 80))
+    _wait_for(QApplication.instance(), canvas.native_work_area_covered)
+    measurement = Measurement(
+        id="review", image_id=doc.id, fiber_group_id=None, mode="manual",
+        line_px=Line(Point(195, 80), Point(205, 80)), diameter_px=10.0,
+    )
+    doc.add_measurement(measurement)
+    doc.select_measurement(measurement.id)
+    crops = []
+    monkeypatch.setattr(panel, "_dispatch_task", lambda **kw: crops.append(kw["anomaly_crop"]))
+
+    # Review immediately, while the native image still belongs to the old pan.
+    monkeypatch.setattr(canvas, "_request_interactive_frames", lambda: None)
+    canvas.center_on_image_point(Point(210, 80))
+    assert canvas.mounted_image_origin() == Point(130, 40)
+    assert canvas.work_viewport_rect().getRect() == (160, 40, 100, 80)
+    panel.trigger_anomaly_review()
+    window.review_measurement_in_copilot(measurement.id)
+    # The 48 px margin is clipped by the frozen field on three sides.
+    expected = window._slide_stores[doc.id].render_complete_viewport(
+        x=160, y=40, width=93, height=80, z_index=0,
+    ).convertToFormat(QImage.Format.Format_RGB32)
+    assert len(crops) == 2
+    for crop in crops:
+        assert crop.convertToFormat(QImage.Format.Format_RGB32) == expected
+
+    canvas.fit_to_view()
+    assert canvas.large_area_browse_active()
+    assert canvas.work_viewport_rect().top() > 80
+    panel.trigger_anomaly_review()
+    window.review_measurement_in_copilot(measurement.id)
+    assert len(crops) == 2
 
 
 @pytest.mark.parametrize("use_roi", [True, False])

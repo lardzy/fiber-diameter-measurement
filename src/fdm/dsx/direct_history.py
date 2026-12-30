@@ -78,7 +78,7 @@ def export_sessions(directory, selected, destination):
             "sha256": hashes,
             "hardware_validated": False,
         }
-        archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+        archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False))
     with zipfile.ZipFile(temp) as archive:
         if archive.testzip():
             raise OSError("诊断包校验失败")

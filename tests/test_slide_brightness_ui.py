@@ -186,9 +186,17 @@ class SlideBrightnessPopupTests(unittest.TestCase):
                 self.assertEqual(button.sizeHint(), expected)
                 self.assertEqual(button.text(), "亮度/曝光")
         self.assertLess(widths[0], widths[-1])
-        before_style = button.sizeHint()
-        button.setStyleSheet("QToolButton { padding: 12px 24px; border: 2px solid red; }")
-        self.assertGreater(button.sizeHint().width(), before_style.width())
+        # Keep the font constant even when the application theme sets a default size.
+        def styled_width(padding: int) -> int:
+            button.setStyleSheet(
+                f"QToolButton {{ font-size: 18pt; padding: 12px {padding}px; border: 2px solid red; }}"
+            )
+            button.ensurePolished()
+            self.assertEqual(button.font().pointSize(), 18)
+            return button.sizeHint().width()
+
+        before_style = styled_width(4)
+        self.assertGreater(styled_width(24), before_style)
 
 
 class SlideBrightnessWindowTests(unittest.TestCase):

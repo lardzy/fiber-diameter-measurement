@@ -504,7 +504,7 @@ def main() -> int:
         continuous_p95_ms=report.get("continuous_ui_performance", {}).get("response_p95_ms"),
         continuous_update_interval_p95_ms=report.get("continuous_ui_performance", {}).get("update_interval_p95_ms"),
         failures=failures, output=str(output))
-    print(json.dumps(summary, ensure_ascii=False))
+    print(json.dumps(summary, ensure_ascii=False, allow_nan=False))
     return 0 if report["passed"] and (not args.require_performance or summary["performance_passed"]) else 1
 
 

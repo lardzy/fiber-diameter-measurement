@@ -144,6 +144,8 @@ def test_export_open_uses_dsx_anisotropic_sampling_instead_of_project_default(tm
     # Stop precisely at canvas installation: exercise the actual source/manifest/
     # document/calibration branch while avoiding the rest of MainWindow UI.
     class CanvasProbe:
+        def __init__(self, *, expanded_view):
+            assert expanded_view is True
         def set_navigation_mode(self, *_): pass
         def set_shift_navigation_enabled(self, *_): pass
         def set_dynamic_focus_overview_enabled(self, *_): pass

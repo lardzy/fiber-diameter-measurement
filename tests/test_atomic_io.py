@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import math
 from pathlib import Path
 from unittest.mock import patch
 
@@ -47,6 +48,16 @@ def test_production_json_serialization_explicitly_rejects_non_finite_values() ->
                 missing_contract.append(f"{relative}:{call.lineno}")
 
     assert missing_contract == []
+
+
+def test_diagnostic_json_preserves_finite_values_without_mutating_source() -> None:
+    from fdm.models import diagnostic_json
+
+    samples = [2.5, float("nan"), float("inf"), -float("inf")]
+    source = {"采集": {"samples": samples}}
+    assert json.loads(diagnostic_json(source, indent=2)) == {"采集": {"samples": [2.5, None, None, None]}}
+    assert source["采集"]["samples"] is samples
+    assert math.isnan(samples[1]) and samples[2:] == [math.inf, -math.inf]
 
 
 def test_atomic_write_replaces_complete_file(tmp_path: Path) -> None:

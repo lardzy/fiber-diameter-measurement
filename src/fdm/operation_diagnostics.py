@@ -27,12 +27,20 @@ P = ParamSpec("P")
 T = TypeVar("T")
 
 
-def _thread_stacks() -> str:
+def _thread_stacks(owner_thread: int) -> str:
     # Do not load source files through linecache: frozen executables and source
     # trees on a share must not introduce more I/O while diagnosing a wait.
     names = {thread.ident: thread.name for thread in threads()}
+    frames = sys._current_frames()
+    # A busy process can have more threads than the log budget. Always keep
+    # the thread that started this operation, regardless of enumeration order.
+    identifiers = list(frames)
+    if owner_thread in frames:
+        identifiers.remove(owner_thread)
+        identifiers.insert(0, owner_thread)
     lines = []
-    for ident, frame in list(sys._current_frames().items())[:32]:
+    for ident in identifiers[:32]:
+        frame = frames[ident]
         lines.append(f"thread={ident} name={names.get(ident, 'unknown')}")
         for _ in range(24):
             if frame is None:
@@ -81,7 +89,9 @@ class _OperationTrace:
                     remaining = self.started_at + slow_at - monotonic()
                     if self.done.wait(max(0.0, remaining)):
                         break
-                    append_runtime_log("Slow digital slide operation", self.snapshot() + "\n" + _thread_stacks())
+                    append_runtime_log(
+                        "Slow digital slide operation", self.snapshot() + "\n" + _thread_stacks(self.owner_thread),
+                    )
                 # At most three stack snapshots, even for an indefinitely slow
                 # OS call. This observer holds no QObject or operation inputs.
                 self.done.wait()

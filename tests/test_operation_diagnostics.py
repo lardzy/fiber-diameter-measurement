@@ -1,9 +1,24 @@
 from contextvars import copy_context
+import sys
 from threading import BoundedSemaphore, Event, Thread, get_ident
+from types import SimpleNamespace
 
 import pytest
 
 from fdm import operation_diagnostics as diagnostics
+
+
+def test_bounded_stack_snapshot_includes_operation_owner_among_many_threads(monkeypatch):
+    # Thread enumeration order is unspecified. Simulate many newer workers.
+    owner = get_ident()
+    frame = sys._getframe()
+    frames = {owner + offset: frame for offset in range(1, 41)}
+    frames[owner] = frame
+    monkeypatch.setattr(diagnostics, "sys", SimpleNamespace(_current_frames=lambda: frames))
+    snapshot = diagnostics._thread_stacks(owner)
+    headers = [line for line in snapshot.splitlines() if line.startswith("thread=")]
+    assert len(headers) == len(set(headers)) == 32
+    assert headers[0].startswith(f"thread={owner} ")
 
 
 def test_slow_operation_records_worker_phase_without_gui_dispatch(monkeypatch):

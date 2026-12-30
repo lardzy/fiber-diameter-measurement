@@ -3,13 +3,13 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
-import json
 
 from PySide6.QtCore import QEvent, QPoint, Qt, Signal
 from PySide6.QtGui import QCursor, QDrag
 from PySide6.QtWidgets import (QApplication, QComboBox, QFormLayout, QHeaderView,
     QLabel, QLineEdit, QScrollArea, QSplitter, QStackedWidget, QStyle, QTableWidget,
     QTableWidgetItem, QTabWidget, QToolButton, QPlainTextEdit, QVBoxLayout, QWidget)
+from fdm.models import diagnostic_json
 from fdm.ui.widgets import NoWheelComboBox
 
 
@@ -199,7 +199,7 @@ class MaterialParameterEditor(QWidget):
                 combo.setCurrentIndex(max(0, combo.findData(value)))
             self._source_original = source_text(material)
             self.source.setText(self._source_original)
-            self.provenance.setPlainText(json.dumps(material.provenance, ensure_ascii=False, indent=2))
+            self.provenance.setPlainText(diagnostic_json(material.provenance, indent=2))
             self.source_details.setChecked(False)
             self.error.clear()
         finally:

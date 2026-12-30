@@ -79,6 +79,110 @@ def test_first_fit_uses_settled_tab_geometry_and_reshow_keeps_scale(
     wait_for_pixels(desktop_application, canvas)
 
 
+def test_opening_resize_keeps_unclamped_anchor_until_first_paint(desktop_application, slide):
+    canvas, document, store = slide
+    document.metadata["digital_slide"]["viewport_origin"] = [0, 0]
+    canvas.resize(232, 340)
+    canvas.set_slide_document(document, store)
+    canvas.show()
+    temporary_zoom = canvas.view_zoom()
+    assert temporary_zoom == pytest.approx(0.6)
+
+    # A second layout pass after showEvent changes the limiting dimension.
+    canvas.resize(520, 280)
+    wait_for_pixels(desktop_application, canvas)
+    assert canvas.view_zoom() == pytest.approx(1.0)
+    assert canvas.visible_slide_rect().topLeft().toTuple() == pytest.approx((0, 0))
+    assert canvas.vector_measurement_available(Point(160, 120))
+    canvas.set_view_zoom(temporary_zoom)
+    assert canvas.large_area_browse_active()
+    assert not canvas.vector_measurement_available(Point(160, 120))
+    assert not canvas.pixel_work_enabled()
+
+
+def test_wheel_before_queued_fit_starts_at_first_usable_size(desktop_application, slide):
+    from PySide6.QtCore import QPoint, QPointF
+    from PySide6.QtGui import QWheelEvent
+
+    canvas, document, store = slide
+    canvas.set_slide_document(document, store)
+    canvas.resize(0, 0)  # The welcome page still owns the available space.
+    canvas.show()
+    canvas.resize(232, 340)
+    position = canvas.rect().center()
+    desktop_application.sendEvent(canvas, QWheelEvent(
+        QPointF(position), QPointF(canvas.mapToGlobal(position)), QPoint(), QPoint(0, -120),
+        Qt.MouseButton.NoButton, Qt.KeyboardModifier.ControlModifier, Qt.ScrollPhase.NoScrollPhase, False,
+    ))
+    desktop_application.processEvents()
+    assert canvas.view_zoom() == pytest.approx(0.6 / 1.15)
+    assert canvas.large_area_browse_active()
+    assert not canvas.vector_measurement_controls_enabled()
+    assert not canvas.pixel_work_enabled()
+
+
+@pytest.mark.parametrize("instant_open", [False, True])
+def test_drop_batch_after_closing_overview_fits_each_native_field(
+    desktop_application, tmp_path, monkeypatch, instant_open,
+):
+    from fdm.ui.main_window import MainWindow
+    from test_digital_slide_browse_renderer import _create_coordinate_slide, _wait_for
+
+    paths = [tmp_path / f"batch-{index}.fdmslide" for index in range(4)]
+    for path in paths:
+        _create_coordinate_slide(path).close()
+    window = MainWindow()
+    try:
+        window.resize(1366, 768)
+        window.show()
+        desktop_application.processEvents()
+        window._open_dropped_paths(paths[:1])
+        previous = window.current_canvas()
+        wait_for_pixels(desktop_application, previous)
+        previous.set_view_zoom(previous.view_zoom() * 0.6)
+        assert previous.large_area_browse_active()
+        window.close_all_action.trigger()
+        assert window.tab_widget.count() == 0
+        window.resizeDocks([window._project_dock, window._inspector_dock], [395, 457], Qt.Orientation.Horizontal)
+        desktop_application.processEvents()
+
+        if instant_open:
+            # The next file can be ready before the preceding tab is painted.
+            def prepared(path, **_kwargs):
+                stat = path.stat()
+                return path, path, (stat.st_size, stat.st_mtime_ns)
+
+            monkeypatch.setattr(window, "_prepare_digital_slide_source", prepared)
+        window._open_dropped_paths(paths[1:])
+        assert window.tab_widget.count() == 3
+        if instant_open:
+            # Even the first paint may run before a posted dock relayout.
+            assert window.tab_widget.width() >= window.tab_widget.minimumSizeHint().width()
+        for index in (2, 1, 0):
+            window.tab_widget.setCurrentIndex(index)
+            canvas = window.current_canvas()
+            _wait_for(desktop_application, canvas.native_work_area_covered)
+            assert canvas.pixel_work_enabled()
+            assert canvas.zoom_mode() is CanvasZoomMode.NATIVE_FIELD_FIT
+            assert canvas.view_zoom() == pytest.approx(canvas._native_field_fit_zoom())
+            assert canvas.visible_slide_rect().topLeft().toTuple() == pytest.approx((0, 0))
+            assert not canvas.large_area_browse_active()
+            assert canvas.vector_measurement_available(Point(50, 40))
+
+        zoom = canvas.view_zoom()
+        window._inspector_dock.hide()
+        desktop_application.processEvents()
+        assert canvas.view_zoom() == zoom
+        assert not canvas.large_area_browse_active()
+        canvas.set_view_zoom(zoom * 0.75)
+        assert canvas.large_area_browse_active()
+        assert not canvas.vector_measurement_controls_enabled()
+        assert not canvas.pixel_work_enabled()
+    finally:
+        window._reset_workspace()
+        window.close()
+
+
 def test_passive_expansion_keeps_manual_start_and_allows_finishing_on_new_pixels(
     desktop_application, slide,
 ):
@@ -142,6 +246,28 @@ def test_explicit_zoom_wins_over_queued_initial_fit(desktop_application, slide):
     desktop_application.processEvents()
     assert canvas.view_zoom() == 0.75
     assert canvas.large_area_browse_active()
+
+
+@pytest.mark.parametrize("action", ["pan", "locate", "restore"])
+def test_first_layout_does_not_override_user_location_or_saved_native_scale(slide, action):
+    canvas, document, store = slide
+    center = Point(1000, 740)
+    if action == "restore":
+        document.metadata["digital_slide"]["browse_view"] = {
+            "version": 1, "center": [center.x, center.y], "mode": "native_field_fit",
+            "zoom": 0.75, "large_area_browse": False,
+        }
+    canvas.set_slide_document(document, store)
+    canvas.show()
+    if action == "pan":
+        canvas.move_viewport_by(40, 20)
+    elif action == "locate":
+        canvas.center_on_image_point(center)
+    canvas.resize(900, 640)
+    assert canvas.zoom_mode() is CanvasZoomMode.NATIVE_FIELD_FIT
+    assert canvas.view_zoom() == (0.75 if action == "restore" else 1.0)
+    assert canvas.browse_view().center_px == center
+    assert not canvas.large_area_browse_active()
 
 
 @pytest.mark.parametrize("browsing", [True, False])

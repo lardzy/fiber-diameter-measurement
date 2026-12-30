@@ -136,8 +136,34 @@ def test_out_of_range_check_remains(optical_controller):
     c = optical_controller
     install_batch(c)
     c.candidates[0]["width_px"] = 2000.
+    candidate_id = c.candidates[0]["candidate_id"]
+    c.submit_candidate(candidate_id, "cashmere")
+    assert c.range_decision_count == 1
+    assert c.pending_range_decision.result["diameter_um"] == 1000.
+    assert not c.session.measurements
+    c.resolve_range_decision("discard")
+    assert not c.has_range_decisions
+    assert not c.session.measurements
+
+    c.submit_candidate(candidate_id, "cashmere")
+    assert c.has_range_decisions and not c.session.measurements
+    c.resolve_range_decision("keep")
+    assert not c.has_range_decisions
+    assert len(c.session.measurements) == 1
+    assert next(iter(c.session.measurements.values())).diameter_um == 1000.
+
+
+def test_diameter_candidate_rejects_unconfirmed_trial_range_violation(optical_controller):
+    from fdm.live_experiment.models import DiameterRangePolicy
+
+    c = optical_controller
+    c.session.workspace_options["mode"] = "diameter"
+    c.session.diameter_range_policy = DiameterRangePolicy(upper_limit_um=30)
+    install_batch(c)
+    c.candidates[0]["width_px"] = 2000.
     with pytest.raises(ValueError, match="越限"):
         c.submit_candidate(c.candidates[0]["candidate_id"], "cashmere")
+    assert not c.has_range_decisions
     assert not c.session.measurements
 
 

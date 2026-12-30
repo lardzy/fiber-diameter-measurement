@@ -6,7 +6,6 @@ replaces the camera image, ends a field, or mutates the experiment ledger.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-import json
 import threading
 import time
 
@@ -17,11 +16,12 @@ from PySide6.QtWidgets import (
     QLabel, QPlainTextEdit, QPushButton, QTabWidget, QVBoxLayout, QWidget, QFileDialog,
 )
 
+from fdm.models import diagnostic_json
 from fdm.services.optical_config import IMAGING_MODE_CHOICES, OpticalAnalysisConfig
 
 
 def _json(value):
-    return json.dumps(value, ensure_ascii=False, indent=2, default=str)
+    return diagnostic_json(value, indent=2)
 
 
 class OpticalSettingsDialog(QDialog):

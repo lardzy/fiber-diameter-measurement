@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from fdm.dsx.mapping import MappingConfig
 from fdm.dsx.mapping_io import LABELS, SCHEMA, analyze_mapping_input, publish_mapping_report
 from fdm.dsx.session import file_sha256
+from fdm.models import diagnostic_json
 from fdm.services.device_image_io import inspect_source, read_channel
 from fdm.services.raster_io import raster_plane_to_numpy
 
@@ -379,7 +380,7 @@ class DSXMappingDialog(QDialog):
             self.coordinateFrame.setText(self._payload['coordinate_frame']); self.calibrationId.setText(self._payload['calibration_id'])
             self.conditions.setPlainText(self._payload['declared_conditions'])
             self.readyCheck.setChecked(not self._payload.get('template_only', False))
-            self.configLabel.setText('预声明检查门槛（由输入配置保存）：'+json.dumps(self._payload.get('config', asdict(MappingConfig())), ensure_ascii=False))
+            self.configLabel.setText('预声明检查门槛（由输入配置保存）：'+diagnostic_json(self._payload.get('config', asdict(MappingConfig()))))
             self._update_table(); self.frameTable.selectRow(self._selected_row)
             self._show_details(); self._pair_changed()
         finally:
@@ -403,7 +404,7 @@ class DSXMappingDialog(QDialog):
             self.positionSource.setCurrentIndex(max(0, self.positionSource.findData(row['position_source'])))
             self.positionEvidence.setPlainText(row['position_evidence']); self.captureId.setText(row['capture_id'])
             self.acquisitionId.setText(row['acquisition_identity'])
-            self.targetLabel.setText(json.dumps(row['target_position_um'], ensure_ascii=False))
+            self.targetLabel.setText(diagnostic_json(row['target_position_um']))
         finally:
             self._loading = loading
 
@@ -556,7 +557,7 @@ class DSXMappingDialog(QDialog):
             summary = ('映射检查通过' if result['mapping_validation_passed'] else '映射检查未通过')
             summary += '\n来源：'+self._report['source_scope']+'；hardware_validated=false。'
             summary += '\n'+('仅为操作者核对后可采用的映射候选，未应用到计划。' if result['can_apply'] else '不可作为现场可应用映射。')
-            summary += '\n候选矩阵（px/µm）：'+json.dumps(result['fitted_matrix'], ensure_ascii=False)
+            summary += '\n候选矩阵（px/µm）：'+diagnostic_json(result['fitted_matrix'])
             for pair in result['validation']:
                 summary += f"\n{pair['a_label']}→{pair['b_label']}: {pair['status']}; 预测误差={pair['prediction_error_px']} px; 回位偏移={pair['return_displacement_px']} px"
             self.resultText.setPlainText(summary+'\n\n完整证据\n'+json.dumps(self._report, ensure_ascii=False, indent=2, allow_nan=False))

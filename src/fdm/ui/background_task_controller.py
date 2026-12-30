@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, cast
 
-from PySide6.QtCore import QObject, Qt
+from PySide6.QtCore import QObject, Qt, Slot
 from PySide6.QtGui import QImage
 
 from fdm.models import ImageDocument, ProjectState
@@ -27,6 +27,7 @@ from fdm.ui.thread_task_manager import (
     TASK_IMAGE_LOAD,
     TASK_PROMPT_SEGMENTATION,
     TASK_REFERENCE_INSTANCE,
+    ManagedTaskHandle,
     ThreadTaskManager,
     TaskStopResult,
 )
@@ -93,6 +94,37 @@ class BackgroundTaskHost(Protocol):
     def _on_reference_instance_failed(self, document_id: str, request_id: int, reason: str) -> None: ...
 
 
+class _ImageBatchReceiver(QObject):
+    """Keep the batch identity on the GUI thread, even after worker deletion."""
+
+    def __init__(self, controller: BackgroundTaskController, generation: int) -> None:
+        super().__init__(controller)
+        self.generation = generation
+
+    @property
+    def controller(self) -> BackgroundTaskController:
+        return cast(BackgroundTaskController, self.parent())
+
+    @Slot(int, int, str)
+    def progress(self, index: int, total: int, path: str) -> None:
+        self.controller._on_batch_load_progress(index, total, path, self.generation)
+
+    @Slot(object, object)
+    def loaded(self, request: ImageLoadRequest, image: QImage) -> None:
+        self.controller._on_batch_load_loaded(request, image, self.generation)
+
+    @Slot(object, str)
+    def failed(self, request: ImageLoadRequest, reason: str) -> None:
+        self.controller._on_batch_load_failed_request(request, reason, self.generation)
+
+    @Slot(bool, int, int, int)
+    def finished(self, cancelled: bool, loaded: int, skipped: int, failed: int) -> None:
+        try:
+            self.controller._on_batch_load_finished(cancelled, loaded, skipped, failed, self.generation)
+        finally:
+            self.deleteLater()
+
+
 class BackgroundTaskController(QObject):
     def __init__(
         self,
@@ -114,18 +146,6 @@ class BackgroundTaskController(QObject):
     def _next_generation(self) -> int:
         self._generation += 1
         return self._generation
-
-    def _effective_generation(self, explicit: int | None) -> int | None:
-        if explicit is not None:
-            return explicit
-        sender = self.sender()
-        if sender is None:
-            return None
-        value = sender.property("fdm_generation")
-        try:
-            return int(value) if value is not None else None
-        except (TypeError, ValueError):
-            return None
 
     @property
     def load_state(self) -> BatchLoadState | None:
@@ -169,22 +189,22 @@ class BackgroundTaskController(QObject):
 
         def connect(worker: object) -> None:
             loader = cast(ImageBatchLoaderWorker, worker)
-            loader.setProperty("fdm_generation", generation)
-            loader.progress.connect(self._on_batch_load_progress)
-            loader.loaded.connect(self._on_batch_load_loaded)
-            loader.failedRequest.connect(self._on_batch_load_failed_request)
-            loader.finished.connect(self._on_batch_load_finished)
+            # QObject.sender() can race with the worker's deferred deletion.
+            receiver = _ImageBatchReceiver(self, generation)
+            loader.progress.connect(receiver.progress)
+            loader.loaded.connect(receiver.loaded)
+            loader.failedRequest.connect(receiver.failed)
+            loader.finished.connect(receiver.finished)
 
         handle = self._tasks.start_one_shot(
             TASK_IMAGE_LOAD,
             worker_factory=lambda: ImageBatchLoaderWorker(requests, skipped_count=skipped_count),
             connect_signals=connect,
         )
-        _connect_progress_cancel(progress, handle.worker)
+        _connect_progress_cancel(progress, handle)
         progress.show()
 
     def _on_batch_load_progress(self, index: int, total: int, path: str, generation: int | None = None) -> None:
-        generation = self._effective_generation(generation)
         if generation is not None and (self._load_state is None or self._load_state.generation != generation):
             return
         if self._load_progress_dialog is None:
@@ -200,7 +220,6 @@ class BackgroundTaskController(QObject):
         image: QImage,
         generation: int | None = None,
     ) -> None:
-        generation = self._effective_generation(generation)
         state = self._load_state
         if generation is not None and (state is None or state.generation != generation):
             return
@@ -228,7 +247,6 @@ class BackgroundTaskController(QObject):
         reason: str,
         generation: int | None = None,
     ) -> None:
-        generation = self._effective_generation(generation)
         state = self._load_state
         if generation is not None and (state is None or state.generation != generation):
             return
@@ -247,7 +265,6 @@ class BackgroundTaskController(QObject):
         failed_count: int,
         generation: int | None = None,
     ) -> None:
-        generation = self._effective_generation(generation)
         state = self._load_state
         if state is None or (generation is not None and state.generation != generation):
             return
@@ -303,7 +320,6 @@ class BackgroundTaskController(QObject):
 
         def connect(worker: object) -> None:
             area_worker = cast(AreaBatchInferenceWorker, worker)
-            area_worker.setProperty("fdm_generation", generation)
             area_worker.progress.connect(self._on_area_inference_progress)
             area_worker.succeeded.connect(self._on_area_inference_succeeded)
             area_worker.failed.connect(self._on_area_inference_failed)
@@ -314,7 +330,7 @@ class BackgroundTaskController(QObject):
             worker_factory=lambda: AreaBatchInferenceWorker(requests, settings=self._host._app_settings),
             connect_signals=connect,
         )
-        _connect_progress_cancel(progress, handle.worker)
+        _connect_progress_cancel(progress, handle)
         progress.show()
 
     def _on_area_inference_progress(
@@ -325,7 +341,6 @@ class BackgroundTaskController(QObject):
         request_id: str = "",
         generation: int | None = None,
     ) -> None:
-        generation = self._effective_generation(generation)
         state = self._area_infer_state
         request = state.pending_requests.get(request_id) if state is not None else None
         if (
@@ -354,7 +369,6 @@ class BackgroundTaskController(QObject):
         request_id: str = "",
         generation: int | None = None,
     ) -> None:
-        generation = self._effective_generation(generation)
         state = self._area_infer_state
         request = state.pending_requests.get(request_id) if state is not None else None
         if (
@@ -389,7 +403,6 @@ class BackgroundTaskController(QObject):
         request_id: str = "",
         generation: int | None = None,
     ) -> None:
-        generation = self._effective_generation(generation)
         state = self._area_infer_state
         request = state.pending_requests.get(request_id) if state is not None else None
         if (
@@ -418,7 +431,6 @@ class BackgroundTaskController(QObject):
         failed_count: int,
         generation: int | None = None,
     ) -> None:
-        generation = self._effective_generation(generation)
         state = self._area_infer_state
         if state is None or generation is None or state.generation != generation:
             return
@@ -603,15 +615,14 @@ def _wait_ms_for_task(task_name: str) -> int:
     return DEFAULT_WAIT_MS
 
 
-def _connect_progress_cancel(progress: object, worker: object) -> None:
-    cancel = getattr(worker, "request_cancel", None)
-    if not callable(cancel):
-        cancel = getattr(worker, "cancel", None)
+def _connect_progress_cancel(progress: object, handle: ManagedTaskHandle) -> None:
+    # Use the task's Python cancellation callback. A direct Qt connection to
+    # the worker would disconnect the GUI dialog from inside its destructor.
     canceled = getattr(progress, "canceled", None)
     connect = getattr(canceled, "connect", None)
-    if not callable(cancel) or not callable(connect):
+    if not callable(connect):
         return
     try:
-        connect(cancel, Qt.ConnectionType.DirectConnection)
+        connect(handle.cancel, Qt.ConnectionType.DirectConnection)
     except TypeError:
-        connect(cancel)
+        connect(handle.cancel)

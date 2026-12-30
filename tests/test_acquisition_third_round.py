@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/validation"))
-from validate_workflow_redesign import WorkflowHarness, settle, synthetic_frame
+from validate_workflow_redesign import WorkflowHarness, settle, synthetic_frame, wait_ready
 from fdm.live_experiment import default_materials
 from fdm.ui.live_experiment_workspace import _new_trial_session
 
@@ -343,6 +343,9 @@ def test_fixed_export_flushes_metadata_and_takes_full_snapshot(harness, tmp_path
         page.session.add_measurement(20, "wool", field_id="export-test")
     page._refresh_operators()
     page._changed()
+    # Standalone export and the initial live Excel connection share a lease.
+    # Let the mocked connection finish before entering the uncommitted fields.
+    wait_ready(lambda: page.live_excel.flush(page.session))
     page.sample_number.setText("0000123")
     page.sample.setText("尚未失焦的名称")
     template = tmp_path / "template.xlt"

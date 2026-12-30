@@ -15,6 +15,7 @@ from typing import Callable
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QImage
 
+from fdm.models import diagnostic_json
 from fdm.runtime_logging import append_runtime_log
 from fdm.settings import project_runtime_root, runtime_directory
 
@@ -294,7 +295,7 @@ class CaptureSessionManager(QObject):
         self._device_timings.append(dict(value))
         del self._device_timings[:-100]
         self.deviceOperationTiming.emit(value)
-        append_runtime_log("camera-device", json.dumps(value, ensure_ascii=False))
+        append_runtime_log("camera-device", diagnostic_json(value))
 
     @Slot(int, str)
     def _on_device_stage(self, generation, stage):

@@ -187,9 +187,9 @@ def collect_inputs(archive: ZipFile) -> dict:
         if name.endswith(".csv") and name in files:
             archive.writestr("motion/templates/" + name, files[name])
     if columns:
-        archive.writestr("motion/columns.json", json.dumps(columns))
+        archive.writestr("motion/columns.json", json.dumps(columns, allow_nan=False))
     if startup:
-        archive.writestr("motion/initialization.json", json.dumps(startup, ensure_ascii=False))
+        archive.writestr("motion/initialization.json", json.dumps(startup, ensure_ascii=False, allow_nan=False))
     complete = (
         len(files) == len(_HARDWARE) + len(_STARTUP)
         and all(columns.get(name[:-4]) for name in _HARDWARE if name.endswith(".csv"))
