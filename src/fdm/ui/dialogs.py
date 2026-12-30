@@ -73,6 +73,7 @@ from fdm.settings import (
     RawRecordTemplate,
     ScaleOverlayStyle,
     ScaleOverlayPlacementMode,
+    SemCalibrationPolicy,
     SUPPORTED_RAW_RECORD_TEMPLATE_SUFFIXES,
     ai_local_vlm_directory,
     ai_offline_engines_directory,
@@ -1878,7 +1879,7 @@ class SettingsDialog(QDialog):
     _NAVIGATION_DEFINITIONS = (
         ("常规", "主题与默认视图", "主题 深色 浅色 系统 打开 图片 默认 视图"),
         ("测量结果显示", "普通测量、专业测量与计数点编号", "测量与显示 专业测量 精度 结果标注 测量标注 结果标签 引出线 计数 编号 端点 单位"),
-        ("图文叠加与比例尺", "手动添加的文字、手绘图形和比例尺", "标注与比例尺 文字标注 图形标注 叠加标注 矩形 圆形 箭头"),
+        ("图文叠加与比例尺", "比例尺、设备标尺、文字和手绘图形", "标注与比例尺 文字标注 图形标注 叠加标注 矩形 圆形 箭头 SEM Hitachi 电镜"),
         ("图像与智能分析", "景深合成、魔棒和快速测径", "图像 景深 合成 锐化 魔棒 EdgeSAM ROI 快速测径"),
         ("面积识别", "面积模型、权重和推理设备", "面积 模型 权重 Python CPU CUDA 推理"),
         ("采集与数字切片", "预览、运动控制和切片参数", "采集 预览 数字化切片 电机 运动 焦层"),
@@ -2411,6 +2412,7 @@ class SettingsDialog(QDialog):
             count_number_font_size=self._count_number_size.value(),
             count_number_color=self._count_number_color.property("color_value") or self._initial_settings.count_number_color,
             open_image_view_mode=self._open_view_mode_combo.currentData(),
+            sem_calibration_policy=self._sem_calibration_policy_combo.currentData(),
             scale_overlay_placement_mode=self._initial_settings.scale_overlay_placement_mode,
             scale_overlay_style=self._initial_settings.scale_overlay_style,
             scale_overlay_length_value=self._initial_settings.scale_overlay_length_value,
@@ -3014,11 +3016,30 @@ class SettingsDialog(QDialog):
         shape_form.addRow("", shape_hint)
 
         layout.addWidget(self._build_current_scale_anchor_group())
+        layout.addWidget(self._build_sem_calibration_group(settings))
         layout.addWidget(text_group)
         layout.addWidget(shape_group)
 
         layout.addStretch(1)
         return self._wrap_settings_page(page)
+
+    def _build_sem_calibration_group(self, settings: AppSettings) -> QGroupBox:
+        group = QGroupBox("测量标定")
+        form = QFormLayout(group)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self._sem_calibration_policy_combo = combo = NoWheelComboBox()
+        combo.addItem("自动应用，冲突时询问（默认）", SemCalibrationPolicy.AUTO)
+        combo.addItem("识别后询问", SemCalibrationPolicy.ASK)
+        combo.addItem("关闭自动识别", SemCalibrationPolicy.OFF)
+        combo.setCurrentIndex(combo.findData(settings.sem_calibration_policy))
+        form.addRow("自动读取设备标尺", combo)
+        hint = QLabel(
+            "打开图片时，查找同一目录下同名的日立 S-3000N TXT 或 SIF 文件。"
+            "优先保留已有标尺。关闭自动识别后，仍可在“图像”菜单中选择“从设备文件读取标尺…”。"
+        )
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        return group
 
     def _build_current_scale_anchor_group(self) -> QGroupBox:
         group = QGroupBox("比例尺")

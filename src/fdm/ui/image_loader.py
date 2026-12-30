@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import numpy as np
@@ -10,11 +12,15 @@ from PySide6.QtGui import QImage
 from fdm.cancellation import CancellationSource, CancellationToken
 from fdm.raster import RasterImage, RasterPlane
 from fdm.services.raster_asset_reuse import AssetFileStamp, RasterAssetReceipt
+from fdm.services.sem_calibration import SemMatch
 from fdm.services.raster_io import (
     RasterMetadata,
     raster_plane_to_qimage,
     read_raster_file,
 )
+
+if TYPE_CHECKING:
+    from fdm.ui.sem_import import SemImportBatch
 
 
 def raster_document_contract_error(
@@ -60,6 +66,12 @@ class ImageLoadRequest:
     raster_plane: RasterPlane | None = None
     raster_metadata: RasterMetadata | None = None
     raster_asset_receipt: RasterAssetReceipt | None = None
+    sem_batch: SemImportBatch | None = None
+    sem_match: SemMatch | None = None
+
+    def read_sem_companions(self) -> None:
+        if self.sem_batch is not None and self.document is None and self.raster_plane is not None:
+            self.sem_match = self.sem_batch.catalog.match(Path(self.path), self.raster_plane)
 
     def asset_stamp_before_load(self) -> AssetFileStamp | None:
         if getattr(self.document, "source_type", None) == "project_asset":
@@ -174,6 +186,7 @@ class ImageBatchLoaderWorker(QObject):
                     request.raster_plane = loaded.plane
                     request.raster_metadata = loaded.metadata
                     request.remember_loaded_asset(asset_stamp)
+                    request.read_sem_companions()
                     if self._cancellation.token.is_cancelled:
                         break
                     self.loaded.emit(request, image)

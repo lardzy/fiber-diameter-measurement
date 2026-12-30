@@ -76,6 +76,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid as is_qobject_valid
 
 from fdm.services.device_image_io import DEVICE_SUFFIXES
+from fdm.services.sem_calibration import SEM_SUFFIXES, is_sem_companion, sem_scale_details
 from fdm.ui.device_import_dialog import DeviceImportDialog, LoadedDeviceChannel
 from fdm.ui.slide_brightness_control import SlideBrightnessButton, SlideBrightnessPopup
 from fdm.ui.slide_loupe import SlideLoupe
@@ -212,6 +213,7 @@ from fdm.settings import (
     MagicSegmentToolMode,
     OpenImageViewMode,
     RawRecordTemplate,
+    SemCalibrationPolicy,
     ScaleOverlayPlacementMode,
     is_fiber_quick_tool_mode,
     is_magic_toolbar_tool_mode,
@@ -439,6 +441,7 @@ from fdm.ui.workbench_controls import (
     CommandSearchDialog, MeasurementContextBar, WelcomePanel, action_button,
 )
 from fdm.ui.image_loader import ImageLoadRequest, raster_document_contract_error
+from fdm.ui.sem_import import SemImportBatch, read_sem_files
 from fdm.ui.display_adjustment_dialog import (
     DisplayAdjustmentAction,
     DisplayAdjustmentDialog,
@@ -6255,8 +6258,15 @@ class MainWindow(QMainWindow):
         })
         calibration = document.calibration if document else None
         if calibration is not None:
-            text = f"已标定 · {calibration_scale_text(calibration)}"
-            details = f"{calibration.source_label}\n{text}"
+            sem_details = sem_scale_details(document)
+            if sem_details:
+                estimated = document.metadata["device_calibration_source"].get("estimated")
+                label = "估算标尺" if estimated else "设备标尺"
+                text = f"{label} · {calibration.pixel_size_x:.7g} µm/px"
+                details = sem_details
+            else:
+                text = f"已标定 · {calibration_scale_text(calibration)}"
+                details = f"{calibration.source_label}\n{text}"
         elif available:
             text = "⚠ 未标定 · 结果为 px / px²"
             details = "当前图片尚未标定，长度为像素、面积为平方像素。可应用已有标尺，或画一段已知长度的线进行手动标定。"
@@ -19687,6 +19697,7 @@ class MainWindow(QMainWindow):
 
     def _format_calibration_mode(self, mode: str) -> str:
         return {
+            "device": "设备标尺",
             "preset": "标定预设",
             "image_scale": "图内标定",
             "project_default": "项目统一比例尺",
@@ -20106,8 +20117,14 @@ class MainWindow(QMainWindow):
         self._open_device_sources([path], expected_fingerprint=source.get("source_sha256"))
 
     def _read_device_calibration(self):
-        path, _ = QFileDialog.getOpenFileName(self, "从设备文件读取标尺", "", "设备图像 (*.dsx *.poir *.mpoir)")
-        if path:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "从设备文件读取标尺", "",
+            "设备文件 (*.dsx *.poir *.mpoir *.sif *.SIF *.txt *.TXT);;"
+            "日立电镜参数 (*.sif *.SIF *.txt *.TXT);;设备图像 (*.dsx *.poir *.mpoir)",
+        )
+        if path and Path(path).suffix.lower() in SEM_SUFFIXES:
+            read_sem_files(self, (Path(path).resolve(),), current_only=True)
+        elif path:
             self._open_device_sources([path], calibration_only=True)
 
     def _apply_device_calibration(self, document_id, channel):
@@ -20237,8 +20254,12 @@ class MainWindow(QMainWindow):
                 return
             self._import_settings_from_path(settings_paths[0])
             return
-        project_paths, image_paths, unsupported_count = self._classify_dropped_paths(paths)
-        if project_paths and (image_paths or len(project_paths) > 1):
+        companions = {p for p in paths if is_sem_companion(p)}
+        project_paths, image_paths, unsupported_count = self._classify_dropped_paths(
+            [p for p in paths if p not in companions]
+        )
+        sem_paths = tuple(dict.fromkeys(p.resolve() for p in paths if p in companions))
+        if project_paths and (image_paths or sem_paths or len(project_paths) > 1):
             QMessageBox.information(self, "拖入打开", "项目文件需单独拖入，一次只打开一个项目。")
             return
         if project_paths:
@@ -20250,9 +20271,13 @@ class MainWindow(QMainWindow):
             self._open_image_requests(
                 [(str(path), None) for path in image_paths],
                 context_label="拖入图片",
+                **({"sem_paths": sem_paths} if sem_paths else {}),
             )
             if unsupported_count:
                 self.statusBar().showMessage(f"已忽略 {unsupported_count} 个不支持的拖入项目。", 5000)
+            return
+        if sem_paths:
+            read_sem_files(self, sem_paths)
             return
         if unsupported_count:
             QMessageBox.information(self, "拖入打开", "拖入内容中没有支持的图片或项目文件。")
@@ -20349,6 +20374,7 @@ class MainWindow(QMainWindow):
         context_label: str,
         missing_paths: list[str] | None = None,
         repaired_paths: list[str] | None = None,
+        sem_paths: tuple[Path, ...] = (),
     ) -> None:
         if self.is_image_loading():
             QMessageBox.information(self, context_label, "当前仍有图片在加载，请稍候。")
@@ -20364,6 +20390,9 @@ class MainWindow(QMainWindow):
         if not requests:
             if focus_document_id is not None:
                 self._set_current_document(focus_document_id)
+            if sem_paths:
+                read_sem_files(self, sem_paths)
+                return
             self._show_batch_load_summary(
                 BatchLoadState(
                     context_label=context_label,
@@ -20397,10 +20426,17 @@ class MainWindow(QMainWindow):
                 return
             if slide_state.loaded_count:
                 self.statusBar().showMessage(f"已加载 {slide_state.loaded_count} 个数字化切片，继续加载普通图片。", 4000)
+        policy = self._app_settings.sem_calibration_policy
+        if (sem_paths or policy != SemCalibrationPolicy.OFF) and any(r.document is None for r in requests):
+            batch = SemImportBatch(policy, sem_paths, targets=(Path(r.path) for r in requests))
+            for request in requests:
+                if request.document is None:
+                    request.sem_batch = batch
         if len(requests) == 1:
             state = BatchLoadState(
                 context_label=context_label,
                 total=1,
+                sem_batch=requests[0].sem_batch,
                 skipped_count=skipped_count,
                 failures=[],
                 missing_paths=list(missing_paths or []),
@@ -20485,6 +20521,7 @@ class MainWindow(QMainWindow):
         request.raster_plane = loaded.plane
         request.raster_metadata = loaded.metadata
         request.remember_loaded_asset(asset_stamp)
+        request.read_sem_companions()
         self._add_loaded_document(request, image)
         state.completed_count += 1
         state.loaded_count += 1
@@ -20771,6 +20808,8 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, state.context_label, "\n".join(detail_lines))
         elif state.cancelled or state.skipped_count:
             QMessageBox.information(self, state.context_label, "\n".join(detail_lines))
+        if not state.cancelled and state.sem_batch is not None and state.sem_batch.pending:
+            state.sem_batch.review(self)
 
     def _start_area_inference_batch(
         self,
@@ -20881,6 +20920,12 @@ class MainWindow(QMainWindow):
             loaded_from_sidecar = False
             if not target_document.calibration_load_error and target_document.uses_sidecar():
                 loaded_from_sidecar = CalibrationSidecarIO.load_document(target_document)
+            if (request.document is None and request.sem_batch is not None and request.sem_match is not None
+                    and not loaded_from_sidecar and not target_document.calibration_load_error):
+                request.sem_batch.initialize(
+                    target_document, request.sem_match,
+                    project_default=self.project.project_default_calibration is not None,
+                )
             if target_document.calibration_load_error:
                 if target_document.calibration_load_payload is not None and not any(
                     issue.get("kind") in {"document_calibration", "sidecar_calibration"}
@@ -27835,7 +27880,10 @@ class MainWindow(QMainWindow):
             f"像素尺寸: {scale}",
             f"换算关系: {ratio} px/{calibration.unit}",
         ]
-        if calibration.mode == "project_default" or not document.uses_sidecar():
+        sem_details = sem_scale_details(document)
+        if sem_details:
+            details.append(sem_details)
+        elif calibration.mode == "project_default" or not document.uses_sidecar():
             details.append("保存位置: 当前项目")
         else:
             details.append(f"侧车: {Path(document.sidecar_path or document.default_sidecar_path()).name}")

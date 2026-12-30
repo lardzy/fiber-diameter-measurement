@@ -44,6 +44,17 @@ class OpenImageViewMode:
     ACTUAL = "actual"
 
 
+class SemCalibrationPolicy:
+    AUTO = "auto"
+    ASK = "ask"
+    OFF = "off"
+
+    @classmethod
+    def normalize(cls, value: object) -> str:
+        token = str(value or "").strip().lower()
+        return token if token in {cls.AUTO, cls.ASK, cls.OFF} else cls.AUTO
+
+
 class ScaleOverlayPlacementMode:
     TOP_LEFT = "top_left"
     TOP_RIGHT = "top_right"
@@ -798,6 +809,7 @@ class AppSettings:
     measurement_endpoint_style: str = MeasurementEndpointStyle.BAR
     default_measurement_color: str = "#2A9D8F"
     open_image_view_mode: str = OpenImageViewMode.FIT
+    sem_calibration_policy: str = field(default=SemCalibrationPolicy.AUTO, kw_only=True)
     scale_overlay_placement_mode: str = ScaleOverlayPlacementMode.BOTTOM_RIGHT
     scale_overlay_style: str = ScaleOverlayStyle.TICKS
     scale_overlay_length_value: float = 50.0
@@ -1080,6 +1092,7 @@ class AppSettings:
         normalized.count_number_font_size = self._normalize_font_size(self.count_number_font_size, minimum=8, maximum=96)
         normalized.measurement_endpoint_style = self._normalize_measurement_endpoint_style(self.measurement_endpoint_style)
         normalized.open_image_view_mode = self._normalize_open_image_view_mode(self.open_image_view_mode)
+        normalized.sem_calibration_policy = SemCalibrationPolicy.normalize(self.sem_calibration_policy)
         normalized.scale_overlay_placement_mode = self._normalize_scale_overlay_placement_mode(self.scale_overlay_placement_mode)
         normalized.scale_overlay_style = self._normalize_scale_overlay_style(self.scale_overlay_style)
         normalized.scale_overlay_length_value = self._normalize_scale_overlay_length_value(self.scale_overlay_length_value)
@@ -1739,6 +1752,7 @@ class AppSettings:
             "measurement_endpoint_style": normalized.measurement_endpoint_style,
             "default_measurement_color": normalized.default_measurement_color,
             "open_image_view_mode": normalized.open_image_view_mode,
+            "sem_calibration_policy": normalized.sem_calibration_policy,
             "scale_overlay_placement_mode": normalized.scale_overlay_placement_mode,
             "scale_overlay_style": normalized.scale_overlay_style,
             "scale_overlay_length_value": normalized.scale_overlay_length_value,
@@ -1943,6 +1957,7 @@ class AppSettings:
         settings.open_image_view_mode = cls._normalize_open_image_view_mode(
             payload.get("open_image_view_mode", settings.open_image_view_mode)
         )
+        settings.sem_calibration_policy = SemCalibrationPolicy.normalize(payload.get("sem_calibration_policy"))
         settings.scale_overlay_placement_mode = cls._normalize_scale_overlay_placement_mode(
             payload.get("scale_overlay_placement_mode", settings.scale_overlay_placement_mode)
         )

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 from PySide6.QtCore import QObject, Qt, Slot
 from PySide6.QtGui import QImage
@@ -32,6 +32,9 @@ from fdm.ui.thread_task_manager import (
     TaskStopResult,
 )
 
+if TYPE_CHECKING:
+    from fdm.ui.sem_import import SemImportBatch
+
 
 @dataclass(slots=True)
 class BatchLoadState:
@@ -47,6 +50,7 @@ class BatchLoadState:
     repaired_paths: list[str] | None = None
     pending_requests: dict[str, ImageLoadRequest] = field(default_factory=dict)
     generation: int = 0
+    sem_batch: SemImportBatch | None = None
 
 
 @dataclass(slots=True)
@@ -179,6 +183,7 @@ class BackgroundTaskController(QObject):
             repaired_paths=list(repaired_paths or []),
             pending_requests={request.request_id: request for request in requests},
             generation=generation,
+            sem_batch=next((r.sem_batch for r in requests if r.sem_batch is not None), None),
         )
         progress = self._host._create_progress_dialog(
             title=context_label,
