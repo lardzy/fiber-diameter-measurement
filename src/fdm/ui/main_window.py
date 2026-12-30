@@ -22041,7 +22041,11 @@ class MainWindow(QMainWindow):
             candidate = self._resolved_document_path(document)
             if candidate.suffix.lower() == DIGITAL_SLIDE_SUFFIX:
                 source = candidate
-        dialog = SlideAlignmentDialog(self, source=source)
+        dialog = SlideAlignmentDialog(
+            self,
+            source=source,
+            target_overlap_percent=self._digital_slide_effective_settings().digital_slide_overlap_percent,
+        )
         try:
             if (dialog.exec() == dialog.DialogCode.Accepted and dialog.completed_path
                     and self._prepare_document_open()):

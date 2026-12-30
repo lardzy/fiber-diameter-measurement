@@ -333,13 +333,18 @@ def _wait(dialog):
 def test_dialog_preview_and_save_without_changing_the_original(tmp_path, monkeypatch):
     path, target = tmp_path/"source.fdmslide", tmp_path/"copy.fdmslide"
     _grid(path, focus=1)
-    dialog = SlideAlignmentDialog(source=path)
+    dialog = SlideAlignmentDialog(source=path, target_overlap_percent=10)
     try:
         dialog.show()
         dialog._analyze.click()
         _wait(dialog)
         assert dialog._save.isEnabled(), dialog._status.text()
         assert dialog._seam.count() >= 2 and all(not w.pixmap().isNull() for w in dialog._pictures)
+        assert dialog._motor.isVisible() and dialog._percent.value() == 10
+        for percent in (10, 25):
+            dialog._percent.setValue(percent)
+            for axis in dialog._result.geometry.axes:
+                assert f"{axis.suggested_stage_step(percent):+d}" in dialog._steps.text()
         monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(target), ""))
         dialog._save.click()
         _wait(dialog)
@@ -347,6 +352,40 @@ def test_dialog_preview_and_save_without_changing_the_original(tmp_path, monkeyp
         assert _rows(path) == _rows(target)
     finally:
         dialog.close()
+
+
+def test_alignment_uses_current_profile_on_each_open_without_writing_back(tmp_path, monkeypatch):
+    from fdm.settings import AppSettings
+    from fdm.ui.main_window import MainWindow
+
+    monkeypatch.setattr("fdm.services.capture.available_capture_backends", lambda: [])
+    monkeypatch.setattr("fdm.ui.main_window.apply_application_theme", lambda app, mode: mode)
+    settings = AppSettings.from_dict({
+        "digital_slide_profiles": [
+            {"id": str(p), "name": f"{p}%", "values": {"digital_slide_overlap_percent": p}}
+            for p in (10, 25, 0, 90)
+        ],
+    })
+    opened = []
+
+    def inspect(dialog):
+        opened.append(dialog._percent.value())
+        dialog._percent.setValue(42)
+        return dialog.DialogCode.Rejected
+
+    monkeypatch.setattr(SlideAlignmentDialog, "exec", inspect)
+    window = MainWindow()
+    try:
+        window._app_settings = settings
+        for percent in (10, 25, 0, 90):
+            assert settings.activate_digital_slide_profile(str(percent))
+            before = settings.to_dict()
+            window.open_slide_alignment()
+            window.open_slide_alignment(tmp_path / "completed.fdmslide")
+            assert opened[-2:] == [percent, percent]
+            assert settings.to_dict() == before
+    finally:
+        window.close()
 
 
 def test_closing_a_busy_dialog_requests_cancellation_and_keeps_worker_alive(tmp_path, monkeypatch):

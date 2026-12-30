@@ -1267,7 +1267,7 @@ class DigitalSlideCalibrationDialog(QDialog):
                 self,
                 "应用电机步距",
                 f"将 {'X' if estimate.axis == CALIBRATION_AXIS_X else 'Y'} 自动采集步距改为 {estimate.suggested_stage_step} steps？\n"
-                "该参数会改变后续真机运动距离。",
+                "此更改将影响后续采集时的样品台移动距离。",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )

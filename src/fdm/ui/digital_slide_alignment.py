@@ -63,7 +63,7 @@ def _label(text: str = "", *, bold: bool = False, wrap: bool = False) -> QLabel:
 
 
 class SlideAlignmentDialog(QDialog):
-    def __init__(self, parent=None, *, source: Path | None = None):
+    def __init__(self, parent=None, *, source: Path | None = None, target_overlap_percent: int = 25):
         super().__init__(parent)
         self.setWindowTitle("校正数字切片视场错位")
         self._worker: _AlignmentWorker | None = None
@@ -134,11 +134,11 @@ class SlideAlignmentDialog(QDialog):
         self._motor = QWidget()
         suggestion = QHBoxLayout(self._motor)
         suggestion.setContentsMargins(0, 0, 0, 0)
-        suggestion.addWidget(_label("下次试拍的目标重叠率", bold=True))
+        suggestion.addWidget(_label("目标重叠率", bold=True))
         self._percent = QSpinBox()
         self._percent.setRange(0, 90)
         self._percent.setSuffix(" %")
-        self._percent.setValue(25)
+        self._percent.setValue(target_overlap_percent)
         self._percent.valueChanged.connect(self._show_suggestion)
         suggestion.addWidget(self._percent)
         self._steps = _label()
@@ -147,7 +147,9 @@ class SlideAlignmentDialog(QDialog):
         suggestion.addWidget(self._steps, 1)
         content.addWidget(self._motor)
         self._motor_note = _label(
-            "电机步距仅供同一物镜和采集条件下试拍参考。请先核对方向、行程及实际重叠。", wrap=True)
+            "建议步距根据当前切片估算，适用于相同物镜和采集条件。采集前请核对运动方向及行程。",
+            wrap=True,
+        )
         content.addWidget(self._motor_note)
         self._notice = _label(wrap=True)
         content.addWidget(self._notice)

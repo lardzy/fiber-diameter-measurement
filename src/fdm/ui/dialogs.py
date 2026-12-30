@@ -3099,7 +3099,7 @@ class SettingsDialog(QDialog):
         self._digital_slide_overlap_spin.setValue(settings.digital_slide_overlap_percent)
         self._digital_slide_overlap_spin.setToolTip(
             "按视场重叠自动摆放时使用。实际拍摄重叠取决于物镜和 X、Y 电机步距，"
-            "修改百分比不会改变电机行程。可在「工具 → 数字切片工具 → 校正视场错位」分析试拍结果。"
+            "修改百分比不会改变电机行程。可在「工具 → 数字切片工具 → 校正视场错位」查看实际重叠情况。"
         )
         self._digital_slide_blend_width_spin = NoWheelSpinBox()
         self._digital_slide_blend_width_spin.setRange(0, 10000)
